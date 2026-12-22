@@ -1,3 +1,4 @@
+import { Bell, ChevronRight } from 'lucide-react';
 import type { InboxNotification } from '../../types/vigil';
 
 interface InboxViewProps {
@@ -9,59 +10,85 @@ interface InboxViewProps {
 export function InboxView({ inbox, onOpenItem, onClearInbox }: InboxViewProps) {
   return (
     <div className="anim-fade-up">
-      <h1 className="font-display mb-[4px] text-[30px] font-bold">Inbox</h1>
-      <p className="mb-[18px] text-[var(--mu)]">
-        Alerts, reminders and requests from Vigil.
-      </p>
+      <div className="mb-[18px] flex items-end justify-between gap-[12px]">
+        <div>
+          <h1 className="font-display mb-[4px] text-[28px] font-bold">Inbox</h1>
+          <p className="m-0 text-[14.5px] text-[var(--mu)]">
+            Matches, deadline reminders, and run updates.
+          </p>
+        </div>
+        {inbox.length > 0 && (
+          <button
+            type="button"
+            onClick={onClearInbox}
+            className="min-h-[40px] cursor-pointer whitespace-nowrap shrink-0 rounded-[12px] border-0 bg-transparent px-[10px] py-[8px] text-[13.5px] font-semibold text-[var(--mu)] transition-colors hover:bg-[var(--s2)] hover:text-[var(--tx)] active:scale-[0.96]"
+          >
+            Clear all
+          </button>
+        )}
+      </div>
 
       {inbox.length === 0 ? (
-        <div className="vigil-card rounded-[26px] px-[16px] py-[32px] text-center text-[var(--mu)]">
-          <p className="m-0">No alerts yet.</p>
+        <div className="vigil-card rounded-[24px] px-[24px] py-[44px] text-center">
+          <div className="mx-auto mb-[12px] flex h-[48px] w-[48px] items-center justify-center rounded-full bg-[var(--s2)] text-[var(--mu)]">
+            <Bell className="h-[22px] w-[22px]" strokeWidth={1.8} />
+          </div>
+          <h2 className="font-display mb-[4px] text-[18px] font-bold text-[var(--tx)]">
+            All quiet here
+          </h2>
+          <p className="m-0 mx-auto max-w-[260px] text-[14px] text-[var(--mu)]">
+            New matches, upcoming deadlines, and scheduled run reports will land here.
+          </p>
         </div>
       ) : (
-        <>
-          <div className="vigil-card mb-[14px] overflow-hidden rounded-[22px]">
-            {inbox.map((note, idx) => (
-              <div
-                key={`${note.at}-${idx}`}
-                role={note.id ? 'button' : undefined}
-                tabIndex={note.id ? 0 : undefined}
-                onClick={() => note.id && onOpenItem(note.id)}
-                onKeyDown={(e) => {
-                  if (note.id && (e.key === 'Enter' || e.key === ' ')) {
-                    e.preventDefault();
-                    onOpenItem(note.id);
-                  }
-                }}
-                className={`flex items-center gap-[12px] px-[16px] py-[14px] transition-colors duration-150 ${
-                  note.id ? 'cursor-pointer hover:bg-[var(--bg)]/60' : ''
-                } ${idx < inbox.length - 1 ? 'border-b border-[var(--bd)]' : ''}`}
-              >
+        <div className="vigil-card mb-[14px] overflow-hidden rounded-[22px]">
+          {inbox.map((note, idx) => {
+            const clickable = Boolean(note.id);
+            const divider = idx < inbox.length - 1 ? 'border-b border-[var(--bd)]' : '';
+            const content = (
+              <>
                 <div className="min-w-0 flex-1">
-                  <h3 className="font-display text-[16px] font-bold text-[var(--tx)]">
-                    {note.t}
-                  </h3>
-                  <p className="m-0 text-[13px] text-[var(--mu)] [overflow-wrap:anywhere]">
+                  <div className="flex items-baseline justify-between gap-[10px]">
+                    <h3 className="font-display text-[15.5px] font-bold text-[var(--tx)]">
+                      {note.t}
+                    </h3>
+                    <span className="tabular-nums shrink-0 text-[11.5px] text-[var(--mu)]">
+                      {note.at.split(',')[0]}
+                    </span>
+                  </div>
+                  <p className="m-0 mt-[3px] text-[13.5px] leading-[1.45] text-[var(--mu)] [overflow-wrap:anywhere]">
                     {note.b}
                   </p>
-                  <p className="m-0 mt-[2px] text-[12px] text-[var(--mu)]/85">
-                    {note.at}
-                  </p>
                 </div>
-              </div>
-            ))}
-          </div>
+                {clickable && (
+                  <ChevronRight className="h-[18px] w-[18px] shrink-0 text-[var(--mu)]/70" />
+                )}
+              </>
+            );
 
-          <div className="mt-[16px] flex gap-[10px]">
-            <button
-              type="button"
-              onClick={onClearInbox}
-              className="flex-1 cursor-pointer rounded-[16px] border-[1.5px] border-[var(--bd)] bg-transparent p-[10px] text-center text-[14px] font-semibold text-[var(--tx)] transition-all duration-150 hover:bg-[var(--s2)] active:scale-[0.97]"
-            >
-              Clear inbox
-            </button>
-          </div>
-        </>
+            if (clickable) {
+              return (
+                <button
+                  key={`${note.at}-${idx}`}
+                  type="button"
+                  onClick={() => onOpenItem(note.id)}
+                  className={`flex min-h-[64px] w-full cursor-pointer items-center gap-[12px] border-0 bg-transparent px-[16px] py-[14px] text-left transition-colors duration-150 hover:bg-[var(--bg)]/60 active:bg-[var(--bg)] ${divider}`}
+                >
+                  {content}
+                </button>
+              );
+            }
+
+            return (
+              <div
+                key={`${note.at}-${idx}`}
+                className={`flex min-h-[64px] items-center gap-[12px] px-[16px] py-[14px] ${divider}`}
+              >
+                {content}
+              </div>
+            );
+          })}
+        </div>
       )}
     </div>
   );

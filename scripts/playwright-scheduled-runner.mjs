@@ -141,29 +141,50 @@ function buildFieldRules(payload = {}) {
   const referee = (payload.referees || [])[0] || {};
   const answers = payload.answers || [];
   const extra = payload.extra || [];
+  const awardsSummary = (payload.awards || [])
+    .slice(0, 5)
+    .map((a) => [a.title, a.issuer, a.year].filter(Boolean).join(' — '))
+    .filter(Boolean)
+    .join('; ');
+
+  const extraByPattern = (pattern) =>
+    extra.find((item) => item?.label && item?.value && pattern.test(String(item.label)))?.value;
 
   const rules = [
     { label: 'Email', value: profile.email, patterns: [/\be-?mail\b/i] },
-    { label: 'Phone', value: profile.phone, patterns: [/\b(phone|mobile|telephone|tel|whatsapp)\b/i] },
+    { label: 'Phone', value: profile.phone, patterns: [/\b(phone|mobile|telephone|tel|whatsapp|contact[\s_-]?number)\b/i] },
     { label: 'First name', value: first, patterns: [/\b(first[\s_-]?name|given[\s_-]?name|forename)\b/i] },
     { label: 'Last name', value: last, patterns: [/\b(last[\s_-]?name|surname|family[\s_-]?name)\b/i] },
-    { label: 'Full name', value: fullName, patterns: [/\b(full[\s_-]?name|applicant[\s_-]?name|your[\s_-]?name)\b/i] },
-    { label: 'Country', value: profile.country, patterns: [/\b(country|nationality|citizenship|residence)\b/i] },
-    { label: 'University / school', value: profile.school, patterns: [/\b(university|institution|college|school)\b/i] },
-    { label: 'Course / major', value: profile.course, patterns: [/\b(course|major|degree|program|field[\s_-]?of[\s_-]?study|discipline)\b/i] },
-    { label: 'GPA / grade', value: profile.gpa, patterns: [/\b(gpa|cgpa|grade|classification|class[\s_-]?of[\s_-]?degree)\b/i] },
+    { label: 'Full name', value: fullName, patterns: [/\b(full[\s_-]?name|applicant[\s_-]?name|your[\s_-]?name|candidate[\s_-]?name)\b/i] },
+    { label: 'Country', value: profile.country, patterns: [/\b(country|nationality|citizenship|residence|home[\s_-]?country)\b/i] },
+    { label: 'University / school', value: profile.school, patterns: [/\b(university|institution|college|school|alma[\s_-]?mater)\b/i] },
+    { label: 'Course / major', value: profile.course, patterns: [/\b(course|major|degree|program(me)?|field[\s_-]?of[\s_-]?study|discipline|department)\b/i] },
+    { label: 'GPA / grade', value: profile.gpa, patterns: [/\b(gpa|cgpa|grade|classification|class[\s_-]?of[\s_-]?degree|score)\b/i] },
+    { label: 'LinkedIn URL', value: extraByPattern(/linkedin/i), patterns: [/\blinkedin\b/i] },
+    { label: 'GitHub URL', value: extraByPattern(/github/i), patterns: [/\bgithub\b/i] },
+    { label: 'Portfolio / website', value: extraByPattern(/portfolio|website|personal[\s_-]?site|blog/i), patterns: [/\b(portfolio|website|personal[\s_-]?url|homepage)\b/i] },
+    { label: 'City / location', value: extraByPattern(/city|location|town|state/i), patterns: [/\b(city|town|current[\s_-]?location|state\/?region)\b/i] },
+    { label: 'Graduation year', value: extraByPattern(/graduat|expected[\s_-]?year|completion/i), patterns: [/\b(graduation[\s_-]?year|expected[\s_-]?graduation|year[\s_-]?of[\s_-]?graduation)\b/i] },
     { label: 'Referee name', value: referee.name, patterns: [/\b(referee|reference|recommender).*(name)/i] },
+    { label: 'Referee role', value: referee.role, patterns: [/\b(referee|reference|recommender).*(title|role|position|designation)/i] },
     { label: 'Referee email', value: referee.email, patterns: [/\b(referee|reference|recommender).*(e-?mail)/i] },
+    { label: 'Referee relationship', value: referee.relation, patterns: [/\b(referee|reference|recommender).*(relation)/i] },
+    {
+      label: 'Awards & honors',
+      value: awardsSummary,
+      multilineOnly: true,
+      patterns: [/\b(awards?|honou?rs?|achievements?|distinctions?|prizes?)\b/i],
+    },
     {
       label: 'Personal statement',
       value: statement,
       multilineOnly: true,
-      patterns: [/\b(statement|motivation|cover[\s_-]?letter|personal[\s_-]?essay|why[\s_-]?are[\s_-]?you|bio|about[\s_-]?you)\b/i],
+      patterns: [/\b(statement|motivation|cover[\s_-]?letter|personal[\s_-]?essay|why[\s_-]?are[\s_-]?you|why[\s_-]?do[\s_-]?you|career[\s_-]?goals|bio|about[\s_-]?you)\b/i],
     },
   ];
 
   for (const item of extra) {
-    if (item?.label && item?.value && !/pass(word|code)?|secret|token|pin/i.test(item.label)) {
+    if (item?.label && item?.value && !/pass(word|code)?|secret|token|pin|ssn/i.test(item.label)) {
       const escaped = String(item.label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       rules.push({
         label: item.label,
@@ -225,6 +246,51 @@ async function detectPortalGates(page) {
           bodyText
         ),
     };
+  });
+}
+
+async function findApplyLink(page) {
+  return page.evaluate(() => {
+    const isVisible = (el) => {
+      const rect = el.getBoundingClientRect();
+      const style = window.getComputedStyle(el);
+      return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+    };
+
+    const candidates = Array.from(document.querySelectorAll('a[href]')).filter(isVisible);
+    let best = null;
+    let bestScore = 0;
+
+    for (const a of candidates) {
+      const rawHref = a.getAttribute('href') || '';
+      if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('mailto:') || rawHref.startsWith('tel:') || rawHref.startsWith('javascript:')) {
+        continue;
+      }
+      let href = '';
+      try {
+        href = new URL(rawHref, window.location.href).toString();
+      } catch {
+        continue;
+      }
+      if (href === window.location.href) continue;
+
+      const text = (a.innerText || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      if (!text || text.length > 60) continue;
+
+      let score = 0;
+      if (/^apply(\s+now|\s+here|\s+online|\s+today)?$/i.test(text)) score = 10;
+      else if (/\b(start|begin|submit|open|go to)\s+(your\s+)?application\b/i.test(text)) score = 9;
+      else if (/\bapplication\s+form\b/i.test(text)) score = 8;
+      else if (/\bapply\s+now\b/i.test(text)) score = 8;
+      else if (/\bapply\b/i.test(text) && /\/(apply|application|form|register)/i.test(href)) score = 7;
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = href;
+      }
+    }
+
+    return best;
   });
 }
 
@@ -420,15 +486,38 @@ async function runCloudMode() {
         await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
         await page.waitForTimeout(1800);
 
-        const gates = await detectPortalGates(page);
+        let gates = await detectPortalGates(page);
         let filled = [];
         let skipped = [];
+        let followedApplyLink = false;
 
         if (job.mode === 'fill_and_review' && !gates.hasCaptcha && !gates.requiresLogin && !gates.portalClosed) {
           const rules = buildFieldRules(job.payload || {});
           const result = await fillVisibleFields(page, rules);
           filled = result.filled;
           skipped = result.skipped;
+
+          // If the landing page is just an overview with no empty inputs, follow one obvious Apply link
+          if (filled.length === 0) {
+            const candidateApplyUrl = await findApplyLink(page);
+            const safeApplyUrl = candidateApplyUrl ? await validatePublicUrl(candidateApplyUrl) : null;
+            if (safeApplyUrl && safeApplyUrl !== page.url()) {
+              console.log(`Following Apply link: ${safeApplyUrl}`);
+              try {
+                await page.goto(safeApplyUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
+                await page.waitForTimeout(1600);
+                followedApplyLink = true;
+                gates = await detectPortalGates(page);
+                if (!gates.hasCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+                  const secondPass = await fillVisibleFields(page, rules);
+                  filled = secondPass.filled;
+                  skipped = Array.from(new Set([...skipped, ...secondPass.skipped]));
+                }
+              } catch (navErr) {
+                console.warn('Could not open secondary Apply link:', navErr instanceof Error ? navErr.message : navErr);
+              }
+            }
+          }
         }
 
         const checklist = (job.payload?.checklist || []).map((c) => `Attach: ${c}`);
@@ -445,11 +534,15 @@ async function runCloudMode() {
         } else if (gates.hasCaptcha) {
           summary = 'Verification check (CAPTCHA) detected. Open the official link to continue manually.';
         } else if (gates.requiresLogin) {
-          summary = 'Portal requires account sign-in first. Open the link on your phone/laptop to log in and finish.';
+          summary = followedApplyLink
+            ? 'Followed the Apply link and reached a sign-in page. Log in on your device to finish and submit.'
+            : 'Portal requires account sign-in first. Open the link on your phone/laptop to log in and finish.';
         } else if (job.mode === 'preflight_check') {
           summary = 'Pre-flight check passed: portal is live and open for applications.';
         } else if (filled.length > 0) {
-          summary = `Filled ${filled.length} matching field(s) and saved a review screenshot. Paused before Submit.`;
+          summary = `${
+            followedApplyLink ? 'Opened the application form, f' : 'F'
+          }illed ${filled.length} matching field${filled.length === 1 ? '' : 's'} and saved a review screenshot. Paused before Submit.`;
         } else {
           summary = 'Portal is open, though no empty matching fields appeared on the landing step.';
         }
@@ -457,6 +550,7 @@ async function runCloudMode() {
         const report = {
           finalUrl: (await validatePublicUrl(page.url())) || targetUrl,
           pageTitle: gates.pageTitle,
+          followedApplyLink,
           filledCount: filled.length,
           filledFields: filled,
           manualItems,

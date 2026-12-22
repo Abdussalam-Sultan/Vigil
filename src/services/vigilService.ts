@@ -254,6 +254,18 @@ export async function cancelScheduledRun(
   return data.job;
 }
 
+export async function completeScheduledRun(
+  jobId: string
+): Promise<import('../types/vigil').AutomationJobSummary> {
+  const res = await fetch(`/api/automation/jobs/${encodeURIComponent(jobId)}/complete`, {
+    method: 'POST',
+  });
+  const data = await parseJsonOrThrow<{
+    job: import('../types/vigil').AutomationJobSummary;
+  }>(res, 'Could not mark run completed');
+  return data.job;
+}
+
 export async function triggerScheduledRunNow(jobId: string): Promise<{
   dispatched: boolean;
   reason?: string;

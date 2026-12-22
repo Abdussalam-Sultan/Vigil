@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   cancelAutomationJob,
   claimDueJobs,
+  completeAutomationJob,
   createScheduledJob,
   dispatchGitHubWorkflow,
   getAutomationConfig,
@@ -319,6 +320,15 @@ async function createServer() {
 
   app.post('/api/automation/jobs/:id/cancel', (req: Request, res: Response) => {
     const job = cancelAutomationJob(String(req.params.id || ''));
+    if (!job) {
+      res.status(404).json({ error: 'Scheduled run not found.' });
+      return;
+    }
+    res.json({ job });
+  });
+
+  app.post('/api/automation/jobs/:id/complete', (req: Request, res: Response) => {
+    const job = completeAutomationJob(String(req.params.id || ''));
     if (!job) {
       res.status(404).json({ error: 'Scheduled run not found.' });
       return;

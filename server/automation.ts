@@ -287,6 +287,20 @@ export function cancelAutomationJob(jobId: string): AutomationJobSummary | null 
   return toJobSummary(store.automationJobs[idx]);
 }
 
+export function completeAutomationJob(jobId: string): AutomationJobSummary | null {
+  if (!SAFE_JOB_ID_RE.test(jobId)) return null;
+  const store = readStore();
+  const idx = store.automationJobs.findIndex((j) => j.id === jobId);
+  if (idx === -1) return null;
+  store.automationJobs[idx] = {
+    ...store.automationJobs[idx],
+    status: 'completed',
+    updatedAt: new Date().toISOString(),
+  };
+  writeStore(store);
+  return toJobSummary(store.automationJobs[idx]);
+}
+
 export function claimDueJobs(specificJobId?: string): AutomationJob[] {
   const store = readStore();
   const nowMs = Date.now();
@@ -343,6 +357,7 @@ export function recordJobCallback(
     checkedAt: new Date().toISOString(),
     finalUrl: sanitizeOptionalHttpsUrl(rawReport.finalUrl),
     pageTitle: cleanString(rawReport.pageTitle, 200) || undefined,
+    followedApplyLink: Boolean(rawReport.followedApplyLink),
     filledCount: Math.max(0, Math.min(200, Number(rawReport.filledCount) || 0)),
     filledFields: Array.isArray(rawReport.filledFields)
       ? rawReport.filledFields.map((f) => cleanString(f, 160)).filter(Boolean).slice(0, 60)

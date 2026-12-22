@@ -93,6 +93,7 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     -webkit-tap-highlight-color: transparent;
+    overflow-x: clip;
     transition: background-color 220ms ease, color 220ms ease;
   }
 
@@ -285,6 +286,23 @@ details > summary::-webkit-details-marker {
 .vigil-scroll::-webkit-scrollbar-thumb {
   background: var(--bd);
   border-radius: 99px;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Keep mobile form controls >= 16px to prevent iOS Safari auto-zoom on focus */
+@media (max-width: 639px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
 }
 
 /* Native file input polish matching prototype */

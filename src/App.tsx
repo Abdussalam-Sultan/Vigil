@@ -17,6 +17,7 @@ import {
 } from './constants/vigil';
 import {
   cancelScheduledRun,
+  completeScheduledRun,
   fetchAutomationStatus,
   fetchDiscoveryStatus,
   generateApplicationPack,
@@ -47,6 +48,7 @@ import {
   countDoneToday,
   daysUntil,
   detectDocumentKey,
+  isSafeHttpsUrl,
   isValidEmail,
   loadState,
   missingRequirements,
@@ -250,6 +252,18 @@ export default function App() {
     void refreshAutomationStatus(false);
   }, [refreshAutomationStatus]);
 
+  // Poll faster (every 10s) while any Playwright job is actively running so mobile updates land promptly
+  const hasRunningJob = Boolean(
+    automation?.jobs?.some((j) => j.status === 'running')
+  );
+  useEffect(() => {
+    if (!hasRunningJob) return;
+    const interval = window.setInterval(() => {
+      void refreshAutomationStatus(true);
+    }, 10_000);
+    return () => window.clearInterval(interval);
+  }, [hasRunningJob, refreshAutomationStatus]);
+
   const handleScheduleJob = useCallback(
     async (item: Opportunity, scheduledForIso: string, mode: AutomationMode) => {
       try {
@@ -299,7 +313,7 @@ export default function App() {
         await refreshAutomationStatus(false);
         showToast(
           result.dispatched
-            ? 'Started on GitHub Actions. Watch Inbox for the screenshot report.'
+            ? 'Started on GitHub Actions. We’ll update you here as soon as Playwright finishes.'
             : result.reason || 'Queued for the next scheduled GitHub Actions run.'
         );
       } catch (err) {
@@ -309,6 +323,51 @@ export default function App() {
       }
     },
     [refreshAutomationStatus, showToast]
+  );
+
+  const handleRunAutomationNow = useCallback(
+    async (item: Opportunity, autoTriggered = false) => {
+      if (!isSafeHttpsUrl(item.url)) {
+        if (!autoTriggered) {
+          showToast('Add a valid official portal URL before running Playwright.');
+        }
+        return;
+      }
+      try {
+        const job = await scheduleAutomationRun(
+          item,
+          stateRef.current,
+          new Date().toISOString(),
+          'fill_and_review'
+        );
+        const dispatch = await triggerScheduledRunNow(job.id);
+        await refreshAutomationStatus(false);
+        if (dispatch.dispatched) {
+          pushNotification(
+            autoTriggered
+              ? 'Playwright started filling your form'
+              : 'Filling your form now',
+            `${item.title}: opening the portal, filling matching fields, and pausing before Submit.`,
+            item.id
+          );
+        } else {
+          pushNotification(
+            autoTriggered
+              ? 'Draft ready — queued for Playwright'
+              : 'Queued for Playwright auto-fill',
+            `${item.title}: will run on the next GitHub Actions check. Add GITHUB_TOKEN & GITHUB_REPO for instant runs.`,
+            item.id
+          );
+        }
+      } catch (err) {
+        if (!autoTriggered) {
+          showToast(
+            err instanceof Error ? err.message : 'Could not start Playwright form fill.'
+          );
+        }
+      }
+    },
+    [pushNotification, refreshAutomationStatus, showToast]
   );
 
   const runScan = useCallback(
@@ -416,15 +475,24 @@ export default function App() {
 
       try {
         const pack = await generateApplicationPack(targetItem, stateRef.current);
+        const readyItem: Opportunity = {
+          ...targetItem,
+          st: 'ready',
+          pack,
+          dd: targetItem.dd || todayKey(),
+        };
         setState((prev) => ({
           ...prev,
-          items: prev.items.map((i) =>
-            i.id === targetId
-              ? { ...i, st: 'ready', pack, dd: i.dd || todayKey() }
-              : i
-          ),
+          items: prev.items.map((i) => (i.id === targetId ? readyItem : i)),
         }));
-        pushNotification('Application ready', targetItem.title, targetItem.id);
+        const shouldAutoRun =
+          stateRef.current.autoRunWhenReady !== false &&
+          isSafeHttpsUrl(readyItem.url);
+        if (shouldAutoRun) {
+          void handleRunAutomationNow(readyItem, true);
+        } else {
+          pushNotification('Application ready', targetItem.title, targetItem.id);
+        }
       } catch (err) {
         const msg =
           err instanceof Error ? err.message : 'Couldn’t prepare that application.';
@@ -439,7 +507,7 @@ export default function App() {
         window.clearInterval(stepInterval);
       }
     },
-    [pushNotification, showToast]
+    [handleRunAutomationNow, pushNotification, showToast]
   );
 
   // Scheduled deadline reminder & background refresh check
@@ -666,6 +734,19 @@ export default function App() {
       ...prev,
       items: prev.items.map((i) => (i.id === id ? { ...i, st: 'done' } : i)),
     }));
+    const activeJob = (automation?.jobs || []).find(
+      (j) =>
+        j.opportunityId === id &&
+        j.status !== 'cancelled' &&
+        j.status !== 'completed'
+    );
+    if (activeJob) {
+      void completeScheduledRun(activeJob.id)
+        .then(() => refreshAutomationStatus(false))
+        .catch(() => {
+          // Non-blocking status sync
+        });
+    }
     showToast('Nice work. Marked as submitted.');
   };
 
@@ -948,6 +1029,10 @@ export default function App() {
                 state={state}
                 runs={runs}
                 automation={automation}
+                autoRunWhenReady={state.autoRunWhenReady !== false}
+                onToggleAutoRun={(enabled) =>
+                  setState((prev) => ({ ...prev, autoRunWhenReady: enabled }))
+                }
                 onDispatchJob={handleDispatchJob}
                 onCancelJob={handleCancelJob}
                 onOpenOpportunity={(oppId) =>
@@ -1028,6 +1113,11 @@ export default function App() {
             : null
         }
         githubDispatchConfigured={Boolean(automation?.githubDispatchConfigured)}
+        autoRunWhenReady={state.autoRunWhenReady !== false}
+        onToggleAutoRun={(enabled) =>
+          setState((prev) => ({ ...prev, autoRunWhenReady: enabled }))
+        }
+        onRunAutomationNow={(opp) => handleRunAutomationNow(opp, false)}
         onScheduleJob={handleScheduleJob}
         onCancelJob={handleCancelJob}
         onDispatchJob={handleDispatchJob}

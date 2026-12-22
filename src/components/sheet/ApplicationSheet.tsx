@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react';
-import { CalendarClock, Download, Play, X } from 'lucide-react';
+import {
+  ArrowUpRight,
+  CalendarClock,
+  Check,
+  Download,
+  Play,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { PREP_STEPS, PROFILE_FIELDS } from '../../constants/vigil';
 import type {
   AutomationJobSummary,
@@ -12,11 +21,16 @@ import { daysUntil, isSafeHttpsUrl, missingRequirements, uid } from '../../utils
 import { ClearableInput } from '../ui/ClearableInput';
 import { CopyButton } from '../ui/CopyButton';
 
+type SheetTab = 'draft' | 'details' | 'schedule';
+
 interface ApplicationSheetProps {
   item: Opportunity | null;
   state: VigilState;
   scheduledJob: AutomationJobSummary | null;
   githubDispatchConfigured: boolean;
+  autoRunWhenReady: boolean;
+  onToggleAutoRun: (enabled: boolean) => void;
+  onRunAutomationNow: (item: Opportunity) => Promise<void>;
   onScheduleJob: (item: Opportunity, scheduledForIso: string, mode: AutomationMode) => Promise<void>;
   onCancelJob: (jobId: string) => Promise<void>;
   onDispatchJob: (jobId: string) => Promise<void>;
@@ -47,12 +61,12 @@ function CopyFieldRow({
 }) {
   if (!value) return null;
   return (
-    <div className="mt-[8px] rounded-[16px] bg-[var(--bg)] px-[14px] py-[12px]">
-      <div className="mb-[4px] flex items-center justify-between gap-[8px] text-[12.5px] text-[var(--mu)]">
-        <span>{label}</span>
+    <div className="rounded-[14px] bg-[var(--bg)] px-[14px] py-[12px]">
+      <div className="mb-[4px] flex items-center justify-between gap-[8px] text-[12px] font-medium text-[var(--mu)]">
+        <span className="truncate">{label}</span>
         <CopyButton value={value} onError={onCopyError} />
       </div>
-      <div className="whitespace-pre-wrap text-[14.5px] text-[var(--tx)] [overflow-wrap:anywhere]">
+      <div className="whitespace-pre-wrap text-[14.5px] leading-[1.45] text-[var(--tx)] [overflow-wrap:anywhere]">
         {value}
       </div>
     </div>
@@ -81,7 +95,7 @@ function defaultScheduleDate(deadline?: string): Date {
 const JOB_STATUS_LABELS: Record<AutomationJobSummary['status'], string> = {
   scheduled: 'Scheduled',
   running: 'Running…',
-  ready_for_review: 'Ready to review',
+  ready_for_review: 'Review ready',
   action_needed: 'Action needed',
   completed: 'Done',
   cancelled: 'Cancelled',
@@ -93,6 +107,9 @@ export function ApplicationSheet({
   state,
   scheduledJob,
   githubDispatchConfigured,
+  autoRunWhenReady,
+  onToggleAutoRun,
+  onRunAutomationNow,
   onScheduleJob,
   onCancelJob,
   onDispatchJob,
@@ -106,6 +123,7 @@ export function ApplicationSheet({
   onNotify,
 }: ApplicationSheetProps) {
   const [closing, setClosing] = useState(false);
+  const [activeTab, setActiveTab] = useState<SheetTab>('draft');
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [files, setFiles] = useState<Record<string, File>>({});
   const [extraLabel, setExtraLabel] = useState('');
@@ -123,14 +141,17 @@ export function ApplicationSheet({
     setSaveToProfile(true);
     setClosing(false);
     setScheduleBusy(false);
-    if (item) {
-      setScheduleInput(
-        scheduledJob && scheduledJob.status !== 'cancelled'
-          ? toLocalDateTimeValue(new Date(scheduledJob.scheduledFor))
-          : toLocalDateTimeValue(defaultScheduleDate(item.deadline))
-      );
-      setScheduleMode(scheduledJob?.mode || 'fill_and_review');
-    }
+    setActiveTab('draft');
+  }, [item?.id]);
+
+  useEffect(() => {
+    if (!item) return;
+    setScheduleInput(
+      scheduledJob && scheduledJob.status !== 'cancelled'
+        ? toLocalDateTimeValue(new Date(scheduledJob.scheduledFor))
+        : toLocalDateTimeValue(defaultScheduleDate(item.deadline))
+    );
+    setScheduleMode(scheduledJob?.mode || 'fill_and_review');
   }, [item?.id, scheduledJob?.id, scheduledJob?.scheduledFor]);
 
   useEffect(() => {
@@ -139,9 +160,7 @@ export function ApplicationSheet({
     document.body.style.overflow = 'hidden';
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        handleClose();
-      }
+      if (e.key === 'Escape') handleClose();
     };
     window.addEventListener('keydown', onKeyDown);
 
@@ -167,15 +186,33 @@ export function ApplicationSheet({
   };
 
   const missing = missingRequirements(state, item);
+  const isReadyOrDone = item.st === 'ready' || item.st === 'done';
+  const pack = item.pack || { statement: '', answers: [], checklist: [] };
+
+  const details: [string, string][] = [
+    ...PROFILE_FIELDS.map(
+      (f): [string, string] => [f.label, state.p[f.key] || '']
+    ),
+    ...state.extra.map((x): [string, string] => [x.l, x.v]),
+    ...Object.entries(item.ans || {}).map(([k, v]): [string, string] => [
+      item.req.find((r) => r.k === k)?.l || k,
+      v,
+    ]),
+  ].filter((pair) => Boolean(pair[1]));
+
+  const allCopyText = [
+    pack.statement,
+    ...(pack.answers || []).map((a) => `${a.q}\n${a.a}`),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   const handlePrepareSubmit = () => {
     const collectedAnswers: Record<string, { label: string; value: string }> = {};
     missing.forEach((req) => {
       if (req.t !== 'file') {
         const val = (answers[req.k] || '').trim();
-        if (val) {
-          collectedAnswers[req.k] = { label: req.l, value: val };
-        }
+        if (val) collectedAnswers[req.k] = { label: req.l, value: val };
       }
     });
 
@@ -198,58 +235,146 @@ export function ApplicationSheet({
     onPrepare(item, collectedAnswers, collectedFiles, extra, saveToProfile);
   };
 
-  const renderContent = () => {
+  const handleDownloadPack = () => {
+    const slug = (item.title || 'application')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48);
+    const exportPack = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      title: item.title,
+      provider: item.provider,
+      url: item.url,
+      deadline: item.deadline,
+      profile: Object.fromEntries(
+        Object.entries(state.p).filter(
+          ([k]) => !/pass(word|code)?|secret|token|pin/i.test(k)
+        )
+      ),
+      extra: state.extra.map((x) => ({ label: x.l, value: x.v })),
+      referees: state.referees.map((r) => ({
+        name: r.name,
+        role: r.role,
+        email: r.email,
+        relation: r.relation,
+      })),
+      awards: state.awards.map((a) => ({
+        title: a.title,
+        issuer: a.issuer,
+        year: a.year,
+        note: a.note,
+      })),
+      statement: pack.statement,
+      answers: pack.answers || [],
+      checklist: pack.checklist || [],
+      documents: state.docs.map((d) => ({ label: d.l, filename: d.n })),
+    };
+    const blob = new Blob([JSON.stringify(exportPack, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vigil-autofill-${slug || 'pack'}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    onNotify('Autofill pack downloaded.');
+  };
+
+  const activeDeadline = daysUntil(item.deadline);
+  const presetOptions = [
+    { label: 'In 1 hour', getDate: () => new Date(Date.now() + 3600_000) },
+    {
+      label: 'Tomorrow 9 AM',
+      getDate: () => {
+        const dt = new Date();
+        dt.setDate(dt.getDate() + 1);
+        dt.setHours(9, 0, 0, 0);
+        return dt;
+      },
+    },
+    ...(activeDeadline !== null && activeDeadline >= 3
+      ? [
+          {
+            label: '2 days before',
+            getDate: () => {
+              const dt = new Date(item.deadline);
+              dt.setDate(dt.getDate() - 2);
+              dt.setHours(9, 0, 0, 0);
+              return dt;
+            },
+          },
+        ]
+      : []),
+    ...(activeDeadline !== null && activeDeadline >= 8
+      ? [
+          {
+            label: '1 week before',
+            getDate: () => {
+              const dt = new Date(item.deadline);
+              dt.setDate(dt.getDate() - 7);
+              dt.setHours(9, 0, 0, 0);
+              return dt;
+            },
+          },
+        ]
+      : []),
+  ];
+
+  const renderBody = () => {
     if (item.st === 'need' || item.st === 'new') {
       return (
-        <>
-          <h2 className="font-display text-[24px] font-bold text-[var(--tx)]">
-            {missing.length > 0 ? 'A few details first' : 'Ready to go'}
-          </h2>
-          <p className="mt-[4px] mb-[14px] text-[15px] text-[var(--mu)]">
-            {item.title}
+        <div>
+          <p className="mt-0 mb-[16px] text-[14.5px] leading-[1.5] text-[var(--mu)]">
             {missing.length > 0
-              ? ` asks for ${missing.length} thing${missing.length > 1 ? 's' : ''} Vigil doesn’t have. Leave any blank to skip it.`
-              : ' has everything it needs.'}
+              ? `Add ${missing.length} quick detail${missing.length === 1 ? '' : 's'} so Vigil can draft your application.`
+              : 'You already have everything needed to generate a draft.'}
           </p>
 
-          {missing.map((req) => (
-            <div key={req.k}>
-              <label className="mt-[14px] mb-[5px] block text-[13px] font-medium text-[var(--mu)]">
-                {req.l}
-              </label>
-              {req.t === 'file' ? (
-                <input
-                  type="file"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      setFiles((prev) => ({ ...prev, [req.k]: file }));
+          <div className="flex flex-col gap-[14px]">
+            {missing.map((req) => (
+              <div key={req.k}>
+                <label className="mb-[5px] block text-[13px] font-medium text-[var(--mu)]">
+                  {req.l}
+                </label>
+                {req.t === 'file' ? (
+                  <input
+                    type="file"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        setFiles((prev) => ({ ...prev, [req.k]: file }));
+                      }
+                    }}
+                    className="w-full rounded-[14px] border-[1.5px] border-transparent bg-[var(--bg)] px-[14px] py-[11px] text-[15px] text-[var(--tx)] focus:border-[var(--pr)] focus:bg-[var(--s)] focus:outline-none"
+                  />
+                ) : (
+                  <ClearableInput
+                    multiline={req.t === 'textarea'}
+                    value={answers[req.k] || ''}
+                    onChange={(val) =>
+                      setAnswers((prev) => ({ ...prev, [req.k]: val }))
                     }
-                  }}
-                  className="w-full rounded-[14px] border-[1.5px] border-transparent bg-[var(--bg)] px-[14px] py-[11px] text-[15px] text-[var(--tx)] transition-colors focus:border-[var(--pr)] focus:bg-[var(--s)] focus:outline-none"
-                />
-              ) : (
-                <ClearableInput
-                  multiline={req.t === 'textarea'}
-                  value={answers[req.k] || ''}
-                  onChange={(val) =>
-                    setAnswers((prev) => ({ ...prev, [req.k]: val }))
-                  }
-                />
-              )}
-            </div>
-          ))}
+                  />
+                )}
+              </div>
+            ))}
+          </div>
 
-          <details className="mt-[12px]">
-            <summary className="cursor-pointer py-[8px] text-[14.5px] font-semibold text-[var(--pr)]">
+          <details className="mt-[14px]">
+            <summary className="cursor-pointer py-[8px] text-[14px] font-semibold text-[var(--pr)]">
               + Add another detail
             </summary>
-            <ClearableInput
-              value={extraLabel}
-              onChange={setExtraLabel}
-              placeholder="Field name"
-            />
-            <div className="mt-[8px]">
+            <div className="mt-[6px] flex flex-col gap-[8px]">
+              <ClearableInput
+                value={extraLabel}
+                onChange={setExtraLabel}
+                placeholder="Field name"
+              />
               <ClearableInput
                 value={extraValue}
                 onChange={setExtraValue}
@@ -258,56 +383,39 @@ export function ApplicationSheet({
             </div>
           </details>
 
-          <label className="mt-[16px] flex cursor-pointer items-center gap-[10px] text-[14.5px] font-medium text-[var(--tx)]">
+          <label className="mt-[16px] flex min-h-[44px] cursor-pointer items-center gap-[10px] text-[14px] font-medium text-[var(--tx)]">
             <input
               type="checkbox"
               checked={saveToProfile}
               onChange={(e) => setSaveToProfile(e.target.checked)}
-              className="h-[20px] w-[20px] accent-[var(--pr)] cursor-pointer"
+              className="h-[20px] w-[20px] cursor-pointer accent-[var(--pr)]"
             />
             <span>Save these to my profile for next time</span>
           </label>
-
-          <div className="mt-[18px] flex gap-[10px]">
-            <button
-              type="button"
-              onClick={handleClose}
-              className="flex-1 cursor-pointer rounded-[16px] border-[1.5px] border-[var(--bd)] bg-transparent p-[15px] text-center text-[16px] font-semibold text-[var(--tx)] transition-all duration-150 hover:bg-[var(--s2)] active:scale-[0.97]"
-            >
-              Later
-            </button>
-            <button
-              type="button"
-              onClick={handlePrepareSubmit}
-              className="flex-[2] cursor-pointer rounded-[16px] border-0 bg-[var(--pr)] p-[15px] text-center text-[16px] font-semibold text-[var(--pt)] transition-all duration-150 hover:opacity-95 active:scale-[0.97]"
-            >
-              Prepare application
-            </button>
-          </div>
-        </>
+        </div>
       );
     }
 
     if (item.st === 'busy') {
       const currentStep = item.stp ?? 0;
       return (
-        <>
-          <h2 className="font-display text-[24px] font-bold text-[var(--tx)]">
-            Preparing your application
-          </h2>
-          <div className="mt-[14px]">
+        <div className="py-[10px]">
+          <p className="mt-0 mb-[16px] text-[14.5px] text-[var(--mu)]">
+            Drafting your tailored statement and checking every requirement.
+          </p>
+          <div className="flex flex-col gap-[4px]">
             {PREP_STEPS.map((label, idx) => {
               const isReached = idx <= currentStep;
               const isDone = idx < currentStep;
               return (
                 <div
                   key={label}
-                  className={`flex items-center gap-[10px] py-[9px] text-[15px] transition-colors duration-300 ${
-                    isReached ? 'text-[var(--tx)] font-medium' : 'text-[var(--mu)]'
+                  className={`flex items-center gap-[12px] py-[10px] text-[15px] transition-colors duration-300 ${
+                    isReached ? 'font-medium text-[var(--tx)]' : 'text-[var(--mu)]'
                   }`}
                 >
-                  <i
-                    className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-2 text-[11px] font-bold not-italic transition-all duration-300 ${
+                  <span
+                    className={`flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full border-2 transition-all ${
                       isDone
                         ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)]'
                         : isReached
@@ -315,96 +423,168 @@ export function ApplicationSheet({
                           : 'border-[var(--bd)]'
                     }`}
                   >
-                    {isDone ? '✓' : ''}
-                  </i>
+                    {isDone && <Check className="h-[13px] w-[13px]" strokeWidth={3} />}
+                  </span>
                   <span>{label}</span>
                 </div>
               );
             })}
           </div>
-        </>
+        </div>
       );
     }
 
-    if (item.st === 'ready' || item.st === 'done') {
-      const pack = item.pack || { statement: '', answers: [], checklist: [] };
-      const details: [string, string][] = [
-        ...PROFILE_FIELDS.map(
-          (f): [string, string] => [f.label, state.p[f.key] || '']
-        ),
-        ...state.extra.map((x): [string, string] => [x.l, x.v]),
-        ...Object.entries(item.ans || {}).map(([k, v]): [string, string] => [
-          item.req.find((r) => r.k === k)?.l || k,
-          v,
-        ]),
-      ].filter((pair) => Boolean(pair[1]));
-
-      const allCopyText = [
-        pack.statement,
-        ...(pack.answers || []).map((a) => `${a.q}\n${a.a}`),
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-
-      return (
-        <>
-          <h2 className="font-display text-[24px] font-bold text-[var(--tx)]">
-            {item.title}
-          </h2>
-          <p className="mt-[4px] mb-[12px] text-[15px] text-[var(--mu)]">
-            {item.st === 'done'
-              ? 'Submitted.'
-              : 'Review, then copy each field into the application.'}
-          </p>
-
-          {/* Editable Statement */}
-          <div className="mt-[8px] rounded-[16px] bg-[var(--bg)] px-[14px] py-[12px]">
-            <div className="mb-[6px] flex items-center justify-between gap-[8px] text-[12.5px] text-[var(--mu)]">
-              <span>Statement (editable)</span>
-              <CopyButton value={pack.statement} onError={handleCopyError} />
-            </div>
-            <ClearableInput
-              multiline
-              minHeight={220}
-              value={pack.statement}
-              onChange={(val) => onUpdateStatement(item.id, val)}
-              className="bg-[var(--s)]"
-              ariaLabel="Statement"
-            />
-          </div>
-
-          {/* Short-Answer Fields */}
-          {(pack.answers || []).map((ans, idx) => (
-            <CopyFieldRow
-              key={`${ans.q}-${idx}`}
-              label={ans.q}
-              value={ans.a}
-              onCopyError={handleCopyError}
-            />
-          ))}
-
-          {/* Attachment Checklist */}
-          {(pack.checklist || []).length > 0 && (
-            <>
-              <div className="mx-[4px] mt-[20px] mb-[8px] text-[13px] font-semibold text-[var(--mu)]">
-                Attach these
-              </div>
-              {pack.checklist.map((doc, idx) => (
-                <div
-                  key={`${doc}-${idx}`}
-                  className="mt-[8px] flex items-center gap-[8px] rounded-[14px] bg-[var(--bg)] px-[14px] py-[10px] text-[14px] text-[var(--tx)]"
-                >
-                  <span className="flex-1 [overflow-wrap:anywhere]">{doc}</span>
+    if (isReadyOrDone) {
+      if (activeTab === 'draft') {
+        const hasActiveJob = Boolean(scheduledJob && scheduledJob.status !== 'cancelled');
+        return (
+          <div className="flex flex-col gap-[14px]">
+            {/* One-tap Playwright auto-fill status bar right where users land */}
+            {item.st === 'ready' && (
+              <div className="rounded-[16px] bg-[var(--bg)] p-[13px]">
+                <div className="flex items-start justify-between gap-[10px]">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13.5px] font-semibold text-[var(--tx)]">
+                      {!hasActiveJob
+                        ? 'Auto-fill on the portal'
+                        : scheduledJob?.status === 'running'
+                          ? 'Playwright is filling this form…'
+                          : scheduledJob?.status === 'ready_for_review'
+                            ? `Filled ${scheduledJob.report?.filledCount || 0} field${scheduledJob.report?.filledCount === 1 ? '' : 's'} — review to submit`
+                            : scheduledJob?.status === 'action_needed'
+                              ? 'Portal needs your sign-in or check'
+                              : scheduledJob?.status === 'error'
+                                ? 'Playwright hit a snag'
+                                : scheduledJob?.status === 'completed'
+                                  ? 'Submitted'
+                                  : 'Queued to fill automatically'}
+                    </div>
+                    <p className="m-0 mt-[2px] text-[12.5px] leading-[1.4] text-[var(--mu)]">
+                      {scheduledJob?.report?.summary ||
+                        (hasActiveJob
+                          ? 'We’ll notify your Inbox as soon as the status updates.'
+                          : 'Opens the official form, fills your matching answers, saves a screenshot, and stops before Submit.')}
+                    </p>
+                  </div>
                 </div>
-              ))}
-            </>
-          )}
+                <div className="mt-[10px] flex flex-wrap gap-[8px]">
+                  {(!hasActiveJob ||
+                    scheduledJob?.status === 'error' ||
+                    scheduledJob?.status === 'action_needed') && (
+                    <button
+                      type="button"
+                      disabled={scheduleBusy}
+                      onClick={async () => {
+                        setScheduleBusy(true);
+                        try {
+                          await onRunAutomationNow(item);
+                        } finally {
+                          setScheduleBusy(false);
+                        }
+                      }}
+                      className="inline-flex min-h-[38px] cursor-pointer items-center gap-[6px] rounded-[11px] border-0 bg-[var(--pr)] px-[13px] py-[7px] text-[13px] font-semibold text-[var(--pt)] disabled:opacity-50"
+                    >
+                      <Play className="h-[13px] w-[13px]" />
+                      {scheduledJob?.status === 'error'
+                        ? 'Retry auto-fill'
+                        : 'Fill form now'}
+                    </button>
+                  )}
+                  {hasActiveJob && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('schedule')}
+                      className="min-h-[38px] cursor-pointer rounded-[11px] border-0 bg-[var(--s2)] px-[12px] py-[7px] text-[13px] font-semibold text-[var(--tx)]"
+                    >
+                      View status report
+                    </button>
+                  )}
+                  {scheduledJob?.report?.artifactRunUrl &&
+                    isSafeHttpsUrl(scheduledJob.report.artifactRunUrl) && (
+                      <a
+                        href={scheduledJob.report.artifactRunUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[38px] items-center rounded-[11px] bg-[var(--pl)] px-[12px] py-[7px] text-[13px] font-semibold text-[var(--pr)] no-underline"
+                      >
+                        Screenshot
+                      </a>
+                    )}
+                </div>
+              </div>
+            )}
 
-          {/* One-Tap Personal Details */}
-          <details open className="mt-[14px]">
-            <summary className="cursor-pointer py-[8px] text-[14.5px] font-semibold text-[var(--pr)]">
-              Your details, one tap each
-            </summary>
+            <div>
+              <div className="mb-[6px] flex items-center justify-between gap-[8px]">
+                <span className="text-[13px] font-semibold text-[var(--mu)]">
+                  Statement
+                </span>
+                <div className="flex items-center gap-[6px]">
+                  <button
+                    type="button"
+                    onClick={() => onRegenerate(item.id)}
+                    className="inline-flex min-h-[32px] cursor-pointer items-center gap-[4px] rounded-[10px] border-0 bg-[var(--s2)] px-[10px] py-[4px] text-[12px] font-semibold text-[var(--tx)] hover:opacity-90 active:scale-95"
+                  >
+                    <RotateCcw className="h-[12px] w-[12px]" />
+                    Rewrite
+                  </button>
+                  <CopyButton value={pack.statement} onError={handleCopyError} />
+                </div>
+              </div>
+              <ClearableInput
+                multiline
+                minHeight={210}
+                value={pack.statement}
+                onChange={(val) => onUpdateStatement(item.id, val)}
+                className="bg-[var(--bg)]"
+                ariaLabel="Statement"
+              />
+            </div>
+
+            {(pack.answers || []).length > 0 && (
+              <div className="flex flex-col gap-[8px]">
+                <div className="text-[13px] font-semibold text-[var(--mu)]">
+                  Short answers
+                </div>
+                {pack.answers.map((ans, idx) => (
+                  <CopyFieldRow
+                    key={`${ans.q}-${idx}`}
+                    label={ans.q}
+                    value={ans.a}
+                    onCopyError={handleCopyError}
+                  />
+                ))}
+              </div>
+            )}
+
+            {(pack.checklist || []).length > 0 && (
+              <div className="border-t border-[var(--bd)] pt-[14px]">
+                <div className="mb-[8px] text-[13px] font-semibold text-[var(--mu)]">
+                  Documents to attach
+                </div>
+                <ul className="m-0 flex list-none flex-col gap-[6px] p-0 text-[14px] text-[var(--tx)]">
+                  {pack.checklist.map((doc, idx) => (
+                    <li key={`${doc}-${idx}`} className="flex items-start gap-[8px]">
+                      <Check
+                        aria-hidden="true"
+                        className="mt-[3px] h-[14px] w-[14px] shrink-0 text-[var(--pr)]"
+                      />
+                      <span className="[overflow-wrap:anywhere]">{doc}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      if (activeTab === 'details') {
+        return (
+          <div className="flex flex-col gap-[8px]">
+            <p className="m-0 mb-[4px] text-[13.5px] text-[var(--mu)]">
+              Tap Copy beside any field to paste into the portal.
+            </p>
             {details.map(([label, val], idx) => (
               <CopyFieldRow
                 key={`${label}-${idx}`}
@@ -413,385 +593,384 @@ export function ApplicationSheet({
                 onCopyError={handleCopyError}
               />
             ))}
-          </details>
+            {allCopyText && (
+              <CopyButton
+                value={allCopyText}
+                onError={handleCopyError}
+                label="Copy statement & answers"
+                copiedLabel="Copied ✓"
+                className="mt-[8px] min-h-[46px] w-full cursor-pointer rounded-[14px] border-0 bg-[var(--s2)] p-[12px] text-center text-[14.5px] font-semibold text-[var(--tx)]"
+              />
+            )}
+          </div>
+        );
+      }
 
-          {/* Mobile-First Scheduled Playwright Run Card */}
-          {item.st === 'ready' && isSafeHttpsUrl(item.url) && (
-            <div className="mt-[18px] rounded-[18px] bg-[var(--bg)] p-[14px]">
-              <div className="mb-[8px] flex items-center justify-between gap-[8px]">
-                <div className="flex items-center gap-[8px] text-[14px] font-semibold text-[var(--tx)]">
-                  <CalendarClock className="h-[17px] w-[17px] text-[var(--pr)]" />
-                  <span>Scheduled run (GitHub Actions)</span>
-                </div>
-                {scheduledJob && scheduledJob.status !== 'cancelled' && (
-                  <span
-                    className="rounded-full px-[9px] py-[2px] text-[11.5px] font-semibold whitespace-nowrap"
-                    style={{
-                      backgroundColor:
-                        scheduledJob.status === 'ready_for_review'
-                          ? 'var(--pl)'
-                          : scheduledJob.status === 'action_needed' || scheduledJob.status === 'error'
-                            ? 'var(--warn-bg)'
-                            : 'var(--s2)',
-                      color:
-                        scheduledJob.status === 'ready_for_review'
-                          ? 'var(--pr)'
-                          : scheduledJob.status === 'action_needed' || scheduledJob.status === 'error'
-                            ? 'var(--warn-tx)'
-                            : 'var(--tx)',
-                    }}
-                  >
-                    {JOB_STATUS_LABELS[scheduledJob.status]}
-                  </span>
-                )}
+      // Schedule Tab
+      return (
+        <div className="flex flex-col gap-[14px]">
+          <p className="m-0 text-[13.5px] leading-[1.5] text-[var(--mu)]">
+            Playwright opens the official portal, follows the Apply link if needed, fills matching fields, captures a screenshot, and updates your status here — pausing right before Submit.
+          </p>
+
+          <label className="flex min-h-[46px] cursor-pointer items-center justify-between gap-[12px] rounded-[14px] bg-[var(--bg)] px-[14px] py-[10px]">
+            <span className="min-w-0">
+              <span className="block text-[13.5px] font-semibold text-[var(--tx)]">
+                Auto-fill when draft is ready
+              </span>
+              <span className="block text-[12px] text-[var(--mu)]">
+                Start Playwright automatically once all info is complete
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={autoRunWhenReady}
+              onChange={(e) => onToggleAutoRun(e.target.checked)}
+              className="h-[20px] w-[20px] shrink-0 cursor-pointer accent-[var(--pr)]"
+            />
+          </label>
+
+          {scheduledJob && scheduledJob.status !== 'cancelled' && (
+            <div className="rounded-[16px] bg-[var(--bg)] p-[14px]">
+              <div className="flex items-center justify-between gap-[8px]">
+                <span className="text-[14px] font-semibold text-[var(--tx)]">
+                  {new Date(scheduledJob.scheduledFor).toLocaleString([], {
+                    weekday: 'short',
+                    month: 'short',
+                    day: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+                <span
+                  className={`text-[12px] font-semibold ${
+                    scheduledJob.status === 'ready_for_review' ||
+                    scheduledJob.status === 'completed'
+                      ? 'text-[var(--pr)]'
+                      : scheduledJob.status === 'action_needed' || scheduledJob.status === 'error'
+                        ? 'text-[var(--warn-tx)]'
+                        : 'text-[var(--mu)]'
+                  }`}
+                >
+                  {JOB_STATUS_LABELS[scheduledJob.status]}
+                </span>
               </div>
 
-              {scheduledJob && scheduledJob.status !== 'cancelled' && (
-                <div className="mb-[10px] rounded-[14px] bg-[var(--s)] p-[11px] text-[13px] text-[var(--mu)]">
-                  <div className="font-medium text-[var(--tx)]">
-                    {new Date(scheduledJob.scheduledFor).toLocaleString([], {
-                      weekday: 'short',
-                      month: 'short',
-                      day: 'numeric',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                    {' · '}
-                    {scheduledJob.mode === 'fill_and_review'
-                      ? 'Fill & pause'
-                      : 'Pre-flight check'}
+              {/* Clean 3-step live status indicator */}
+              <div className="mt-[10px] grid grid-cols-3 gap-[6px]">
+                {(
+                  [
+                    ['Queued', true],
+                    [
+                      'Filling',
+                      scheduledJob.status === 'running' ||
+                        scheduledJob.status === 'ready_for_review' ||
+                        scheduledJob.status === 'action_needed' ||
+                        scheduledJob.status === 'completed',
+                    ],
+                    [
+                      scheduledJob.status === 'completed' ? 'Submitted' : 'Review',
+                      scheduledJob.status === 'ready_for_review' ||
+                        scheduledJob.status === 'completed',
+                    ],
+                  ] as const
+                ).map(([label, reached]) => (
+                  <div key={label}>
+                    <div
+                      className={`h-[4px] rounded-full transition-colors ${
+                        reached ? 'bg-[var(--pr)]' : 'bg-[var(--bd)]'
+                      }`}
+                    />
+                    <span className="mt-[4px] block text-[11px] font-medium text-[var(--mu)]">
+                      {label}
+                    </span>
                   </div>
-                  {scheduledJob.report?.summary && (
-                    <p className="m-0 mt-[4px] text-[12.5px] text-[var(--tx)]/85">
-                      {scheduledJob.report.summary}
-                    </p>
-                  )}
-                  <div className="mt-[9px] flex flex-wrap gap-[8px]">
-                    <button
-                      type="button"
-                      disabled={scheduleBusy || scheduledJob.status === 'running'}
-                      onClick={async () => {
-                        setScheduleBusy(true);
-                        try {
-                          await onDispatchJob(scheduledJob.id);
-                        } finally {
-                          setScheduleBusy(false);
-                        }
-                      }}
-                      className="inline-flex min-h-[38px] cursor-pointer items-center gap-[6px] rounded-[11px] border-0 bg-[var(--pl)] px-[12px] py-[7px] text-[12.5px] font-semibold text-[var(--pr)] active:scale-[0.97] disabled:opacity-50"
-                    >
-                      <Play className="h-[13px] w-[13px]" />
-                      {githubDispatchConfigured ? 'Run now' : 'Queue next'}
-                    </button>
-                    {scheduledJob.report?.artifactRunUrl &&
-                      isSafeHttpsUrl(scheduledJob.report.artifactRunUrl) && (
-                        <a
-                          href={scheduledJob.report.artifactRunUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex min-h-[38px] items-center rounded-[11px] bg-[var(--s2)] px-[12px] py-[7px] text-[12.5px] font-semibold text-[var(--tx)] no-underline active:scale-[0.97]"
-                        >
-                          View screenshot
-                        </a>
-                      )}
-                    <button
-                      type="button"
-                      disabled={scheduleBusy}
-                      onClick={async () => {
-                        setScheduleBusy(true);
-                        try {
-                          await onCancelJob(scheduledJob.id);
-                        } finally {
-                          setScheduleBusy(false);
-                        }
-                      }}
-                      className="inline-flex min-h-[38px] cursor-pointer items-center gap-[4px] rounded-[11px] border-0 bg-transparent px-[8px] py-[7px] text-[12.5px] font-medium text-[var(--mu)] hover:text-[var(--rd)]"
-                    >
-                      <X className="h-[13px] w-[13px]" />
-                      Cancel
-                    </button>
+                ))}
+              </div>
+
+              {scheduledJob.report?.summary && (
+                <p className="m-0 mt-[10px] text-[13px] leading-[1.45] text-[var(--tx)]/90">
+                  {scheduledJob.report.summary}
+                </p>
+              )}
+
+              {(scheduledJob.report?.filledFields || []).length > 0 && (
+                <div className="mt-[10px] border-t border-[var(--bd)] pt-[10px]">
+                  <div className="mb-[5px] text-[11.5px] font-semibold text-[var(--pr)]">
+                    Fields filled ({scheduledJob.report!.filledFields.length})
+                  </div>
+                  <div className="flex flex-wrap gap-[5px]">
+                    {scheduledJob.report!.filledFields.map((field, idx) => (
+                      <span
+                        key={`${field}-${idx}`}
+                        className="inline-flex items-center gap-[4px] rounded-[8px] bg-[var(--pl)] px-[8px] py-[3px] text-[12px] font-medium text-[var(--pr)]"
+                      >
+                        <Check className="h-[11px] w-[11px]" strokeWidth={2.8} />
+                        {field}
+                      </span>
+                    ))}
                   </div>
                 </div>
               )}
 
-              <p className="m-0 mb-[10px] text-[12.5px] text-[var(--mu)]">
-                Runs on GitHub Actions at your chosen time, captures a review screenshot, and pauses before Submit so you stay in control on mobile.
-              </p>
+              {(scheduledJob.report?.manualItems || []).length > 0 && (
+                <div className="mt-[10px] border-t border-[var(--bd)] pt-[10px]">
+                  <div className="mb-[4px] text-[11.5px] font-semibold text-[var(--mu)]">
+                    Left for you to finish
+                  </div>
+                  <ul className="m-0 flex list-none flex-col gap-[3px] p-0 text-[12.5px] text-[var(--mu)]">
+                    {scheduledJob.report!.manualItems.slice(0, 6).map((manual, idx) => (
+                      <li key={`${manual}-${idx}`} className="[overflow-wrap:anywhere]">
+                        • {manual}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
-              {/* Quick Thumb Presets */}
-              <div className="mb-[10px] grid grid-cols-2 gap-[6px]">
-                {(
-                  [
-                    {
-                      label: 'In 1 hour',
-                      getDate: () => new Date(Date.now() + 3600_000),
-                    },
-                    {
-                      label: 'Tomorrow 9 AM',
-                      getDate: () => {
-                        const dt = new Date();
-                        dt.setDate(dt.getDate() + 1);
-                        dt.setHours(9, 0, 0, 0);
-                        return dt;
-                      },
-                    },
-                    ...(daysUntil(item.deadline) !== null && (daysUntil(item.deadline) ?? 0) >= 3
-                      ? [
-                          {
-                            label: '48h before deadline',
-                            getDate: () => {
-                              const dt = new Date(item.deadline);
-                              dt.setDate(dt.getDate() - 2);
-                              dt.setHours(9, 0, 0, 0);
-                              return dt;
-                            },
-                          },
-                        ]
-                      : []),
-                    ...(daysUntil(item.deadline) !== null && (daysUntil(item.deadline) ?? 0) >= 8
-                      ? [
-                          {
-                            label: '1 week before',
-                            getDate: () => {
-                              const dt = new Date(item.deadline);
-                              dt.setDate(dt.getDate() - 7);
-                              dt.setHours(9, 0, 0, 0);
-                              return dt;
-                            },
-                          },
-                        ]
-                      : []),
-                  ] as const
-                ).map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => setScheduleInput(toLocalDateTimeValue(preset.getDate()))}
-                    className="min-h-[40px] cursor-pointer rounded-[12px] border border-[var(--bd)] bg-[var(--s)] px-[10px] py-[8px] text-[12.5px] font-semibold text-[var(--tx)] transition-colors hover:border-[var(--pr)]/60 active:scale-[0.97]"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-
-              <input
-                type="datetime-local"
-                value={scheduleInput}
-                onChange={(e) => setScheduleInput(e.target.value)}
-                aria-label="Choose date and time for automated run"
-                className="mb-[10px] min-h-[46px] w-full rounded-[14px] border-[1.5px] border-transparent bg-[var(--s)] px-[12px] py-[10px] text-[15px] text-[var(--tx)] focus:border-[var(--pr)] focus:outline-none"
-              />
-
-              <div className="mb-[10px] grid grid-cols-2 gap-[4px] rounded-[12px] bg-[var(--s)] p-[4px]">
-                {(
-                  [
-                    ['fill_and_review', 'Fill & pause'],
-                    ['preflight_check', 'Pre-flight check'],
-                  ] as const
-                ).map(([modeKey, label]) => {
-                  const active = scheduleMode === modeKey;
-                  return (
-                    <button
-                      key={modeKey}
-                      type="button"
-                      onClick={() => setScheduleMode(modeKey)}
-                      className={`min-h-[38px] cursor-pointer rounded-[9px] border-0 px-[8px] py-[6px] text-[12.5px] font-semibold transition-all ${
-                        active
-                          ? 'bg-[var(--pl)] text-[var(--pr)]'
-                          : 'bg-transparent text-[var(--mu)]'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <button
-                type="button"
-                disabled={scheduleBusy || !scheduleInput}
-                onClick={async () => {
-                  const parsed = new Date(scheduleInput);
-                  if (Number.isNaN(parsed.getTime())) {
-                    onNotify('Pick a valid date and time.');
-                    return;
-                  }
-                  setScheduleBusy(true);
-                  try {
-                    await onScheduleJob(item, parsed.toISOString(), scheduleMode);
-                  } finally {
-                    setScheduleBusy(false);
-                  }
-                }}
-                className="min-h-[46px] w-full cursor-pointer rounded-[14px] border-0 bg-[var(--pr)] px-[14px] py-[12px] text-[14.5px] font-semibold text-[var(--pt)] transition-all active:scale-[0.97] disabled:opacity-50"
-              >
-                {scheduleBusy
-                  ? 'Saving schedule…'
-                  : scheduledJob && scheduledJob.status !== 'cancelled'
-                    ? 'Update schedule'
-                    : 'Schedule run'}
-              </button>
-
-              <details className="mt-[10px]">
-                <summary className="cursor-pointer py-[4px] text-[12.5px] font-medium text-[var(--mu)] hover:text-[var(--tx)]">
-                  Desktop assisted autofill pack
-                </summary>
+              <div className="mt-[12px] flex flex-wrap gap-[8px]">
                 <button
                   type="button"
-                  onClick={() => {
-                    const slug = (item.title || 'application')
-                      .toLowerCase()
-                      .replace(/[^a-z0-9]+/g, '-')
-                      .replace(/^-|-$/g, '')
-                      .slice(0, 48);
-                    const exportPack = {
-                      version: 1,
-                      exportedAt: new Date().toISOString(),
-                      title: item.title,
-                      provider: item.provider,
-                      url: item.url,
-                      deadline: item.deadline,
-                      profile: Object.fromEntries(
-                        Object.entries(state.p).filter(
-                          ([k]) => !/pass(word|code)?|secret|token|pin/i.test(k)
-                        )
-                      ),
-                      extra: state.extra.map((x) => ({ label: x.l, value: x.v })),
-                      referees: state.referees.map((r) => ({
-                        name: r.name,
-                        role: r.role,
-                        email: r.email,
-                        relation: r.relation,
-                      })),
-                      awards: state.awards.map((a) => ({
-                        title: a.title,
-                        issuer: a.issuer,
-                        year: a.year,
-                        note: a.note,
-                      })),
-                      statement: pack.statement,
-                      answers: pack.answers || [],
-                      checklist: pack.checklist || [],
-                      documents: state.docs.map((d) => ({ label: d.l, filename: d.n })),
-                    };
-                    const blob = new Blob([JSON.stringify(exportPack, null, 2)], {
-                      type: 'application/json',
-                    });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `vigil-autofill-${slug || 'pack'}.json`;
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
-                    URL.revokeObjectURL(url);
-                    onNotify('Autofill pack downloaded for desktop Playwright.');
+                  disabled={scheduleBusy || scheduledJob.status === 'running'}
+                  onClick={async () => {
+                    setScheduleBusy(true);
+                    try {
+                      await onDispatchJob(scheduledJob.id);
+                    } finally {
+                      setScheduleBusy(false);
+                    }
                   }}
-                  className="mt-[6px] inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-[8px] rounded-[12px] border border-[var(--bd)] bg-[var(--s)] px-[12px] py-[8px] text-[13px] font-semibold text-[var(--tx)] active:scale-[0.97]"
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-[6px] rounded-[12px] border-0 bg-[var(--pl)] px-[13px] py-[8px] text-[13px] font-semibold text-[var(--pr)] disabled:opacity-50"
                 >
-                  <Download className="h-[15px] w-[15px]" />
-                  Download autofill pack (.json)
+                  <Play className="h-[13px] w-[13px]" />
+                  {scheduledJob.status === 'error'
+                    ? 'Retry now'
+                    : githubDispatchConfigured
+                      ? 'Run now'
+                      : 'Queue next'}
                 </button>
-              </details>
+                {scheduledJob.report?.artifactRunUrl &&
+                  isSafeHttpsUrl(scheduledJob.report.artifactRunUrl) && (
+                    <a
+                      href={scheduledJob.report.artifactRunUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[40px] items-center rounded-[12px] bg-[var(--s2)] px-[13px] py-[8px] text-[13px] font-semibold text-[var(--tx)] no-underline"
+                    >
+                      View screenshot
+                    </a>
+                  )}
+                {scheduledJob.report?.finalUrl &&
+                  isSafeHttpsUrl(scheduledJob.report.finalUrl) && (
+                    <a
+                      href={scheduledJob.report.finalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[40px] items-center gap-[4px] rounded-[12px] bg-[var(--s2)] px-[13px] py-[8px] text-[13px] font-semibold text-[var(--tx)] no-underline"
+                    >
+                      Open form
+                      <ArrowUpRight className="h-[14px] w-[14px]" />
+                    </a>
+                  )}
+                <button
+                  type="button"
+                  disabled={scheduleBusy}
+                  onClick={async () => {
+                    setScheduleBusy(true);
+                    try {
+                      await onCancelJob(scheduledJob.id);
+                    } finally {
+                      setScheduleBusy(false);
+                    }
+                  }}
+                  className="min-h-[40px] cursor-pointer rounded-[12px] border-0 bg-transparent px-[10px] py-[8px] text-[13px] font-medium text-[var(--mu)] hover:text-[var(--rd)]"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           )}
 
-          {/* Action Rows */}
-          <div className="mt-[16px] flex gap-[10px]">
-            {isSafeHttpsUrl(item.url) && (
-              <a
-                href={item.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex-[2] cursor-pointer rounded-[16px] border-0 bg-[var(--pr)] p-[15px] text-center text-[16px] font-semibold text-[var(--pt)] no-underline transition-all duration-150 hover:opacity-95 active:scale-[0.97]"
-              >
-                Open official page
-              </a>
-            )}
-            <button
-              type="button"
-              onClick={() => onRegenerate(item.id)}
-              className="flex-1 cursor-pointer rounded-[16px] border-0 bg-[var(--s2)] p-[15px] text-center text-[16px] font-semibold text-[var(--tx)] transition-all duration-150 hover:opacity-90 active:scale-[0.97]"
-            >
-              Rewrite
-            </button>
+          <div>
+            <div className="mb-[6px] text-[12.5px] font-semibold text-[var(--mu)]">
+              Quick time
+            </div>
+            <div className="grid grid-cols-2 gap-[8px]">
+              {presetOptions.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => setScheduleInput(toLocalDateTimeValue(preset.getDate()))}
+                  className="min-h-[42px] cursor-pointer rounded-[12px] border border-[var(--bd)] bg-[var(--s)] px-[10px] py-[8px] text-[13px] font-medium text-[var(--tx)] transition-colors hover:border-[var(--pr)] active:scale-[0.97]"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="mt-[10px] flex gap-[10px]">
-            {item.st === 'ready' ? (
+          <div>
+            <label className="mb-[5px] block text-[12.5px] font-semibold text-[var(--mu)]">
+              Exact date &amp; time
+            </label>
+            <input
+              type="datetime-local"
+              value={scheduleInput}
+              onChange={(e) => setScheduleInput(e.target.value)}
+              aria-label="Choose date and time for automated run"
+              className="min-h-[48px] w-full rounded-[14px] border-[1.5px] border-transparent bg-[var(--bg)] px-[14px] py-[10px] text-[16px] text-[var(--tx)] focus:border-[var(--pr)] focus:bg-[var(--s)] focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-[4px] rounded-[12px] bg-[var(--bg)] p-[4px]">
+            {(
+              [
+                ['fill_and_review', 'Fill & pause'],
+                ['preflight_check', 'Pre-flight check'],
+              ] as const
+            ).map(([modeKey, label]) => (
               <button
+                key={modeKey}
                 type="button"
-                onClick={() => onMarkSubmitted(item.id)}
-                className="flex-1 cursor-pointer rounded-[16px] border-0 bg-[var(--pr)] p-[15px] text-center text-[16px] font-semibold text-[var(--pt)] transition-all duration-150 hover:opacity-95 active:scale-[0.97]"
+                onClick={() => setScheduleMode(modeKey)}
+                className={`min-h-[40px] cursor-pointer rounded-[9px] border-0 px-[8px] py-[6px] text-[13px] font-semibold transition-all ${
+                  scheduleMode === modeKey
+                    ? 'bg-[var(--s)] text-[var(--pr)] shadow-sm'
+                    : 'bg-transparent text-[var(--mu)]'
+                }`}
               >
-                I’ve submitted it
+                {label}
               </button>
-            ) : (
-              <CopyButton
-                value={allCopyText}
-                onError={handleCopyError}
-                label="Copy everything"
-                copiedLabel="Copied ✓"
-                className="w-full cursor-pointer rounded-[16px] border-0 bg-[var(--s2)] p-[15px] text-center text-[16px] font-semibold text-[var(--tx)] transition-all duration-150 hover:opacity-90 active:scale-[0.97]"
-              />
-            )}
+            ))}
           </div>
 
-          <div className="mt-[12px] flex items-center gap-[10px]">
-            <button
-              type="button"
-              onClick={handleClose}
-              className="flex-1 cursor-pointer rounded-[16px] border-[1.5px] border-[var(--bd)] bg-transparent p-[14px] text-center text-[15px] font-semibold text-[var(--tx)] transition-all duration-150 hover:bg-[var(--s2)] active:scale-[0.97]"
-            >
-              Close
-            </button>
-            <button
-              type="button"
-              onClick={() => onRemove(item.id)}
-              className="cursor-pointer border-0 bg-transparent px-[12px] py-[8px] text-[13px] text-[var(--mu)] underline hover:text-[var(--rd)]"
-            >
-              Remove
-            </button>
-          </div>
-        </>
+          <button
+            type="button"
+            disabled={scheduleBusy || !scheduleInput}
+            onClick={async () => {
+              const parsed = new Date(scheduleInput);
+              if (Number.isNaN(parsed.getTime())) {
+                onNotify('Pick a valid date and time.');
+                return;
+              }
+              setScheduleBusy(true);
+              try {
+                await onScheduleJob(item, parsed.toISOString(), scheduleMode);
+              } finally {
+                setScheduleBusy(false);
+              }
+            }}
+            className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-[8px] rounded-[14px] border-0 bg-[var(--pr)] px-[16px] py-[12px] text-[15px] font-semibold text-[var(--pt)] disabled:opacity-50"
+          >
+            <CalendarClock className="h-[17px] w-[17px]" />
+            {scheduleBusy
+              ? 'Saving…'
+              : scheduledJob && scheduledJob.status !== 'cancelled'
+                ? 'Update schedule'
+                : 'Schedule run'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadPack}
+            className="inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-[7px] rounded-[12px] border border-[var(--bd)] bg-transparent px-[12px] py-[8px] text-[13px] font-medium text-[var(--mu)] hover:bg-[var(--s2)]/60 hover:text-[var(--tx)]"
+          >
+            <Download className="h-[15px] w-[15px]" />
+            Download desktop autofill pack
+          </button>
+        </div>
       );
     }
 
     // Skipped state
     return (
-      <>
-        <h2 className="font-display text-[24px] font-bold text-[var(--tx)]">
-          {item.title}
-        </h2>
-        <p className="mt-[4px] mb-[16px] text-[15px] text-[var(--mu)]">
-          You skipped this one.
+      <div className="py-[12px]">
+        <p className="m-0 text-[15px] text-[var(--mu)]">
+          You skipped this opportunity. Move it back to Today whenever you’d like to apply.
         </p>
-        <div className="mt-[16px] flex gap-[10px]">
+      </div>
+    );
+  };
+
+  const renderFooter = () => {
+    if (item.st === 'busy') return null;
+
+    if (item.st === 'need' || item.st === 'new') {
+      return (
+        <div className="flex gap-[10px]">
+          <button
+            type="button"
+            onClick={handleClose}
+            className="min-h-[48px] flex-1 cursor-pointer rounded-[14px] border-0 bg-[var(--s2)] px-[14px] text-[15px] font-semibold text-[var(--tx)]"
+          >
+            Later
+          </button>
+          <button
+            type="button"
+            onClick={handlePrepareSubmit}
+            className="min-h-[48px] flex-[2] cursor-pointer rounded-[14px] border-0 bg-[var(--pr)] px-[14px] text-[15px] font-semibold text-[var(--pt)]"
+          >
+            Prepare draft
+          </button>
+        </div>
+      );
+    }
+
+    if (item.st === 'skip') {
+      return (
+        <div className="flex gap-[10px]">
+          <button
+            type="button"
+            onClick={() => onRemove(item.id)}
+            aria-label="Remove opportunity"
+            className="flex min-h-[48px] min-w-[48px] cursor-pointer items-center justify-center rounded-[14px] border-0 bg-[var(--s2)] text-[var(--mu)] hover:text-[var(--rd)]"
+          >
+            <Trash2 className="h-[18px] w-[18px]" />
+          </button>
           <button
             type="button"
             onClick={() => onRestore(item.id)}
-            className="flex-1 cursor-pointer rounded-[16px] border-0 bg-[var(--pr)] p-[15px] text-center text-[16px] font-semibold text-[var(--pt)] transition-all duration-150 hover:opacity-95 active:scale-[0.97]"
+            className="min-h-[48px] flex-1 cursor-pointer rounded-[14px] border-0 bg-[var(--pr)] px-[14px] text-[15px] font-semibold text-[var(--pt)]"
           >
             Move back to Today
           </button>
         </div>
-        <div className="mt-[12px] flex items-center gap-[10px]">
+      );
+    }
+
+    // Ready / Done footer
+    return (
+      <div className="flex gap-[10px]">
+        {isSafeHttpsUrl(item.url) && (
+          <a
+            href={item.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-[5px] rounded-[14px] bg-[var(--s2)] px-[14px] text-[14.5px] font-semibold text-[var(--tx)] no-underline"
+          >
+            Open portal
+            <ArrowUpRight className="h-[16px] w-[16px]" />
+          </a>
+        )}
+        {item.st === 'ready' ? (
           <button
             type="button"
-            onClick={handleClose}
-            className="flex-1 cursor-pointer rounded-[16px] border-[1.5px] border-[var(--bd)] bg-transparent p-[14px] text-center text-[15px] font-semibold text-[var(--tx)] transition-all duration-150 hover:bg-[var(--s2)] active:scale-[0.97]"
+            onClick={() => onMarkSubmitted(item.id)}
+            className="min-h-[48px] flex-1 cursor-pointer rounded-[14px] border-0 bg-[var(--pr)] px-[14px] text-[14.5px] font-semibold text-[var(--pt)]"
           >
-            Close
+            Mark submitted
           </button>
+        ) : (
           <button
             type="button"
             onClick={() => onRemove(item.id)}
-            className="cursor-pointer border-0 bg-transparent px-[12px] py-[8px] text-[13px] text-[var(--mu)] underline hover:text-[var(--rd)]"
+            className="inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-[6px] rounded-[14px] border-0 bg-[var(--s2)] px-[16px] text-[14px] font-semibold text-[var(--mu)] hover:text-[var(--rd)]"
           >
+            <Trash2 className="h-[15px] w-[15px]" />
             Remove
           </button>
-        </div>
-      </>
+        )}
+      </div>
     );
   };
 
@@ -808,15 +987,84 @@ export function ApplicationSheet({
       }`}
     >
       <div
-        className={`vigil-scroll pb-safe-sheet max-h-[92vh] w-full max-w-[560px] overflow-y-auto rounded-t-[28px] bg-[var(--s)] px-[18px] pt-[14px] lg:h-full lg:max-h-full lg:w-[540px] lg:max-w-[90vw] lg:rounded-none lg:rounded-l-[28px] lg:px-[24px] lg:pt-[24px] ${
+        className={`flex max-h-[92vh] w-full max-w-[560px] flex-col rounded-t-[26px] bg-[var(--s)] lg:h-full lg:max-h-full lg:w-[500px] lg:max-w-[90vw] lg:rounded-none lg:rounded-l-[26px] ${
           closing ? 'anim-sheet-down' : 'anim-sheet-up'
         }`}
       >
+        {/* Drag handle (mobile) */}
         <div
           aria-hidden="true"
-          className="mx-auto mb-[14px] h-[4px] w-[40px] rounded-[9px] bg-[var(--bd)] lg:hidden"
+          className="mx-auto mt-[10px] mb-[2px] h-[4px] w-[36px] shrink-0 rounded-full bg-[var(--bd)] lg:hidden"
         />
-        {renderContent()}
+
+        {/* Pinned Header */}
+        <div className="shrink-0 px-[20px] pt-[12px] pb-[12px] lg:pt-[20px]">
+          <div className="flex items-start justify-between gap-[12px]">
+            <div className="min-w-0 flex-1">
+              <h2 className="font-display text-[20px] font-bold leading-[1.2] text-[var(--tx)] sm:text-[22px]">
+                {item.st === 'busy'
+                  ? 'Preparing application'
+                  : item.st === 'need' || item.st === 'new'
+                    ? 'A few details first'
+                    : item.title}
+              </h2>
+              <p className="m-0 mt-[3px] truncate text-[13px] text-[var(--mu)]">
+                {item.st === 'done'
+                  ? `${item.provider} · Submitted`
+                  : item.provider || item.title}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleClose}
+              aria-label="Close"
+              className="flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--bg)] text-[var(--mu)] transition-colors hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+            >
+              <X className="h-[18px] w-[18px]" />
+            </button>
+          </div>
+
+          {/* Clean 3-Tab Switcher for Ready/Done Apps */}
+          {isReadyOrDone && (
+            <div className="mt-[14px] grid grid-cols-3 gap-[4px] rounded-[12px] bg-[var(--bg)] p-[4px]">
+              {(
+                [
+                  ['draft', 'Draft'],
+                  ['details', 'Details'],
+                  ['schedule', scheduledJob && scheduledJob.status !== 'cancelled' ? 'Schedule •' : 'Schedule'],
+                ] as const
+              ).map(([tabKey, label]) => {
+                const active = activeTab === tabKey;
+                return (
+                  <button
+                    key={tabKey}
+                    type="button"
+                    onClick={() => setActiveTab(tabKey)}
+                    className={`min-h-[38px] cursor-pointer rounded-[9px] border-0 px-[6px] py-[6px] text-[13px] font-semibold whitespace-nowrap transition-all ${
+                      active
+                        ? 'bg-[var(--s)] text-[var(--pr)] shadow-sm'
+                        : 'bg-transparent text-[var(--mu)] hover:text-[var(--tx)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="vigil-scroll min-h-0 flex-1 overflow-y-auto px-[20px] pb-[20px]">
+          {renderBody()}
+        </div>
+
+        {/* Sticky Bottom Action Bar */}
+        {renderFooter() && (
+          <div className="pb-safe-sheet shrink-0 border-t border-[var(--bd)] bg-[var(--s)] px-[20px] pt-[12px]">
+            {renderFooter()}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
 import type { Opportunity } from '../../types/vigil';
 import { daysUntil } from '../../utils/vigil';
 
@@ -62,35 +63,47 @@ export function QueueDrawer({
       }`}
     >
       <div
-        className={`vigil-scroll pb-safe-sheet max-h-[88vh] w-full max-w-[560px] overflow-y-auto rounded-t-[28px] bg-[var(--s)] px-[18px] pt-[14px] lg:h-full lg:max-h-full lg:w-[400px] lg:max-w-[90vw] lg:rounded-none lg:rounded-l-[28px] lg:pt-[22px] ${
+        className={`flex max-h-[88vh] w-full max-w-[560px] flex-col rounded-t-[26px] bg-[var(--s)] lg:h-full lg:max-h-full lg:w-[400px] lg:max-w-[90vw] lg:rounded-none lg:rounded-l-[26px] ${
           closing ? 'anim-sheet-down' : 'anim-sheet-up'
         }`}
       >
         <div
           aria-hidden="true"
-          className="mx-auto mb-[14px] h-[4px] w-[40px] rounded-[9px] bg-[var(--bd)] lg:hidden"
+          className="mx-auto mt-[10px] mb-[2px] h-[4px] w-[36px] shrink-0 rounded-full bg-[var(--bd)] lg:hidden"
         />
 
-        <div className="mb-[14px] flex items-center justify-between gap-[10px]">
+        <div className="flex shrink-0 items-center justify-between gap-[10px] px-[20px] pt-[12px] pb-[12px] lg:pt-[20px]">
           <div>
-            <h2 className="font-display text-[22px] font-bold text-[var(--tx)]">
-              Waiting queue
+            <h2 className="font-display text-[20px] font-bold text-[var(--tx)]">
+              Up next
             </h2>
-            <p className="m-0 text-[13.5px] text-[var(--mu)] tabular-nums">
-              {items.length} match{items.length === 1 ? '' : 'es'} ready to review
+            <p className="m-0 text-[13px] text-[var(--mu)] tabular-nums">
+              {items.length} waiting to review
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              handleClose();
-              onOpenAddUrl();
-            }}
-            className="cursor-pointer whitespace-nowrap shrink-0 rounded-[12px] border-0 bg-[var(--pl)] px-[12px] py-[8px] text-[13px] font-semibold text-[var(--pr)] transition-all duration-150 hover:opacity-90 active:scale-95"
-          >
-            + Add link
-          </button>
+          <div className="flex items-center gap-[8px]">
+            <button
+              type="button"
+              onClick={() => {
+                handleClose();
+                onOpenAddUrl();
+              }}
+              className="min-h-[38px] cursor-pointer whitespace-nowrap shrink-0 rounded-[11px] border-0 bg-[var(--pl)] px-[12px] py-[6px] text-[13px] font-semibold text-[var(--pr)]"
+            >
+              + Add
+            </button>
+            <button
+              type="button"
+              onClick={handleClose}
+              aria-label="Close"
+              className="flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--bg)] text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+            >
+              <X className="h-[18px] w-[18px]" />
+            </button>
+          </div>
         </div>
+
+        <div className="vigil-scroll pb-safe-sheet min-h-0 flex-1 overflow-y-auto px-[20px]">
 
         {items.length === 0 ? (
           <div className="rounded-[18px] bg-[var(--bg)] px-[16px] py-[28px] text-center text-[14px] text-[var(--mu)]">
@@ -157,13 +170,7 @@ export function QueueDrawer({
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={handleClose}
-          className="mt-[16px] w-full cursor-pointer rounded-[16px] border-[1.5px] border-[var(--bd)] bg-transparent p-[12px] text-center text-[14.5px] font-semibold text-[var(--tx)] transition-all duration-150 hover:bg-[var(--s2)] active:scale-[0.97]"
-        >
-          Close
-        </button>
+        </div>
       </div>
     </div>
   );

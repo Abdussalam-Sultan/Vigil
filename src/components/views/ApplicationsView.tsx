@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { ChevronRight, Plus } from 'lucide-react';
 import {
   APPLICATION_FILTERS,
   APPLICATION_SORTS,
@@ -29,7 +30,7 @@ const SECTIONS: SectionDef[] = [
   { title: 'Needs you', filter: (i) => i.st === 'need' },
   { title: 'Ready to submit', filter: (i) => i.st === 'ready' || i.st === 'busy' },
   { title: 'Submitted', filter: (i) => i.st === 'done' },
-  { title: 'Waiting on Today', filter: (i) => i.st === 'new' },
+  { title: 'Waiting', filter: (i) => i.st === 'new' },
   { title: 'Skipped', filter: (i) => i.st === 'skip' },
 ];
 
@@ -69,7 +70,6 @@ export function ApplicationsView({
     if (sortBy === 'recent') {
       return copy.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     }
-    // Urgent deadline first (null/closed pushed to bottom)
     return copy.sort((a, b) => {
       const da = daysUntil(a.deadline);
       const db = daysUntil(b.deadline);
@@ -115,50 +115,51 @@ export function ApplicationsView({
 
   return (
     <div className="anim-fade-up">
-      <div className="mb-[14px] flex items-start justify-between gap-[12px]">
+      <div className="mb-[14px] flex items-end justify-between gap-[12px]">
         <div>
-          <h1 className="font-display mb-[4px] text-[30px] font-bold">Applications</h1>
-          <p className="m-0 text-[var(--mu)]">
-            Everything Vigil has worked on for you.
+          <h1 className="font-display mb-[3px] text-[28px] font-bold">Applications</h1>
+          <p className="m-0 text-[14.5px] text-[var(--mu)]">
+            Track drafts, deadlines, and scheduled runs.
           </p>
         </div>
         <button
           type="button"
           onClick={onOpenAddUrl}
-          className="cursor-pointer whitespace-nowrap shrink-0 rounded-[14px] border-0 bg-[var(--pr)] px-[14px] py-[10px] text-[14px] font-semibold text-[var(--pt)] transition-all duration-150 hover:opacity-95 active:scale-[0.96]"
+          className="inline-flex min-h-[42px] cursor-pointer items-center gap-[5px] rounded-[12px] border-0 bg-[var(--pr)] px-[14px] py-[9px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap shrink-0 transition-opacity hover:opacity-95 active:scale-[0.96]"
         >
-          + Add link
+          <Plus className="h-[16px] w-[16px]" strokeWidth={2.4} />
+          Add link
         </button>
       </div>
 
-      {/* Search, Sort & Filter Toolbar */}
+      {/* Compact Search, Sort & Swipeable Filter Row */}
       {items.length > 0 && (
-        <div className="vigil-card mb-[16px] rounded-[22px] p-[14px]">
-          <div className="flex flex-col gap-[10px] sm:flex-row sm:items-center">
+        <div className="mb-[14px]">
+          <div className="flex items-center gap-[8px]">
             <div className="min-w-0 flex-1">
               <ClearableInput
                 value={query}
                 onChange={setQuery}
-                placeholder="Search title or organization…"
+                placeholder="Search opportunities…"
                 ariaLabel="Search applications"
-                className="py-[10px] text-[15px]"
+                className="bg-[var(--s)] py-[11px] text-[15px] shadow-[var(--sh)]"
               />
             </div>
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as ApplicationSort)}
               aria-label="Sort applications"
-              className="w-full cursor-pointer rounded-[14px] border-[1.5px] border-transparent bg-[var(--bg)] px-[12px] py-[10px] text-[14px] font-medium text-[var(--tx)] transition-colors focus:border-[var(--pr)] focus:bg-[var(--s)] focus:outline-none sm:w-auto sm:min-w-[164px]"
+              className="min-h-[46px] max-w-[132px] cursor-pointer rounded-[14px] border-0 bg-[var(--s)] px-[10px] py-[10px] text-[13.5px] font-medium text-[var(--tx)] shadow-[var(--sh)] focus:outline-none sm:max-w-none sm:min-w-[152px] sm:px-[12px]"
             >
               {APPLICATION_SORTS.map((opt) => (
                 <option key={opt.key} value={opt.key}>
-                  Sort: {opt.label}
+                  {opt.label}
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="mt-[10px] flex flex-wrap gap-[6px]">
+          <div className="no-scrollbar -mx-[16px] mt-[10px] flex gap-[6px] overflow-x-auto px-[16px] pb-[2px] lg:mx-0 lg:px-0">
             {APPLICATION_FILTERS.map((opt) => {
               const count = counts[opt.key] || 0;
               const active = statusFilter === opt.key;
@@ -168,16 +169,16 @@ export function ApplicationsView({
                   type="button"
                   onClick={() => setStatusFilter(opt.key)}
                   aria-pressed={active}
-                  className={`cursor-pointer whitespace-nowrap shrink-0 rounded-full border-[1.5px] px-[11px] py-[5px] text-[12.5px] font-medium transition-all duration-150 active:scale-[0.96] ${
+                  className={`min-h-[38px] cursor-pointer whitespace-nowrap shrink-0 rounded-[12px] border-0 px-[12px] py-[7px] text-[13px] font-semibold transition-colors active:scale-[0.96] ${
                     active
-                      ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)]'
-                      : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--pr)]/60'
+                      ? 'bg-[var(--pr)] text-[var(--pt)]'
+                      : 'bg-[var(--s)] text-[var(--mu)] hover:text-[var(--tx)] shadow-[var(--sh)]'
                   }`}
                 >
                   {opt.label}
                   <span
                     className={`tabular-nums ml-[5px] ${
-                      active ? 'text-[var(--pt)]/80' : 'text-[var(--mu)]'
+                      active ? 'text-[var(--pt)]/75' : 'text-[var(--mu)]/70'
                     }`}
                   >
                     {count}
@@ -190,102 +191,109 @@ export function ApplicationsView({
       )}
 
       {items.length === 0 ? (
-        <div className="vigil-card rounded-[26px] px-[16px] py-[32px] text-center text-[var(--mu)]">
-          <p className="m-0">Nothing yet. Approve a match on Today or paste a link to start.</p>
+        <div className="vigil-card rounded-[24px] px-[22px] py-[40px] text-center">
+          <h2 className="font-display mb-[6px] text-[18px] font-bold text-[var(--tx)]">
+            No applications yet
+          </h2>
+          <p className="m-0 mb-[16px] text-[14px] text-[var(--mu)]">
+            Prepare a match on Today or paste any official scholarship link.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenAddUrl}
+            className="min-h-[44px] cursor-pointer rounded-[12px] border-0 bg-[var(--s2)] px-[16px] py-[10px] text-[14px] font-semibold text-[var(--tx)]"
+          >
+            Paste a link
+          </button>
         </div>
       ) : populatedSections.length === 0 ? (
-        <div className="vigil-card rounded-[26px] px-[16px] py-[28px] text-center text-[var(--mu)]">
-          <p className="m-0 mb-[12px]">No applications match your current filter.</p>
+        <div className="vigil-card rounded-[24px] px-[20px] py-[32px] text-center text-[var(--mu)]">
+          <p className="m-0 mb-[12px] text-[14.5px]">No matches for this filter.</p>
           <button
             type="button"
             onClick={() => {
               setQuery('');
               setStatusFilter('all');
             }}
-            className="cursor-pointer rounded-[12px] border-0 bg-[var(--s2)] px-[14px] py-[8px] text-[13.5px] font-semibold text-[var(--tx)] transition-all duration-150 hover:opacity-90"
+            className="min-h-[42px] cursor-pointer rounded-[12px] border-0 bg-[var(--s2)] px-[16px] py-[9px] text-[13.5px] font-semibold text-[var(--tx)]"
           >
             Clear filters
           </button>
         </div>
       ) : (
         populatedSections.map((sec) => (
-          <section key={sec.title}>
-            <div className="mx-[4px] mt-[20px] mb-[8px] text-[13px] font-semibold text-[var(--mu)]">
+          <section key={sec.title} className="mb-[18px]">
+            <h2 className="font-display mx-[4px] mb-[8px] text-[13px] font-semibold text-[var(--mu)]">
               {sec.title}
-            </div>
-            <div className="vigil-card mb-[14px] overflow-hidden rounded-[22px] lg:grid lg:grid-cols-2 lg:overflow-visible lg:bg-transparent lg:shadow-none lg:gap-[12px]">
+            </h2>
+            <div className="vigil-card overflow-hidden rounded-[22px] lg:grid lg:grid-cols-2 lg:gap-[12px] lg:overflow-visible lg:bg-transparent lg:shadow-none">
               {sec.list.map((item, idx) => {
                 const days = daysUntil(item.deadline);
                 const isReady = item.st === 'ready';
                 const isNeed = item.st === 'need';
                 const isUrgent = days !== null && days >= 0 && days <= 14;
+                const job = jobsByOppId.get(item.id);
+                const statusColor = isReady
+                  ? 'text-[var(--pr)]'
+                  : isNeed
+                    ? 'text-[var(--warn-tx)]'
+                    : 'text-[var(--mu)]';
+
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => onOpen(item)}
-                    className={`flex w-full cursor-pointer items-center gap-[12px] border-0 bg-transparent px-[16px] py-[14px] text-left transition-all duration-150 hover:bg-[var(--bg)]/60 active:bg-[var(--bg)] lg:rounded-[20px] lg:bg-[var(--s)] lg:shadow-[var(--sh)] lg:hover:-translate-y-[1px] ${
+                    className={`flex min-h-[68px] w-full cursor-pointer items-center gap-[12px] border-0 bg-transparent px-[16px] py-[13px] text-left transition-colors duration-150 hover:bg-[var(--bg)]/60 active:bg-[var(--bg)] lg:rounded-[18px] lg:bg-[var(--s)] lg:shadow-[var(--sh)] ${
                       idx < sec.list.length - 1
                         ? 'border-b border-[var(--bd)] lg:border-b-0'
                         : ''
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <h3 className="font-display text-[16px] font-bold text-[var(--tx)]">
+                      <h3 className="font-display truncate text-[15.5px] font-bold text-[var(--tx)]">
                         {item.title}
                       </h3>
-                      <p className="m-0 text-[13px] text-[var(--mu)] [overflow-wrap:anywhere]">
+                      <p className="m-0 mt-[2px] truncate text-[13px] text-[var(--mu)]">
                         {item.provider}
-                        {item.category ? ` · ${item.category}` : ''}
-                        {item.isOfficialSource ? ' · Official' : ''}
                         {days !== null && days >= 0 && (
                           <span className={isUrgent ? 'font-medium text-[var(--rd)]' : ''}>
                             {' '}
-                            · {days} days left
+                            · {days}d left
                           </span>
                         )}
-                        {item.match ? ` · ${Number(item.match)}% fit` : ''}
-                        {(() => {
-                          const job = jobsByOppId.get(item.id);
-                          if (!job) return null;
-                          if (job.status === 'ready_for_review') {
-                            return <span className="font-medium text-[var(--pr)]"> · Review ready</span>;
-                          }
-                          if (job.status === 'action_needed') {
-                            return <span className="font-medium text-[var(--warn-tx)]"> · Needs login/check</span>;
-                          }
-                          if (job.status === 'running') {
-                            return <span className="font-medium text-[var(--pr)]"> · Running</span>;
-                          }
-                          return (
-                            <span className="font-medium text-[var(--pr)]">
-                              {' · '}
-                              {new Date(job.scheduledFor).toLocaleDateString([], {
-                                month: 'short',
-                                day: 'numeric',
-                              })}
-                            </span>
-                          );
-                        })()}
+                        {item.match ? ` · ${Number(item.match)}%` : ''}
+                      </p>
+                      <p className="m-0 mt-[3px] text-[12px] font-semibold">
+                        <span className={statusColor}>{STATUS_LABELS[item.st]}</span>
+                        {job && (
+                          <span
+                            className={`font-medium ${
+                              job.status === 'action_needed' || job.status === 'error'
+                                ? 'text-[var(--warn-tx)]'
+                                : 'text-[var(--pr)]'
+                            }`}
+                          >
+                            {' · '}
+                            {job.status === 'ready_for_review'
+                              ? `Filled ${job.report?.filledCount || 0} — review`
+                              : job.status === 'action_needed'
+                                ? 'Needs login/check'
+                                : job.status === 'error'
+                                  ? 'Run failed — retry'
+                                  : job.status === 'completed'
+                                    ? 'Submitted'
+                                    : job.status === 'running'
+                                      ? 'Filling form…'
+                                      : `Run ${new Date(job.scheduledFor).toLocaleDateString([], {
+                                          month: 'short',
+                                          day: 'numeric',
+                                        })}`}
+                          </span>
+                        )}
                       </p>
                     </div>
-                    <span
-                      className="rounded-full px-[10px] py-[3px] text-[12px] font-semibold whitespace-nowrap shrink-0"
-                      style={{
-                        backgroundColor: isReady
-                          ? 'var(--pl)'
-                          : isNeed
-                            ? 'var(--warn-bg)'
-                            : 'var(--s2)',
-                        color: isReady
-                          ? 'var(--pr)'
-                          : isNeed
-                            ? 'var(--warn-tx)'
-                            : 'var(--tx)',
-                      }}
-                    >
-                      {STATUS_LABELS[item.st]}
-                    </span>
+                    <ChevronRight className="h-[18px] w-[18px] shrink-0 text-[var(--mu)]/70" />
                   </button>
                 );
               })}

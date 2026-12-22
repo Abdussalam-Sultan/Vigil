@@ -188,4 +188,5 @@ export const INITIAL_STATE: VigilState = {
   inbox: [],
   last: '',
   rem: '',
+  autoRunWhenReady: true,
 };

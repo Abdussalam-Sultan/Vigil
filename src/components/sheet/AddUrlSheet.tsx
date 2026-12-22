@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
 import { extractOpportunityUrl } from '../../services/vigilService';
 import type { Opportunity, VigilState } from '../../types/vigil';
 import {
@@ -178,23 +179,36 @@ export function AddUrlSheet({
       }`}
     >
       <div
-        className={`vigil-scroll pb-safe-sheet max-h-[92vh] w-full max-w-[560px] overflow-y-auto rounded-t-[28px] bg-[var(--s)] px-[20px] pt-[14px] lg:rounded-[28px] lg:pb-[22px] ${
+        className={`flex max-h-[92vh] w-full max-w-[560px] flex-col rounded-t-[26px] bg-[var(--s)] lg:rounded-[26px] ${
           closing ? 'anim-sheet-down' : 'anim-sheet-up'
         }`}
       >
         <div
           aria-hidden="true"
-          className="mx-auto mb-[14px] h-[4px] w-[40px] rounded-[9px] bg-[var(--bd)] lg:hidden"
+          className="mx-auto mt-[10px] mb-[2px] h-[4px] w-[36px] shrink-0 rounded-full bg-[var(--bd)] lg:hidden"
         />
 
-        <h2 className="font-display text-[24px] font-bold text-[var(--tx)]">
-          Add from link
-        </h2>
-        <p className="mt-[4px] mb-[14px] text-[14.5px] text-[var(--mu)]">
-          Paste any scholarship, SIWES, internship, grant, or job link. Extract details automatically or edit them below.
-        </p>
+        <div className="flex shrink-0 items-start justify-between gap-[12px] px-[20px] pt-[12px] pb-[10px] lg:pt-[20px]">
+          <div className="min-w-0 flex-1">
+            <h2 className="font-display text-[21px] font-bold text-[var(--tx)]">
+              Add from link
+            </h2>
+            <p className="m-0 mt-[2px] text-[13.5px] text-[var(--mu)]">
+              Paste any scholarship, SIWES, grant, or job announcement.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleClose}
+            aria-label="Close"
+            className="flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--bg)] text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+          >
+            <X className="h-[18px] w-[18px]" />
+          </button>
+        </div>
 
-        <label className="mt-[10px] mb-[5px] block text-[13px] font-medium text-[var(--mu)]">
+        <div className="vigil-scroll min-h-0 flex-1 overflow-y-auto px-[20px] pb-[18px]">
+        <label className="mt-[6px] mb-[5px] block text-[13px] font-medium text-[var(--mu)]">
           Opportunity URL
         </label>
         <div className="flex flex-col gap-[8px] sm:flex-row">
@@ -290,30 +304,26 @@ export function AddUrlSheet({
           placeholder="Paste essay questions, eligibility notes, or announcement text if the site blocks reading"
         />
 
-        <div className="mt-[18px] flex flex-col gap-[10px] sm:flex-row">
-          <button
-            type="button"
-            onClick={() => handleSubmit(false)}
-            className="flex-1 cursor-pointer rounded-[16px] border-0 bg-[var(--s2)] p-[14px] text-center text-[15px] font-semibold text-[var(--tx)] transition-all duration-150 hover:opacity-90 active:scale-[0.97]"
-          >
-            Save to queue
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSubmit(true)}
-            className="flex-[1.5] cursor-pointer rounded-[16px] border-0 bg-[var(--pr)] p-[14px] text-center text-[15px] font-semibold text-[var(--pt)] transition-all duration-150 hover:opacity-95 active:scale-[0.97]"
-          >
-            Track &amp; draft now
-          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={handleClose}
-          className="mt-[10px] w-full cursor-pointer rounded-[16px] border-[1.5px] border-[var(--bd)] bg-transparent p-[12px] text-center text-[14.5px] font-semibold text-[var(--tx)] transition-all duration-150 hover:bg-[var(--s2)] active:scale-[0.97]"
-        >
-          Cancel
-        </button>
+        <div className="pb-safe-sheet shrink-0 border-t border-[var(--bd)] bg-[var(--s)] px-[20px] pt-[12px] lg:rounded-b-[26px] lg:pb-[18px]">
+          <div className="flex gap-[10px]">
+            <button
+              type="button"
+              onClick={() => handleSubmit(false)}
+              className="min-h-[48px] flex-1 cursor-pointer rounded-[14px] border-0 bg-[var(--s2)] px-[14px] text-[14.5px] font-semibold text-[var(--tx)] transition-opacity hover:opacity-90 active:scale-[0.98]"
+            >
+              Save for later
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSubmit(true)}
+              className="min-h-[48px] flex-[1.5] cursor-pointer rounded-[14px] border-0 bg-[var(--pr)] px-[14px] text-[14.5px] font-semibold text-[var(--pt)] transition-opacity hover:opacity-95 active:scale-[0.98]"
+            >
+              Track &amp; draft
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

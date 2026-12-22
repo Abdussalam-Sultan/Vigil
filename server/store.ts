@@ -78,6 +78,7 @@ export interface AutomationJobReport {
   checkedAt: string;
   finalUrl?: string;
   pageTitle?: string;
+  followedApplyLink?: boolean;
   filledCount: number;
   filledFields: string[];
   manualItems: string[];

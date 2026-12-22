@@ -174,6 +174,7 @@ export interface VigilState {
   last: string;
   rem: string;
   retryAt?: number;
+  autoRunWhenReady?: boolean;
 }
 
 export type AutomationMode = 'fill_and_review' | 'preflight_check';
@@ -191,6 +192,7 @@ export interface AutomationJobReport {
   checkedAt: string;
   finalUrl?: string;
   pageTitle?: string;
+  followedApplyLink?: boolean;
   filledCount: number;
   filledFields: string[];
   manualItems: string[];

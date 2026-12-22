@@ -1,3 +1,5 @@
+import { Bell, Loader2 } from 'lucide-react';
+
 interface TopBarProps {
   busy: boolean;
   unreadCount: number;
@@ -7,32 +9,31 @@ interface TopBarProps {
 
 export function TopBar({ busy, unreadCount, onOpenInbox, onLogoClick }: TopBarProps) {
   return (
-    <header className="mb-[14px] flex items-center justify-between">
+    <header className="mb-[14px] flex min-h-[48px] items-center justify-between gap-[12px]">
       <button
         type="button"
         onClick={onLogoClick}
-        className="font-display flex cursor-pointer items-center gap-[10px] border-0 bg-transparent p-0 text-[21px] font-bold tracking-[-0.02em] text-[var(--tx)] whitespace-nowrap shrink-0"
+        className="font-display flex min-h-[44px] cursor-pointer items-center gap-[9px] border-0 bg-transparent p-0 text-[22px] font-bold tracking-[-0.025em] text-[var(--tx)] whitespace-nowrap shrink-0"
       >
-        <span
-          className={`inline-block h-[12px] w-[12px] rounded-full bg-[var(--pr)] shadow-[0_0_0_4px_var(--pl)] transition-shadow ${
-            busy ? 'anim-pulse-dot' : ''
-          }`}
-        />
-        Vigil
+        <span>Vigil</span>
+        {busy && (
+          <Loader2
+            aria-label="Searching"
+            className="h-[16px] w-[16px] animate-spin text-[var(--pr)]"
+          />
+        )}
       </button>
 
       <button
         type="button"
         onClick={onOpenInbox}
-        aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}
-        className="vigil-card relative flex h-[44px] w-[44px] cursor-pointer items-center justify-center rounded-full border-0 text-[16px] text-[var(--tx)] transition-transform duration-150 hover:scale-[1.04] active:scale-[0.95]"
+        aria-label={unreadCount > 0 ? `Inbox, ${unreadCount} unread` : 'Inbox'}
+        className="relative flex h-[44px] w-[44px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--s)] text-[var(--tx)] shadow-[var(--sh)] transition-transform duration-150 hover:bg-[var(--s2)]/70 active:scale-[0.94] lg:shadow-none lg:bg-transparent lg:hover:bg-[var(--s2)]/70"
       >
-        <span aria-hidden="true" className="leading-none">
-          🔔
-        </span>
+        <Bell className="h-[20px] w-[20px]" strokeWidth={1.9} />
         {unreadCount > 0 && (
-          <span className="tabular-nums absolute -top-[2px] -right-[2px] rounded-full bg-[var(--rd)] px-[6px] py-[1px] text-[10px] font-semibold leading-[14px] text-white anim-pop">
-            {unreadCount}
+          <span className="tabular-nums anim-pop absolute top-[4px] right-[4px] flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-[var(--rd)] px-[4px] text-[10px] font-bold leading-none text-white">
+            {unreadCount > 9 ? '9+' : unreadCount}
           </span>
         )}
       </button>
