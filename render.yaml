@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: vigil
+    runtime: node
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /api/health
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npx tsx server.ts
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: VIGIL_AUTOMATION_SECRET
+        generateValue: true
+      - key: GITHUB_REPO
+        value: Abdussalam-Sultan/Vigil
+      - key: GITHUB_WORKFLOW_FILE
+        value: vigil-apply-scheduler.yml
+      - key: GITHUB_TOKEN
+        sync: false
+    # Optional: Upgrade from plan: free to starter and uncomment below
+    # so scheduled jobs and discovery history persist across redeploys.
+    # disk:
+    #   name: vigil-data
+    #   mountPath: /var/data
+    #   sizeGB: 1
+    # And add this envVar when using the disk:
+    #   - key: DATA_DIR
+    #     value: /var/data
