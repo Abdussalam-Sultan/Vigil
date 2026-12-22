@@ -1,3 +1,4 @@
+import { Loader2 } from 'lucide-react';
 import { DESTINATIONS, KINDS, LEVELS } from '../../constants/vigil';
 import type { OnboardingStep, VigilState } from '../../types/vigil';
 import { ChipGroup } from '../ui/ChipGroup';
@@ -24,8 +25,8 @@ function StepDots({ step }: { step: number }) {
       {[0, 1, 2].map((idx) => (
         <i
           key={idx}
-          className={`h-[5px] flex-1 rounded-[9px] transition-colors duration-300 ${
-            idx <= step ? 'bg-[var(--pr)]' : 'bg-[var(--s2)]'
+          className={`h-[4px] flex-1 rounded-full transition-colors duration-300 ${
+            idx <= step ? 'bg-[var(--pr)]' : 'bg-[var(--bd)]'
           }`}
         />
       ))}
@@ -48,12 +49,12 @@ export function OnboardingView({
 }: OnboardingViewProps) {
   if (state.ob === -1) {
     return (
-      <div className="mx-auto max-w-[480px] px-[4px] py-[60px] text-center anim-fade-up">
-        <div className="anim-pulse-dot mx-auto mb-[22px] h-[46px] w-[46px] rounded-full bg-[var(--pr)] shadow-[0_0_0_4px_var(--pl)]" />
-        <h1 className="font-display mb-[6px] text-[30px] font-bold">
+      <div className="mx-auto max-w-[480px] px-[4px] py-[64px] text-center anim-fade-up">
+        <Loader2 className="mx-auto mb-[18px] h-[34px] w-[34px] animate-spin text-[var(--pr)]" />
+        <h1 className="font-display mb-[6px] text-[28px] font-bold">
           Searching for you…
         </h1>
-        <p className="m-0 text-[var(--mu)] transition-opacity duration-300">
+        <p className="m-0 text-[15px] text-[var(--mu)] transition-opacity duration-300">
           {scanMessage}
         </p>
       </div>
@@ -63,8 +64,7 @@ export function OnboardingView({
   if (state.ob === 0) {
     return (
       <div key="ob-0" className="mx-auto max-w-[480px] anim-fade-up">
-        <div className="font-display mt-[10px] mb-[24px] flex items-center gap-[10px] text-[21px] font-bold tracking-[-0.02em]">
-          <span className="inline-block h-[12px] w-[12px] rounded-full bg-[var(--pr)] shadow-[0_0_0_4px_var(--pl)]" />
+        <div className="font-display mt-[10px] mb-[24px] text-[22px] font-bold tracking-[-0.03em] text-[var(--tx)]">
           Vigil
         </div>
         <StepDots step={0} />

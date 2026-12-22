@@ -29,7 +29,7 @@ export function InboxView({ inbox, onOpenItem, onClearInbox }: InboxViewProps) {
       </div>
 
       {inbox.length === 0 ? (
-        <div className="vigil-card rounded-[24px] px-[24px] py-[44px] text-center">
+        <div className="vigil-card rounded-[24px] border border-[var(--bd)]/70 px-[24px] py-[44px] text-center">
           <div className="mx-auto mb-[12px] flex h-[48px] w-[48px] items-center justify-center rounded-full bg-[var(--s2)] text-[var(--mu)]">
             <Bell className="h-[22px] w-[22px]" strokeWidth={1.8} />
           </div>
@@ -41,7 +41,7 @@ export function InboxView({ inbox, onOpenItem, onClearInbox }: InboxViewProps) {
           </p>
         </div>
       ) : (
-        <div className="vigil-card mb-[14px] overflow-hidden rounded-[22px]">
+        <div className="vigil-card mb-[14px] overflow-hidden rounded-[22px] border border-[var(--bd)]/70">
           {inbox.map((note, idx) => {
             const clickable = Boolean(note.id);
             const divider = idx < inbox.length - 1 ? 'border-b border-[var(--bd)]' : '';

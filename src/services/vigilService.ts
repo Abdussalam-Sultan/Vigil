@@ -65,11 +65,13 @@ export async function syncDiscoveryConfig(state: VigilState): Promise<void> {
 
 export async function scanOpportunities(
   state: VigilState,
-  trigger: 'manual' | 'onboarding' | 'scheduled' = 'manual'
+  trigger: 'manual' | 'onboarding' | 'scheduled' = 'manual',
+  signal?: AbortSignal
 ): Promise<ScanResponse> {
   const res = await fetch('/api/discovery/scan', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify({
       kinds: state.kinds,
       level: state.level,
@@ -79,9 +81,19 @@ export async function scanOpportunities(
       profile: {
         name: state.p.name || '',
         country: state.p.country || '',
+        city: state.p.city || '',
+        nationality: state.p.nationality || '',
+        languages: state.p.languages || '',
         school: state.p.school || '',
         course: state.p.course || '',
         gpa: state.p.gpa || '',
+        gradYear: state.p.gradYear || '',
+        testScores: state.p.testScores || '',
+        skills: state.p.skills || '',
+        interests: state.p.interests || '',
+        careerGoals: state.p.careerGoals || '',
+        financialNeed: state.p.financialNeed || '',
+        availability: state.p.availability || '',
         bio: state.p.bio || '',
       },
       sources: state.sources,
@@ -109,20 +121,25 @@ export async function scanOpportunities(
 export async function extractOpportunityUrl(
   url: string,
   state: VigilState,
-  notes?: string
+  notes?: string,
+  signal?: AbortSignal
 ): Promise<ExtractResponse> {
   const res = await fetch('/api/opportunities/extract', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify({
       url,
       notes,
       profile: {
         name: state.p.name || '',
         country: state.p.country || '',
+        nationality: state.p.nationality || '',
         school: state.p.school || '',
         course: state.p.course || '',
         gpa: state.p.gpa || '',
+        skills: state.p.skills || '',
+        interests: state.p.interests || '',
       },
     }),
   });
@@ -147,11 +164,13 @@ export async function extractOpportunityUrl(
 
 export async function generateApplicationPack(
   item: Opportunity,
-  state: VigilState
+  state: VigilState,
+  signal?: AbortSignal
 ): Promise<ApplicationPack> {
   const res = await fetch('/api/applications/prepare', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify({
       opportunity: {
         title: item.title,

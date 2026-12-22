@@ -133,6 +133,13 @@ function splitName(fullName = '') {
   return { first: parts[0], last: parts.slice(1).join(' ') };
 }
 
+function escapeRegexWordBoundary(raw) {
+  const escaped = String(raw).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const start = /^\w/.test(raw) ? '\\b' : '';
+  const end = /\w$/.test(raw) ? '\\b' : '';
+  return new RegExp(`${start}${escaped}${end}`, 'i');
+}
+
 function buildFieldRules(payload = {}) {
   const profile = payload.profile || {};
   const fullName = profile.name || '';
@@ -150,25 +157,51 @@ function buildFieldRules(payload = {}) {
   const extraByPattern = (pattern) =>
     extra.find((item) => item?.label && item?.value && pattern.test(String(item.label)))?.value;
 
+  const pick = (direct, pattern) => {
+    const d = typeof direct === 'string' ? direct.trim() : '';
+    if (d) return d;
+    const e = pattern ? extraByPattern(pattern) : '';
+    return typeof e === 'string' ? e.trim() : '';
+  };
+
+  // Order matters! Specific compound fields (Referee, LinkedIn, etc.) MUST precede generic Name/Email/Country rules.
   const rules = [
+    { label: 'Referee name', value: referee.name, patterns: [/\b(referee|reference|recommender).*(name)\b/i] },
+    { label: 'Referee role', value: referee.role, patterns: [/\b(referee|reference|recommender).*(title|role|position|designation|occupation)\b/i] },
+    { label: 'Referee email', value: referee.email, patterns: [/\b(referee|reference|recommender).*(e-?mail)\b/i] },
+    { label: 'Referee relationship', value: referee.relation, patterns: [/\b(referee|reference|recommender).*(relation)/i] },
+    { label: 'LinkedIn URL', value: pick(profile.linkedin, /linkedin/i), patterns: [/\blinkedin\b/i] },
+    { label: 'GitHub URL', value: pick(profile.github, /github/i), patterns: [/\bgithub\b/i] },
+    { label: 'Portfolio / website', value: pick(profile.portfolio, /portfolio|website|personal[\s_-]?site|blog/i), patterns: [/\b(portfolio|website|personal[\s_-]?url|homepage)\b/i] },
+    { label: 'Nationality', value: pick(profile.nationality, /nationality|citizenship/i), patterns: [/\b(nationality|citizenship)\b/i] },
+    { label: 'Graduation year', value: pick(profile.gradYear, /graduat|expected[\s_-]?year|completion/i), patterns: [/\b(graduation[\s_-]?year|expected[\s_-]?graduation|year[\s_-]?of[\s_-]?graduation|grad[\s_-]?year)\b/i] },
+    { label: 'City / location', value: pick(profile.city, /city|location|town|state/i), patterns: [/\b(city|town|current[\s_-]?location|state\/?region)\b/i] },
+    { label: 'Languages spoken', value: pick(profile.languages, /language/i), patterns: [/\b(languages?|spoken[\s_-]?languages?)\b/i] },
+    { label: 'Test scores', value: pick(profile.testScores, /ielts|toefl|gre|sat|test[\s_-]?score/i), patterns: [/\b(test[\s_-]?scores?|ielts|toefl|gre|sat)\b/i] },
     { label: 'Email', value: profile.email, patterns: [/\be-?mail\b/i] },
     { label: 'Phone', value: profile.phone, patterns: [/\b(phone|mobile|telephone|tel|whatsapp|contact[\s_-]?number)\b/i] },
     { label: 'First name', value: first, patterns: [/\b(first[\s_-]?name|given[\s_-]?name|forename)\b/i] },
     { label: 'Last name', value: last, patterns: [/\b(last[\s_-]?name|surname|family[\s_-]?name)\b/i] },
     { label: 'Full name', value: fullName, patterns: [/\b(full[\s_-]?name|applicant[\s_-]?name|your[\s_-]?name|candidate[\s_-]?name)\b/i] },
-    { label: 'Country', value: profile.country, patterns: [/\b(country|nationality|citizenship|residence|home[\s_-]?country)\b/i] },
+    { label: 'Country', value: profile.country, patterns: [/\b(country|residence|home[\s_-]?country)\b/i] },
     { label: 'University / school', value: profile.school, patterns: [/\b(university|institution|college|school|alma[\s_-]?mater)\b/i] },
     { label: 'Course / major', value: profile.course, patterns: [/\b(course|major|degree|program(me)?|field[\s_-]?of[\s_-]?study|discipline|department)\b/i] },
-    { label: 'GPA / grade', value: profile.gpa, patterns: [/\b(gpa|cgpa|grade|classification|class[\s_-]?of[\s_-]?degree|score)\b/i] },
-    { label: 'LinkedIn URL', value: extraByPattern(/linkedin/i), patterns: [/\blinkedin\b/i] },
-    { label: 'GitHub URL', value: extraByPattern(/github/i), patterns: [/\bgithub\b/i] },
-    { label: 'Portfolio / website', value: extraByPattern(/portfolio|website|personal[\s_-]?site|blog/i), patterns: [/\b(portfolio|website|personal[\s_-]?url|homepage)\b/i] },
-    { label: 'City / location', value: extraByPattern(/city|location|town|state/i), patterns: [/\b(city|town|current[\s_-]?location|state\/?region)\b/i] },
-    { label: 'Graduation year', value: extraByPattern(/graduat|expected[\s_-]?year|completion/i), patterns: [/\b(graduation[\s_-]?year|expected[\s_-]?graduation|year[\s_-]?of[\s_-]?graduation)\b/i] },
-    { label: 'Referee name', value: referee.name, patterns: [/\b(referee|reference|recommender).*(name)/i] },
-    { label: 'Referee role', value: referee.role, patterns: [/\b(referee|reference|recommender).*(title|role|position|designation)/i] },
-    { label: 'Referee email', value: referee.email, patterns: [/\b(referee|reference|recommender).*(e-?mail)/i] },
-    { label: 'Referee relationship', value: referee.relation, patterns: [/\b(referee|reference|recommender).*(relation)/i] },
+    { label: 'GPA / grade', value: profile.gpa, patterns: [/\b(gpa|cgpa|grade|classification|class[\s_-]?of[\s_-]?degree)\b/i] },
+    { label: 'Skills', value: pick(profile.skills, /skills/i), patterns: [/\b(key[\s_-]?skills|technical[\s_-]?skills|skills)\b/i] },
+    { label: 'Interests', value: pick(profile.interests, /interests/i), patterns: [/\b(research[\s_-]?interests|career[\s_-]?interests|areas[\s_-]?of[\s_-]?interest)\b/i] },
+    { label: 'Availability', value: pick(profile.availability, /availability|start[\s_-]?date/i), patterns: [/\b(availability|start[\s_-]?date|available[\s_-]?from)\b/i] },
+    {
+      label: 'Experience / projects',
+      value: profile.experience,
+      multilineOnly: true,
+      patterns: [/\b(experience|projects?|leadership|extracurricular|work[\s_-]?history)\b/i],
+    },
+    {
+      label: 'Career goals',
+      value: profile.careerGoals,
+      multilineOnly: true,
+      patterns: [/\b(career[\s_-]?goals?|future[\s_-]?plans?|long[\s_-]?term[\s_-]?goals?)\b/i],
+    },
     {
       label: 'Awards & honors',
       value: awardsSummary,
@@ -176,20 +209,25 @@ function buildFieldRules(payload = {}) {
       patterns: [/\b(awards?|honou?rs?|achievements?|distinctions?|prizes?)\b/i],
     },
     {
+      label: 'About you',
+      value: profile.bio,
+      multilineOnly: true,
+      patterns: [/\b(bio|about[\s_-]?you|short[\s_-]?bio|background)\b/i],
+    },
+    {
       label: 'Personal statement',
       value: statement,
       multilineOnly: true,
-      patterns: [/\b(statement|motivation|cover[\s_-]?letter|personal[\s_-]?essay|why[\s_-]?are[\s_-]?you|why[\s_-]?do[\s_-]?you|career[\s_-]?goals|bio|about[\s_-]?you)\b/i],
+      patterns: [/\b(statement|motivation|cover[\s_-]?letter|personal[\s_-]?essay|why[\s_-]?are[\s_-]?you|why[\s_-]?do[\s_-]?you|sop)\b/i],
     },
   ];
 
   for (const item of extra) {
-    if (item?.label && item?.value && !/pass(word|code)?|secret|token|pin|ssn/i.test(item.label)) {
-      const escaped = String(item.label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (item?.label && item?.value && !/pass(word|code)?|secret|token|pin|ssn|bvn/i.test(item.label)) {
       rules.push({
         label: item.label,
         value: item.value,
-        patterns: [new RegExp(`\\b${escaped}\\b`, 'i')],
+        patterns: [escapeRegexWordBoundary(item.label)],
       });
     }
   }
@@ -233,16 +271,23 @@ async function detectPortalGates(page) {
       bodyText.includes('verify you are human') ||
       bodyText.includes('checking your browser') ||
       bodyText.includes('attention required');
-    const loginText =
-      /\b(sign in|log in|create an account|register to apply)\b/i.test(bodyText) &&
-      passwordInputs.length > 0;
+
+    const hasExplicitLoginHeading = Array.from(document.querySelectorAll('h1, h2, form button'))
+      .filter(isVisible)
+      .some((el) => /^(sign in|log in|login|sign in to continue|sign in to apply)$/i.test((el.textContent || '').trim()));
+    const visibleTextInputs = Array.from(
+      document.querySelectorAll('input[type="email"], input[type="text"], input:not([type])')
+    ).filter((el) => isVisible(el) && el.getAttribute('type') !== 'search');
+
+    const requiresLogin =
+      passwordInputs.length > 0 || (hasExplicitLoginHeading && visibleTextInputs.length <= 2);
 
     return {
-      requiresLogin: passwordInputs.length > 0 || loginText,
+      requiresLogin,
       hasCaptcha: Boolean(captchaEl) || hasCaptchaText,
       pageTitle: (document.title || '').trim(),
       portalClosed:
-        /\b(applications? (are |is )?(now )?closed|deadline has passed|no longer accepting)\b/i.test(
+        /\b(applications? (are |is )?(now )?closed|deadline has passed|no longer accepting|this position has been filled)\b/i.test(
           bodyText
         ),
     };
@@ -336,9 +381,10 @@ async function fillVisibleFields(page, rules) {
         if (!isVisible(el) || el.disabled || el.readOnly) continue;
         const tag = el.tagName.toLowerCase();
         const type = (el.getAttribute('type') || '').toLowerCase();
+        const role = (el.getAttribute('role') || '').toLowerCase();
 
-        // Never touch passwords, hidden controls, checkboxes, radios, file uploads, or submit buttons
-        if (['password', 'hidden', 'submit', 'button', 'reset', 'checkbox', 'radio', 'file'].includes(type)) {
+        // Never touch passwords, hidden controls, checkboxes, radios, file uploads, search bars, or submit buttons
+        if (['password', 'hidden', 'submit', 'button', 'reset', 'checkbox', 'radio', 'file', 'search'].includes(type) || role === 'searchbox') {
           if (type === 'file') {
             skipped.push(`File upload: ${getDescriptor(el) || 'Attachment'}`);
           }
@@ -348,23 +394,43 @@ async function fillVisibleFields(page, rules) {
 
         const desc = getDescriptor(el);
         if (!desc) continue;
+        // Skip site-wide search boxes
+        if (/\b(site[\s_-]?search|search[\s_-]?box|search[\s_-]?query)\b/i.test(desc) || el.closest('form[role="search"]')) {
+          continue;
+        }
+        // Never fill sensitive identifier fields automatically
+        if (/\b(pass(word|code)?|secret|token|pin|ssn|bvn|nin|passport[\s_-]?number|card[\s_-]?number|cvv|routing|iban)\b/i.test(desc)) {
+          skipped.push(`Sensitive field left blank: ${desc.slice(0, 60)}`);
+          continue;
+        }
 
+        const isThirdPartyField =
+          /\b(referee|reference|recommender|advisor|supervisor|parent|guardian|emergency[\s_-]?contact|next[\s_-]?of[\s_-]?kin)\b/i.test(
+            desc
+          );
         const rule = prepared.find((r) => {
           if (r.multilineOnly && tag !== 'textarea') return false;
+          if (isThirdPartyField && !/^Referee\b/.test(r.label)) return false;
           return r.regexes.some((rx) => rx.test(desc));
         });
-        if (!rule) continue;
+        if (!rule) {
+          if (isThirdPartyField) {
+            skipped.push(`Third-party contact left blank: ${desc.slice(0, 60)}`);
+          }
+          continue;
+        }
 
         if (tag === 'select') {
-          const needle = String(rule.value).toLowerCase();
-          const option = Array.from(el.options).find(
-            (o) =>
-              o.value.toLowerCase() === needle || o.text.toLowerCase().includes(needle)
-          );
-          if (option) {
+          const needle = String(rule.value).trim().toLowerCase();
+          if (!needle) continue;
+          const option =
+            Array.from(el.options).find((o) => o.value.trim().toLowerCase() === needle) ||
+            Array.from(el.options).find((o) => o.text.trim().toLowerCase() === needle) ||
+            Array.from(el.options).find((o) => o.text.trim().length > 0 && o.text.toLowerCase().includes(needle));
+          if (option && option.value !== '') {
             el.value = option.value;
             triggerEvents(el);
-            el.style.outline = '2px solid #0f6e6e';
+            el.style.outline = '2px solid #0d6969';
             filled.push(`${rule.label}`);
           }
         } else {
@@ -375,7 +441,7 @@ async function fillVisibleFields(page, rules) {
           if (setter) setter.call(el, String(rule.value));
           else el.value = String(rule.value);
           triggerEvents(el);
-          el.style.outline = '2px solid #0f6e6e';
+          el.style.outline = '2px solid #0d6969';
           filled.push(`${rule.label}`);
         }
       }

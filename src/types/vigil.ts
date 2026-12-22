@@ -6,7 +6,7 @@ export type RequirementFieldType = 'text' | 'textarea' | 'file';
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 
-export type TabKey = 'today' | 'pipe' | 'inbox' | 'me';
+export type TabKey = 'today' | 'search' | 'pipe' | 'inbox' | 'me';
 
 /** Onboarding step: -1 = initial searching hero, 0/1/2 = setup steps */
 export type OnboardingStep = -1 | 0 | 1 | 2;
@@ -16,9 +16,23 @@ export interface UserProfile {
   email?: string;
   phone?: string;
   country?: string;
+  city?: string;
+  nationality?: string;
+  languages?: string;
   school?: string;
   course?: string;
   gpa?: string;
+  gradYear?: string;
+  testScores?: string;
+  linkedin?: string;
+  github?: string;
+  portfolio?: string;
+  skills?: string;
+  interests?: string;
+  careerGoals?: string;
+  experience?: string;
+  financialNeed?: string;
+  availability?: string;
   bio?: string;
   [key: string]: string | undefined;
 }

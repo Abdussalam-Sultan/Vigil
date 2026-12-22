@@ -269,39 +269,89 @@ export function selectSourceBatch(options: {
   const catTokens = options.categories.map((c) => c.toLowerCase().split(' ')[0]);
   const destTokens = options.destinations.map((d) => d.toLowerCase());
 
-  const scoredCurated = CURATED_OFFICIAL_SOURCES.map((src) => {
-    let score = 0;
-    const catMatch = src.categories.some((c) =>
-      catTokens.some((tok) => c.toLowerCase().includes(tok))
-    );
-    if (catMatch) score += 3;
+  const disabledUrls = new Set(
+    options.customSources
+      .filter((s) => !s.enabled && /^https?:\/\//i.test(s.url))
+      .map((s) => {
+        try {
+          return extractHostname(s.url) + new URL(s.url).pathname.replace(/\/+$/, '');
+        } catch {
+          return s.url.toLowerCase();
+        }
+      })
+  );
 
+  const normalizeKey = (rawUrl: string) => {
+    try {
+      return extractHostname(rawUrl) + new URL(rawUrl).pathname.replace(/\/+$/, '');
+    } catch {
+      return rawUrl.toLowerCase();
+    }
+  };
+
+  const catMatchesSource = (src: OfficialSourceEntry) =>
+    options.categories.length === 0 ||
+    src.categories.some((c) => {
+      const cl = c.toLowerCase();
+      return catTokens.some((tok) => tok.length >= 3 && cl.includes(tok));
+    });
+
+  const destMatchesSource = (src: OfficialSourceEntry) => {
     const regionLower = src.region.toLowerCase();
-    if (
+    return (
       destTokens.length === 0 ||
       destTokens.includes('anywhere') ||
       regionLower === 'anywhere' ||
       destTokens.some((d) => regionLower.includes(d) || d.includes(regionLower))
-    ) {
-      score += 2;
-    }
-    return { src, score };
-  })
-    .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score)
+    );
+  };
+
+  const scoredCurated = CURATED_OFFICIAL_SOURCES.filter(
+    (src) => !disabledUrls.has(normalizeKey(src.url))
+  )
+    .map((src) => {
+      const catMatch = catMatchesSource(src);
+      const destMatch = destMatchesSource(src);
+      let score = 0;
+      if (catMatch) score += 4;
+      if (destMatch) score += 2;
+      if (catMatch && destMatch) score += 2;
+      return { src, score, catMatch, destMatch };
+    })
+    .filter((x) => x.catMatch || x.destMatch)
+    .sort((a, b) => b.score - a.score);
+
+  const strictCurated = scoredCurated
+    .filter((x) => x.catMatch && x.destMatch)
     .map((x) => ({ name: x.src.name, url: x.src.url }));
+
+  const fallbackCurated = scoredCurated.map((x) => ({
+    name: x.src.name,
+    url: x.src.url,
+  }));
 
   const enabledCustom = options.customSources
     .filter((s) => s.enabled && /^https?:\/\//i.test(s.url))
     .map((s) => ({ name: s.name || extractHostname(s.url), url: s.url }));
 
   const poolMap = new Map<string, { name: string; url: string }>();
-  for (const s of [...enabledCustom, ...scoredCurated, ...CURATED_OFFICIAL_SOURCES.map((c) => ({ name: c.name, url: c.url }))]) {
-    const key = extractHostname(s.url) + new URL(s.url).pathname.replace(/\/+$/, '');
-    if (!poolMap.has(key)) poolMap.set(key, s);
+  const ordered =
+    strictCurated.length >= 3
+      ? [...enabledCustom, ...strictCurated]
+      : [...enabledCustom, ...strictCurated, ...fallbackCurated];
+
+  for (const s of ordered) {
+    const key = normalizeKey(s.url);
+    if (!disabledUrls.has(key) && !poolMap.has(key)) poolMap.set(key, s);
   }
 
   const pool = Array.from(poolMap.values());
+  if (pool.length === 0) {
+    return CURATED_OFFICIAL_SOURCES.slice(0, batchSize).map((c) => ({
+      name: c.name,
+      url: c.url,
+    }));
+  }
   if (pool.length <= batchSize) return pool;
 
   const offset = (options.runIndex * batchSize) % pool.length;

@@ -44,6 +44,7 @@ interface ApplicationSheetProps {
   ) => void;
   onUpdateStatement: (id: string, value: string) => void;
   onRegenerate: (id: string) => void;
+  onCancelGenerate: (id: string) => void;
   onMarkSubmitted: (id: string) => void;
   onRestore: (id: string) => void;
   onRemove: (id: string) => void;
@@ -117,6 +118,7 @@ export function ApplicationSheet({
   onPrepare,
   onUpdateStatement,
   onRegenerate,
+  onCancelGenerate,
   onMarkSubmitted,
   onRestore,
   onRemove,
@@ -510,6 +512,25 @@ export function ApplicationSheet({
                         Screenshot
                       </a>
                     )}
+                  {hasActiveJob &&
+                    scheduledJob &&
+                    scheduledJob.status !== 'completed' && (
+                      <button
+                        type="button"
+                        disabled={scheduleBusy}
+                        onClick={async () => {
+                          setScheduleBusy(true);
+                          try {
+                            await onCancelJob(scheduledJob.id);
+                          } finally {
+                            setScheduleBusy(false);
+                          }
+                        }}
+                        className="min-h-[38px] cursor-pointer rounded-[11px] border-0 bg-transparent px-[10px] py-[7px] text-[13px] font-medium text-[var(--mu)] hover:text-[var(--rd)] disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                    )}
                 </div>
               </div>
             )}
@@ -893,7 +914,19 @@ export function ApplicationSheet({
   };
 
   const renderFooter = () => {
-    if (item.st === 'busy') return null;
+    if (item.st === 'busy') {
+      return (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            onClick={() => onCancelGenerate(item.id)}
+            className="min-h-[46px] w-full cursor-pointer rounded-[13px] border border-[var(--bd)] bg-transparent px-[14px] text-[14.5px] font-semibold text-[var(--tx)] transition-colors hover:border-[var(--rd)]/50 hover:text-[var(--rd)]"
+          >
+            Cancel drafting
+          </button>
+        </div>
+      );
+    }
 
     if (item.st === 'need' || item.st === 'new') {
       return (
@@ -901,14 +934,14 @@ export function ApplicationSheet({
           <button
             type="button"
             onClick={handleClose}
-            className="min-h-[48px] flex-1 cursor-pointer rounded-[14px] border-0 bg-[var(--s2)] px-[14px] text-[15px] font-semibold text-[var(--tx)]"
+            className="min-h-[48px] flex-1 cursor-pointer rounded-[13px] border border-[var(--bd)] bg-transparent px-[14px] text-[15px] font-semibold text-[var(--tx)] transition-colors hover:bg-[var(--s2)]"
           >
-            Later
+            Cancel
           </button>
           <button
             type="button"
             onClick={handlePrepareSubmit}
-            className="min-h-[48px] flex-[2] cursor-pointer rounded-[14px] border-0 bg-[var(--pr)] px-[14px] text-[15px] font-semibold text-[var(--pt)]"
+            className="min-h-[48px] flex-[2] cursor-pointer rounded-[13px] border-0 bg-[var(--pr)] px-[14px] text-[15px] font-semibold text-[var(--pt)]"
           >
             Prepare draft
           </button>
@@ -1031,7 +1064,7 @@ export function ApplicationSheet({
                 [
                   ['draft', 'Draft'],
                   ['details', 'Details'],
-                  ['schedule', scheduledJob && scheduledJob.status !== 'cancelled' ? 'Schedule •' : 'Schedule'],
+                  ['schedule', scheduledJob && scheduledJob.status !== 'cancelled' ? 'Schedule (Active)' : 'Schedule'],
                 ] as const
               ).map(([tabKey, label]) => {
                 const active = activeTab === tabKey;

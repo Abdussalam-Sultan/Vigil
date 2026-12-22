@@ -71,8 +71,17 @@ export function countDoneToday(state: VigilState): number {
 
 export function profileCompletion(state: VigilState): number {
   const checks = [
-    ...PROFILE_FIELDS.map((f) => state.p[f.key]),
-    state.p.bio,
+    state.p.name,
+    state.p.email,
+    state.p.phone,
+    state.p.country,
+    state.p.school,
+    state.p.course,
+    state.p.gpa,
+    state.p.gradYear,
+    state.p.skills || state.p.interests,
+    state.p.linkedin || state.p.github || state.p.portfolio,
+    state.p.bio || state.p.careerGoals,
     state.docs.some((d) => d.k === 'cv'),
     state.docs.some((d) => d.k === 'transcript'),
     state.essays.length > 0,
@@ -80,6 +89,26 @@ export function profileCompletion(state: VigilState): number {
     state.awards.length > 0,
   ];
   return Math.round((checks.filter(Boolean).length / checks.length) * 100);
+}
+
+export function missingProfileHighlights(state: VigilState): string[] {
+  const gaps: string[] = [];
+  if (!state.p.country) gaps.push('Country');
+  if (!state.p.school || !state.p.course) gaps.push('School & course');
+  if (!state.p.gpa) gaps.push('GPA / grade');
+  if (!state.p.skills) gaps.push('Skills');
+  if (!state.p.linkedin && !state.p.github && !state.p.portfolio) gaps.push('Links');
+  if (!state.p.bio && !state.p.careerGoals) gaps.push('Goals / bio');
+  if (!state.docs.some((d) => d.k === 'cv')) gaps.push('CV');
+  if (state.referees.length === 0) gaps.push('Referee');
+  return gaps;
+}
+
+export function initialsFromName(name?: string): string {
+  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'V';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
 export function detectDocumentKey(label: string, fallback: string): string {

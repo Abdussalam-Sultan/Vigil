@@ -1,104 +1,335 @@
-import { ArrowUpRight, Check, Circle, Plus, RefreshCw } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  ArrowUpRight,
+  Check,
+  Circle,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import { TIER_LABELS } from '../../constants/vigil';
 import type { Opportunity, VigilState } from '../../types/vigil';
 import {
-  countDoneToday,
   daysUntil,
   greetingForHour,
   hasRequirement,
+  missingProfileHighlights,
   missingRequirements,
   profileCompletion,
 } from '../../utils/vigil';
-import { ProgressRing } from '../ui/ProgressRing';
 
 interface TodayViewProps {
   state: VigilState;
   busy: boolean;
+  scanMessage?: string;
   onSkip: (item: Opportunity) => void;
   onApply: (item: Opportunity) => void;
   onScan: () => void;
+  onCancelScan: () => void;
+  onOpenSearch: () => void;
   onOpenProfile: () => void;
   onOpenQueue: () => void;
   onOpenAddUrl: () => void;
   onBringToFront: (id: string) => void;
 }
 
+type QueueDeadlineFilter = 'all' | 'soon' | 'open';
+
 export function TodayView({
   state,
   busy,
+  scanMessage,
   onSkip,
   onApply,
   onScan,
+  onCancelScan,
+  onOpenSearch,
   onOpenProfile,
   onOpenQueue,
   onOpenAddUrl,
   onBringToFront,
 }: TodayViewProps) {
-  const waiting = state.items.filter((i) => i.st === 'new');
-  const current = waiting[0];
-  const upNext = waiting.slice(1);
-  const done = countDoneToday(state);
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [deadlineFilter, setDeadlineFilter] = useState<QueueDeadlineFilter>('all');
+  const [minFitFilter, setMinFitFilter] = useState<number>(0);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+
+  const allWaiting = useMemo(
+    () => state.items.filter((i) => i.st === 'new'),
+    [state.items]
+  );
+
+  const availableCategories = useMemo(() => {
+    const seen = new Set<string>();
+    for (const item of allWaiting) {
+      if (item.category?.trim()) seen.add(item.category.trim());
+    }
+    return Array.from(seen).sort((a, b) => a.localeCompare(b));
+  }, [allWaiting]);
+
+  const filteredWaiting = useMemo(() => {
+    return allWaiting.filter((item) => {
+      if (categoryFilter !== 'all') {
+        const cat = (item.category || '').trim().toLowerCase();
+        if (cat !== categoryFilter.toLowerCase()) return false;
+      }
+      if (minFitFilter > 0 && (Number(item.match) || 0) < minFitFilter) {
+        return false;
+      }
+      if (deadlineFilter !== 'all') {
+        const d = daysUntil(item.deadline);
+        if (deadlineFilter === 'soon' && (d === null || d < 0 || d > 14)) return false;
+        if (deadlineFilter === 'open' && d !== null && d < 0) return false;
+      }
+      return true;
+    });
+  }, [allWaiting, categoryFilter, deadlineFilter, minFitFilter]);
+
+  const hasActiveFilters =
+    categoryFilter !== 'all' || deadlineFilter !== 'all' || minFitFilter > 0;
+
+  const clearFilters = () => {
+    setCategoryFilter('all');
+    setDeadlineFilter('all');
+    setMinFitFilter(0);
+  };
+
+  const current = filteredWaiting[0];
+  const upNext = filteredWaiting.slice(1);
   const completion = profileCompletion(state);
+  const profileGaps = missingProfileHighlights(state).slice(0, 3);
   const greeting = greetingForHour(state.p.name);
+  const dateLabel = new Date().toLocaleDateString([], {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+  });
 
   return (
-    <div className="anim-fade-up lg:grid lg:grid-cols-[minmax(0,1fr)_316px] lg:items-start lg:gap-[24px]">
+    <div className="anim-fade-up lg:grid lg:grid-cols-[minmax(0,1fr)_328px] lg:items-start lg:gap-[28px]">
       {/* Main Focus Column */}
       <div className="min-w-0">
-        {/* Compact Calm Hero Banner */}
-        <div
-          className="mb-[14px] flex items-center gap-[14px] rounded-[24px] px-[18px] py-[16px] text-white"
-          style={{ background: 'linear-gradient(135deg, var(--h1), var(--h2))' }}
-        >
-          <ProgressRing done={done} cap={state.cap} />
-          <div className="min-w-0 flex-1">
-            <h1 className="font-display mb-[3px] text-[23px] font-bold leading-[1.15] text-white sm:text-[26px]">
-              {greeting}
-            </h1>
-            <p className="tabular-nums m-0 text-[13.5px] text-white/85">
-              {done} of {state.cap} prepared · {waiting.length} waiting
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenAddUrl}
-            aria-label="Add opportunity from link"
-            className="inline-flex min-h-[40px] cursor-pointer items-center gap-[5px] rounded-[12px] border border-white/25 bg-white/15 px-[12px] py-[8px] text-[13px] font-semibold text-white whitespace-nowrap shrink-0 transition-colors hover:bg-white/25 active:scale-[0.96]"
-          >
-            <Plus className="h-[15px] w-[15px]" strokeWidth={2.4} />
-            <span>Add</span>
-          </button>
-        </div>
+        {/* Clean, airy typographic hero with direct Search & Filter actions */}
+        <section className="mb-[20px]">
+          <div className="flex flex-wrap items-end justify-between gap-x-[16px] gap-y-[12px]">
+            <div className="min-w-0 flex-1">
+              <p className="m-0 mb-[4px] text-[13px] font-medium text-[var(--mu)]">
+                {dateLabel}
+              </p>
+              <h1 className="font-display text-[29px] font-bold leading-[1.1] tracking-[-0.025em] text-[var(--tx)] sm:text-[35px]">
+                {greeting}
+              </h1>
+            </div>
 
-        {/* Main Match Card or Caught-Up State */}
-        {!current ? (
-          <div className="vigil-card mb-[14px] rounded-[24px] px-[22px] py-[36px] text-center">
-            <h2 className="font-display mb-[6px] text-[22px] font-bold text-[var(--tx)]">
-              {busy ? 'Looking for matches…' : 'You’re all caught up'}
-            </h2>
-            <p className="m-0 mx-auto max-w-[300px] text-[14.5px] text-[var(--mu)]">
-              {busy
-                ? 'Fresh opportunities from official sources will appear right here.'
-                : `Next automatic check runs at ${state.time}.`}
-            </p>
-            <div className="mt-[22px] flex flex-col gap-[10px] sm:flex-row sm:justify-center">
+            <div className="flex items-center gap-[8px] shrink-0">
               <button
                 type="button"
-                disabled={busy}
-                onClick={onScan}
-                className="inline-flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-[8px] rounded-[14px] border-0 bg-[var(--pr)] px-[18px] py-[12px] text-[15px] font-semibold text-[var(--pt)] transition-opacity hover:opacity-95 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={onOpenSearch}
+                className="inline-flex min-h-[40px] cursor-pointer items-center gap-[6px] rounded-[11px] border border-[var(--bd)] bg-[var(--s)] px-[13px] text-[13.5px] font-semibold text-[var(--tx)] whitespace-nowrap shrink-0 transition-colors hover:border-[var(--pr)]/50 hover:text-[var(--pr)] active:scale-[0.97]"
               >
-                <RefreshCw className={`h-[16px] w-[16px] ${busy ? 'animate-spin' : ''}`} />
-                {busy ? 'Searching…' : 'Find new matches'}
+                <Search className="h-[14px] w-[14px]" strokeWidth={2.2} />
+                <span>Search</span>
               </button>
+
+              {allWaiting.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen((prev) => !prev)}
+                  aria-expanded={filtersOpen}
+                  className={`inline-flex min-h-[40px] cursor-pointer items-center gap-[6px] rounded-[11px] border px-[12px] text-[13.5px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    filtersOpen || hasActiveFilters
+                      ? 'border-[var(--pr)] bg-[var(--pl)]/55 text-[var(--pr)]'
+                      : 'border-[var(--bd)] bg-[var(--s)] text-[var(--mu)] hover:text-[var(--tx)]'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-[14px] w-[14px]" />
+                  <span>
+                    {hasActiveFilters ? `Filtered (${filteredWaiting.length})` : 'Filter'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onOpenAddUrl}
-                className="min-h-[48px] flex-1 cursor-pointer rounded-[14px] border-0 bg-[var(--s2)] px-[18px] py-[12px] text-[15px] font-semibold text-[var(--tx)] transition-opacity hover:opacity-90 active:scale-[0.98]"
+                aria-label="Add opportunity from link"
+                className="inline-flex min-h-[40px] cursor-pointer items-center gap-[5px] rounded-[11px] border-0 bg-[var(--pr)] px-[13px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap shrink-0 transition-opacity hover:opacity-92 active:scale-[0.97] lg:hidden"
+              >
+                <Plus className="h-[15px] w-[15px]" strokeWidth={2.4} />
+                <span>Add</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Active live search strip with Cancel */}
+          {busy && (
+            <div className="mt-[12px] flex items-center justify-between gap-[10px] rounded-[14px] border border-[var(--bd)] bg-[var(--s)] px-[14px] py-[10px]">
+              <div className="flex min-w-0 items-center gap-[10px]">
+                <Loader2 className="h-[16px] w-[16px] shrink-0 animate-spin text-[var(--pr)]" />
+                <span className="truncate text-[13.5px] font-medium text-[var(--tx)]">
+                  {scanMessage || 'Searching official sources…'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onCancelScan}
+                className="min-h-[32px] cursor-pointer rounded-[9px] border-0 bg-[var(--s2)] px-[11px] text-[12.5px] font-semibold text-[var(--tx)] whitespace-nowrap shrink-0 transition-colors hover:text-[var(--rd)]"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {/* Collapsible Queue Filter Panel */}
+          {filtersOpen && allWaiting.length > 0 && (
+            <div className="mt-[12px] rounded-[18px] border border-[var(--bd)] bg-[var(--s)] p-[14px] anim-fade-up">
+              <div className="mb-[10px] flex items-center justify-between gap-[8px]">
+                <span className="text-[12.5px] font-semibold text-[var(--tx)]">
+                  Filter waiting queue
+                </span>
+                <div className="flex items-center gap-[8px]">
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-semibold text-[var(--pr)] hover:underline"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setFiltersOpen(false)}
+                    aria-label="Close filters"
+                    className="flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--bg)] text-[var(--mu)] hover:text-[var(--tx)]"
+                  >
+                    <X className="h-[14px] w-[14px]" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-[10px]">
+                {availableCategories.length > 1 && (
+                  <div className="no-scrollbar flex gap-[6px] overflow-x-auto pb-[2px]">
+                    {['all', ...availableCategories].map((cat) => {
+                      const active = categoryFilter === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setCategoryFilter(cat)}
+                          className={`min-h-[34px] cursor-pointer whitespace-nowrap shrink-0 rounded-[9px] border px-[10px] py-[4px] text-[12.5px] font-medium transition-colors ${
+                            active
+                              ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)]'
+                              : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--mu)] hover:text-[var(--tx)]'
+                          }`}
+                        >
+                          {cat === 'all' ? 'All types' : cat}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-[6px]">
+                  {(
+                    [
+                      ['all', 'Any deadline'],
+                      ['soon', 'Closing ≤ 14d'],
+                      ['open', 'Still open'],
+                    ] as const
+                  ).map(([key, label]) => {
+                    const active = deadlineFilter === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setDeadlineFilter(key)}
+                        className={`min-h-[34px] cursor-pointer whitespace-nowrap shrink-0 rounded-[9px] border px-[10px] py-[4px] text-[12.5px] font-medium transition-colors ${
+                          active
+                            ? 'border-[var(--pr)] bg-[var(--pl)] text-[var(--pr)] font-semibold'
+                            : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--mu)] hover:text-[var(--tx)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+
+                  <select
+                    aria-label="Minimum fit score"
+                    value={minFitFilter}
+                    onChange={(e) => setMinFitFilter(Number(e.target.value))}
+                    className="min-h-[34px] cursor-pointer rounded-[9px] border border-[var(--bd)] bg-[var(--bg)] px-[9px] text-[12.5px] font-medium text-[var(--tx)] focus:border-[var(--pr)] focus:outline-none"
+                  >
+                    <option value={0}>Any fit</option>
+                    <option value={70}>70%+ fit</option>
+                    <option value={80}>80%+ fit</option>
+                    <option value={90}>90%+ fit</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Main Match Card / Empty / Filtered-Out State */}
+        {allWaiting.length === 0 ? (
+          <div className="vigil-card rounded-[24px] border border-[var(--bd)]/70 px-[24px] py-[44px] text-center">
+            <h2 className="font-display mb-[6px] text-[22px] font-bold text-[var(--tx)]">
+              {busy ? 'Looking for matches…' : 'You’re all caught up'}
+            </h2>
+            <p className="m-0 mx-auto max-w-[320px] text-[14.5px] leading-[1.55] text-[var(--mu)]">
+              {busy
+                ? 'Scanning official portals for opportunities that fit your profile.'
+                : `Next automatic check is set for ${state.time}. Run a search now or paste any official link.`}
+            </p>
+            <div className="mt-[22px] flex flex-col gap-[10px] sm:mx-auto sm:max-w-[360px] sm:flex-row">
+              {busy ? (
+                <button
+                  type="button"
+                  onClick={onCancelScan}
+                  className="min-h-[48px] flex-1 cursor-pointer rounded-[13px] border border-[var(--bd)] bg-[var(--s2)] px-[18px] py-[12px] text-[14.5px] font-semibold text-[var(--tx)] transition-colors hover:text-[var(--rd)]"
+                >
+                  Cancel search
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onScan}
+                  className="inline-flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-[8px] rounded-[13px] border-0 bg-[var(--pr)] px-[18px] py-[12px] text-[14.5px] font-semibold text-[var(--pt)] transition-opacity hover:opacity-92 active:scale-[0.98]"
+                >
+                  <RefreshCw className="h-[15px] w-[15px]" />
+                  Find new matches
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenAddUrl}
+                className="min-h-[48px] flex-1 cursor-pointer rounded-[13px] border border-[var(--bd)] bg-[var(--s)] px-[18px] py-[12px] text-[14.5px] font-semibold text-[var(--tx)] transition-colors hover:bg-[var(--s2)] active:scale-[0.98]"
               >
                 Paste a link
               </button>
             </div>
+          </div>
+        ) : !current ? (
+          <div className="vigil-card rounded-[24px] border border-[var(--bd)]/70 px-[24px] py-[40px] text-center">
+            <h2 className="font-display mb-[6px] text-[20px] font-bold text-[var(--tx)]">
+              No waiting matches fit these filters
+            </h2>
+            <p className="m-0 mb-[18px] text-[14px] text-[var(--mu)]">
+              You still have {allWaiting.length} waiting item{allWaiting.length === 1 ? '' : 's'} in your queue.
+            </p>
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="min-h-[44px] cursor-pointer rounded-[12px] border-0 bg-[var(--pr)] px-[18px] py-[10px] text-[14px] font-semibold text-[var(--pt)]"
+            >
+              Reset filters
+            </button>
           </div>
         ) : (
           <MatchCard
@@ -110,35 +341,41 @@ export function TodayView({
             onSkip={onSkip}
             onApply={onApply}
             onScan={onScan}
+            onCancelScan={onCancelScan}
             onOpenQueue={onOpenQueue}
           />
         )}
 
-        {/* Calm Mobile Profile Completion Row */}
-        {completion < 80 && (
+        {/* Calm Mobile Profile Completion Card */}
+        {completion < 85 && (
           <button
             type="button"
             onClick={onOpenProfile}
-            className="vigil-card mt-[12px] flex w-full cursor-pointer items-center gap-[14px] rounded-[20px] border-0 px-[16px] py-[14px] text-left transition-transform active:scale-[0.985] lg:hidden"
+            className="vigil-card mt-[14px] flex w-full cursor-pointer items-center gap-[14px] rounded-[20px] border border-[var(--bd)]/70 px-[16px] py-[14px] text-left transition-colors hover:border-[var(--pr)]/40 active:scale-[0.99] lg:hidden"
           >
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-[8px]">
                 <span className="text-[14px] font-semibold text-[var(--tx)]">
-                  Complete your profile
+                  Strengthen your profile
                 </span>
                 <span className="tabular-nums text-[12.5px] font-semibold text-[var(--pr)]">
                   {completion}%
                 </span>
               </div>
-              <div className="mt-[7px] h-[6px] overflow-hidden rounded-full bg-[var(--s2)]">
-                <i
-                  className="block h-full rounded-full bg-[var(--pr)] transition-[width] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
+              <div className="mt-[6px] h-[5px] overflow-hidden rounded-full bg-[var(--bd)]">
+                <div
+                  className="h-full rounded-full bg-[var(--pr)] transition-[width] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
                   style={{ width: `${completion}%` }}
                 />
               </div>
+              {profileGaps.length > 0 && (
+                <p className="m-0 mt-[6px] truncate text-[12px] text-[var(--mu)]">
+                  Missing: {profileGaps.join(', ')}
+                </p>
+              )}
             </div>
             <span className="shrink-0 text-[13px] font-semibold text-[var(--pr)]">
-              Finish
+              Update
             </span>
           </button>
         )}
@@ -146,34 +383,32 @@ export function TodayView({
 
       {/* Desktop Companion Rail */}
       <aside className="hidden lg:flex lg:flex-col lg:gap-[16px]">
-        <div className="vigil-card rounded-[24px] p-[18px]">
+        <div className="vigil-card rounded-[22px] border border-[var(--bd)]/70 p-[20px]">
           <div className="mb-[12px] flex items-baseline justify-between gap-[8px]">
-            <h3 className="font-display text-[17px] font-bold text-[var(--tx)]">
+            <h3 className="font-display text-[16px] font-bold text-[var(--tx)]">
               Up next
             </h3>
             <span className="tabular-nums text-[12.5px] text-[var(--mu)]">
-              {upNext.length} waiting
+              {upNext.length} more
             </span>
           </div>
 
           {upNext.length === 0 ? (
             <p className="m-0 text-[13.5px] leading-[1.5] text-[var(--mu)]">
-              Your queue is empty. Search for more matches or paste any official link.
+              {hasActiveFilters
+                ? 'No other waiting matches match your active filter.'
+                : 'Your queue is clear. Search official sources or paste any link.'}
             </p>
           ) : (
-            <div className="flex flex-col">
-              {upNext.slice(0, 5).map((item, idx) => {
+            <div className="flex flex-col divide-y divide-[var(--bd)]/80">
+              {upNext.slice(0, 5).map((item) => {
                 const d = daysUntil(item.deadline);
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => onBringToFront(item.id)}
-                    className={`flex min-h-[56px] w-full cursor-pointer items-center justify-between gap-[10px] border-0 bg-transparent px-[4px] py-[10px] text-left transition-colors hover:bg-[var(--bg)]/70 rounded-[10px] ${
-                      idx < Math.min(upNext.length, 5) - 1
-                        ? 'border-b border-[var(--bd)] rounded-b-none'
-                        : ''
-                    }`}
+                    className="flex min-h-[56px] w-full cursor-pointer items-center justify-between gap-[10px] border-0 bg-transparent px-[2px] py-[11px] text-left transition-colors hover:text-[var(--pr)]"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[14px] font-semibold text-[var(--tx)]">
@@ -184,60 +419,87 @@ export function TodayView({
                         {d !== null && d >= 0 ? ` · ${d}d left` : ''}
                       </div>
                     </div>
-                    <span className="tabular-nums shrink-0 text-[13.5px] font-bold text-[var(--pr)]">
+                    <span className="tabular-nums shrink-0 text-[13.5px] font-semibold text-[var(--pr)]">
                       {Number(item.match) || 0}%
                     </span>
                   </button>
                 );
               })}
-              {upNext.length > 5 && (
-                <button
-                  type="button"
-                  onClick={onOpenQueue}
-                  className="mt-[6px] min-h-[38px] cursor-pointer border-0 bg-transparent text-center text-[13px] font-semibold text-[var(--pr)] hover:underline"
-                >
-                  View all {upNext.length}
-                </button>
-              )}
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onScan}
-            className="mt-[12px] inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-[6px] rounded-[12px] border-0 bg-[var(--s2)] px-[12px] py-[9px] text-[13px] font-semibold text-[var(--tx)] transition-opacity hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
-          >
-            <RefreshCw className={`h-[14px] w-[14px] ${busy ? 'animate-spin' : ''}`} />
-            {busy ? 'Searching…' : 'Search for more'}
-          </button>
+          {upNext.length > 5 && (
+            <button
+              type="button"
+              onClick={onOpenQueue}
+              className="mt-[8px] min-h-[36px] w-full cursor-pointer border-0 bg-transparent text-center text-[13px] font-semibold text-[var(--pr)] hover:underline"
+            >
+              View all {upNext.length} waiting
+            </button>
+          )}
+
+          <div className="mt-[14px] flex gap-[8px]">
+            {busy ? (
+              <button
+                type="button"
+                onClick={onCancelScan}
+                className="min-h-[42px] w-full cursor-pointer rounded-[11px] border border-[var(--bd)] bg-[var(--s2)] px-[12px] py-[8px] text-[13px] font-semibold text-[var(--tx)] hover:text-[var(--rd)]"
+              >
+                Cancel search
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onScan}
+                  className="inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-[11px] border-0 bg-[var(--s2)] px-[12px] py-[8px] text-[13px] font-semibold text-[var(--tx)] transition-opacity hover:opacity-90 active:scale-[0.98]"
+                >
+                  <RefreshCw className="h-[14px] w-[14px]" />
+                  Search now
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSearch}
+                  aria-label="Open full search page"
+                  className="inline-flex min-h-[42px] cursor-pointer items-center justify-center rounded-[11px] border border-[var(--bd)] bg-transparent px-[12px] py-[8px] text-[13px] font-semibold text-[var(--tx)] transition-colors hover:bg-[var(--s2)]/60"
+                >
+                  <Search className="h-[14px] w-[14px]" />
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
-        {/* Desktop Profile Summary */}
-        <div className="vigil-card rounded-[24px] p-[18px]">
+        {/* Desktop Profile Context Card */}
+        <div className="vigil-card rounded-[22px] border border-[var(--bd)]/70 p-[20px]">
           <div className="flex items-baseline justify-between gap-[8px]">
             <span className="text-[14.5px] font-semibold text-[var(--tx)]">
-              Profile readiness
+              Profile context
             </span>
             <span className="tabular-nums text-[13px] font-semibold text-[var(--pr)]">
               {completion}%
             </span>
           </div>
-          <div className="mt-[8px] mb-[10px] h-[6px] overflow-hidden rounded-full bg-[var(--s2)]">
-            <i
-              className="block h-full rounded-full bg-[var(--pr)] transition-[width] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
+          <div className="mt-[8px] mb-[10px] h-[5px] overflow-hidden rounded-full bg-[var(--bd)]">
+            <div
+              className="h-full rounded-full bg-[var(--pr)] transition-[width] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
               style={{ width: `${completion}%` }}
             />
           </div>
-          <p className="m-0 mb-[12px] text-[13px] text-[var(--mu)]">
+          <p className="m-0 mb-[8px] text-[13px] text-[var(--mu)]">
             {state.essays.length} essays · {state.referees.length} referees · {state.awards.length} awards
           </p>
+          {profileGaps.length > 0 && (
+            <p className="m-0 mb-[14px] text-[12.5px] leading-[1.45] text-[var(--mu)]">
+              Add next: <span className="font-medium text-[var(--tx)]">{profileGaps.join(', ')}</span>
+            </p>
+          )}
           <button
             type="button"
             onClick={onOpenProfile}
-            className="min-h-[40px] w-full cursor-pointer rounded-[12px] border border-[var(--bd)] bg-transparent px-[12px] py-[8px] text-[13px] font-semibold text-[var(--tx)] transition-colors hover:bg-[var(--s2)]/70"
+            className="min-h-[40px] w-full cursor-pointer rounded-[11px] border border-[var(--bd)] bg-transparent px-[12px] py-[8px] text-[13px] font-semibold text-[var(--tx)] transition-colors hover:bg-[var(--s2)]/70"
           >
-            Open profile
+            Edit profile
           </button>
         </div>
       </aside>
@@ -253,6 +515,7 @@ interface MatchCardProps {
   onSkip: (item: Opportunity) => void;
   onApply: (item: Opportunity) => void;
   onScan: () => void;
+  onCancelScan: () => void;
   onOpenQueue: () => void;
 }
 
@@ -264,6 +527,7 @@ function MatchCard({
   onSkip,
   onApply,
   onScan,
+  onCancelScan,
   onOpenQueue,
 }: MatchCardProps) {
   const days = daysUntil(item.deadline);
@@ -279,27 +543,27 @@ function MatchCard({
 
   return (
     <>
-      <article className="vigil-card anim-card-swap mb-[12px] rounded-[24px] p-[20px] sm:p-[24px]">
-        {/* Unboxed Header Kicker + Score */}
-        <div className="flex items-start justify-between gap-[12px]">
+      <article className="vigil-card anim-card-swap mb-[14px] rounded-[24px] border border-[var(--bd)]/70 p-[22px] sm:p-[28px]">
+        {/* Unboxed Header Kicker + Match Score */}
+        <div className="flex items-start justify-between gap-[14px]">
           <p
-            className={`m-0 pt-[3px] text-[12.5px] font-semibold leading-[1.35] ${
+            className={`m-0 pt-[3px] text-[13px] font-semibold leading-[1.35] ${
               isStretch ? 'text-[var(--stretch-tx)]' : 'text-[var(--pr)]'
             }`}
           >
             {kickerParts.join(' · ')}
           </p>
-          <div className="font-display tabular-nums shrink-0 text-[26px] font-bold leading-none text-[var(--pr)]">
+          <div className="font-display tabular-nums shrink-0 text-[28px] font-bold leading-none text-[var(--tx)]">
             {Number(item.match) || 0}
-            <span className="ml-[1px] text-[12px] font-medium text-[var(--mu)]">%</span>
+            <span className="ml-[2px] text-[13px] font-medium text-[var(--mu)]">% fit</span>
           </div>
         </div>
 
         {/* Title & Source */}
-        <h2 className="font-display mt-[10px] mb-[4px] text-[23px] font-bold leading-[1.18] text-[var(--tx)] sm:text-[26px]">
+        <h2 className="font-display mt-[12px] mb-[6px] text-[24px] font-bold leading-[1.16] tracking-[-0.02em] text-[var(--tx)] sm:text-[28px]">
           {item.title}
         </h2>
-        <div className="flex flex-wrap items-center gap-x-[8px] gap-y-[2px] text-[14px] text-[var(--mu)]">
+        <div className="flex flex-wrap items-center gap-x-[8px] gap-y-[2px] text-[14.5px] text-[var(--mu)]">
           <span>{item.provider}</span>
           {item.url && /^https?:\/\//i.test(item.url) && (
             <>
@@ -317,17 +581,17 @@ function MatchCard({
           )}
         </div>
 
-        {/* Calm Key Facts Row */}
-        <div className="my-[18px] grid grid-cols-2 gap-[10px]">
-          <div className="rounded-[14px] bg-[var(--bg)] px-[14px] py-[11px]">
-            <div className="text-[11.5px] text-[var(--mu)]">Value</div>
+        {/* Clean Hairline Key Facts Strip (no nested grey boxes) */}
+        <div className="my-[22px] grid grid-cols-2 gap-x-[16px] gap-y-[14px] border-y border-[var(--bd)] py-[16px] sm:grid-cols-4">
+          <div>
+            <div className="text-[12px] text-[var(--mu)]">Value</div>
             <div className="mt-[2px] text-[14.5px] font-semibold text-[var(--tx)]">
               {item.amount || 'See site'}
             </div>
           </div>
 
-          <div className="rounded-[14px] bg-[var(--bg)] px-[14px] py-[11px]">
-            <div className="text-[11.5px] text-[var(--mu)]">Deadline</div>
+          <div>
+            <div className="text-[12px] text-[var(--mu)]">Deadline</div>
             <div
               className={`tabular-nums mt-[2px] text-[14.5px] font-semibold ${
                 isUrgent ? 'text-[var(--rd)]' : 'text-[var(--tx)]'
@@ -341,16 +605,20 @@ function MatchCard({
             </div>
           </div>
 
-          <div className="rounded-[14px] bg-[var(--bg)] px-[14px] py-[11px]">
-            <div className="text-[11.5px] text-[var(--mu)]">Time needed</div>
+          <div>
+            <div className="text-[12px] text-[var(--mu)]">Est. time</div>
             <div className="tabular-nums mt-[2px] text-[14.5px] font-semibold text-[var(--tx)]">
               {Number(item.minutes) || 15} min
             </div>
           </div>
 
-          <div className="rounded-[14px] bg-[var(--bg)] px-[14px] py-[11px]">
-            <div className="text-[11.5px] text-[var(--mu)]">Still needed</div>
-            <div className="tabular-nums mt-[2px] text-[14.5px] font-semibold text-[var(--tx)]">
+          <div>
+            <div className="text-[12px] text-[var(--mu)]">Missing</div>
+            <div
+              className={`tabular-nums mt-[2px] text-[14.5px] font-semibold ${
+                missing.length > 0 ? 'text-[var(--am)]' : 'text-[var(--pr)]'
+              }`}
+            >
               {missing.length ? `${missing.length} item${missing.length === 1 ? '' : 's'}` : 'Ready'}
             </div>
           </div>
@@ -358,11 +626,11 @@ function MatchCard({
 
         {/* Fit Reasons */}
         {(item.fit || []).length > 0 && (
-          <ul className="m-0 mb-[14px] flex list-none flex-col gap-[8px] p-0">
+          <ul className="m-0 mb-[16px] flex list-none flex-col gap-[9px] p-0">
             {item.fit.slice(0, 3).map((reason, idx) => (
               <li
                 key={idx}
-                className="flex items-start gap-[10px] text-[14.5px] leading-[1.45] text-[var(--tx)]"
+                className="flex items-start gap-[10px] text-[14.5px] leading-[1.48] text-[var(--tx)]"
               >
                 <Check
                   aria-hidden="true"
@@ -378,30 +646,30 @@ function MatchCard({
         {/* Quiet Eligibility Note */}
         {item.watch && (
           <p
-            className="m-0 mb-[14px] rounded-[14px] px-[13px] py-[10px] text-[13.5px] leading-[1.45]"
+            className="m-0 mb-[16px] rounded-[12px] px-[14px] py-[10px] text-[13.5px] leading-[1.45]"
             style={{
               backgroundColor: 'var(--warn-bg)',
               color: 'var(--warn-tx)',
             }}
           >
-            Check: {item.watch}
+            Note: {item.watch}
           </p>
         )}
 
         {/* Clean Unboxed Requirements Checklist */}
         {(item.req || []).length > 0 && (
           <div className="border-t border-[var(--bd)] pt-[14px]">
-            <div className="mb-[8px] text-[12px] font-semibold text-[var(--mu)]">
+            <div className="mb-[9px] text-[12.5px] font-semibold text-[var(--mu)]">
               Requirements
             </div>
-            <div className="grid grid-cols-1 gap-[6px] sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-[7px] sm:grid-cols-2">
               {item.req.map((req) => {
                 const hasIt = hasRequirement(state, item, req.k);
                 return (
                   <div
                     key={req.k}
                     className={`flex items-center gap-[8px] text-[13.5px] ${
-                      hasIt ? 'text-[var(--tx)]' : 'text-[var(--am)] font-medium'
+                      hasIt ? 'text-[var(--tx)]' : 'font-medium text-[var(--am)]'
                     }`}
                   >
                     {hasIt ? (
@@ -425,45 +693,54 @@ function MatchCard({
           </div>
         )}
 
-        {/* Primary Thumb Actions */}
-        <div className="mt-[20px] flex gap-[10px]">
+        {/* Decisive Thumb Actions */}
+        <div className="mt-[24px] flex gap-[10px]">
           <button
             type="button"
             onClick={() => onSkip(item)}
-            className="min-h-[50px] flex-1 cursor-pointer rounded-[14px] border-0 bg-[var(--s2)] px-[16px] py-[13px] text-[15.5px] font-semibold text-[var(--tx)] transition-all duration-150 hover:opacity-90 active:scale-[0.97]"
+            className="min-h-[50px] flex-1 cursor-pointer rounded-[13px] border border-[var(--bd)] bg-transparent px-[16px] py-[12px] text-[15px] font-semibold text-[var(--tx)] transition-colors hover:bg-[var(--s2)] active:scale-[0.98]"
           >
             Skip
           </button>
           <button
             type="button"
             onClick={() => onApply(item)}
-            className="min-h-[50px] flex-[2] cursor-pointer rounded-[14px] border-0 bg-[var(--pr)] px-[16px] py-[13px] text-[15.5px] font-semibold text-[var(--pt)] transition-all duration-150 hover:opacity-95 active:scale-[0.97]"
+            className="min-h-[50px] flex-[2] cursor-pointer rounded-[13px] border-0 bg-[var(--pr)] px-[16px] py-[12px] text-[15px] font-semibold text-[var(--pt)] transition-opacity hover:opacity-92 active:scale-[0.98]"
           >
             Prepare application
           </button>
         </div>
       </article>
 
-      {/* Calm Secondary Controls Row */}
-      <div className="flex items-center justify-center gap-[6px]">
+      {/* Secondary Queue Controls */}
+      <div className="flex flex-wrap items-center justify-center gap-[8px]">
         {waitingAfter > 0 && (
           <button
             type="button"
             onClick={onOpenQueue}
-            className="tabular-nums min-h-[44px] cursor-pointer rounded-[12px] border-0 bg-transparent px-[12px] py-[8px] text-[13.5px] font-semibold text-[var(--pr)] transition-colors hover:bg-[var(--pl)]/50 active:scale-[0.97] lg:hidden"
+            className="tabular-nums min-h-[42px] cursor-pointer rounded-[11px] border-0 bg-transparent px-[12px] py-[8px] text-[13.5px] font-semibold text-[var(--pr)] transition-colors hover:bg-[var(--pl)]/50 lg:hidden"
           >
             {waitingAfter} more waiting
           </button>
         )}
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onScan}
-          className="inline-flex min-h-[44px] cursor-pointer items-center gap-[6px] rounded-[12px] border-0 bg-transparent px-[12px] py-[8px] text-[13.5px] font-medium text-[var(--mu)] transition-colors hover:bg-[var(--s2)]/70 hover:text-[var(--tx)] active:scale-[0.97] disabled:opacity-50"
-        >
-          <RefreshCw className={`h-[14px] w-[14px] ${busy ? 'animate-spin' : ''}`} />
-          {busy ? 'Searching…' : 'Search for more'}
-        </button>
+        {busy ? (
+          <button
+            type="button"
+            onClick={onCancelScan}
+            className="min-h-[42px] cursor-pointer rounded-[11px] border-0 bg-transparent px-[12px] py-[8px] text-[13.5px] font-semibold text-[var(--mu)] transition-colors hover:text-[var(--rd)]"
+          >
+            Cancel search
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onScan}
+            className="inline-flex min-h-[42px] cursor-pointer items-center gap-[6px] rounded-[11px] border-0 bg-transparent px-[12px] py-[8px] text-[13.5px] font-medium text-[var(--mu)] transition-colors hover:bg-[var(--s2)]/70 hover:text-[var(--tx)] lg:hidden"
+          >
+            <RefreshCw className="h-[14px] w-[14px]" />
+            Refresh queue
+          </button>
+        )}
       </div>
     </>
   );

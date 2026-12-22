@@ -1,4 +1,4 @@
-import { Inbox, Layers, Sun, User } from 'lucide-react';
+import { Inbox, Layers, Search, Sun, User } from 'lucide-react';
 import type { TabKey } from '../../types/vigil';
 
 interface BottomTabsProps {
@@ -9,7 +9,8 @@ interface BottomTabsProps {
 
 const TABS: { key: TabKey; label: string; Icon: typeof Sun }[] = [
   { key: 'today', label: 'Today', Icon: Sun },
-  { key: 'pipe', label: 'Applications', Icon: Layers },
+  { key: 'search', label: 'Search', Icon: Search },
+  { key: 'pipe', label: 'Apps', Icon: Layers },
   { key: 'inbox', label: 'Inbox', Icon: Inbox },
   { key: 'me', label: 'Profile', Icon: User },
 ];
@@ -18,9 +19,9 @@ export function BottomTabs({ activeTab, unreadCount, onSelect }: BottomTabsProps
   return (
     <nav
       aria-label="Main navigation"
-      className="pb-safe-bar fixed right-0 bottom-0 left-0 z-20 flex justify-center border-t border-[var(--bd)] bg-[var(--nav-bg)] px-[8px] pt-[6px] backdrop-blur-md transition-colors duration-200"
+      className="pb-safe-bar fixed right-0 bottom-0 left-0 z-20 flex justify-center border-t border-[var(--bd)] bg-[var(--nav-bg)] px-[6px] pt-[6px] backdrop-blur-md transition-colors duration-200 lg:hidden"
     >
-      <div className="grid w-full max-w-[560px] grid-cols-4 lg:max-w-[960px]">
+      <div className="grid w-full max-w-[560px] grid-cols-5">
         {TABS.map(({ key, label, Icon }) => {
           const isActive = activeTab === key;
           return (

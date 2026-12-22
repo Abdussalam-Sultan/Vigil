@@ -9,6 +9,7 @@ import { ApplicationsView } from './components/views/ApplicationsView';
 import { InboxView } from './components/views/InboxView';
 import { OnboardingView } from './components/views/OnboardingView';
 import { ProfileView } from './components/views/ProfileView';
+import { SearchView } from './components/views/SearchView';
 import { TodayView } from './components/views/TodayView';
 import {
   PROFILE_FIELDS,
@@ -70,6 +71,8 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const notifiedJobReportsRef = useRef<Set<string>>(new Set());
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const generateAbortRefs = useRef<Map<string, AbortController>>(new Map());
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -370,9 +373,39 @@ export default function App() {
     [pushNotification, refreshAutomationStatus, showToast]
   );
 
+  const handleCancelScan = useCallback(() => {
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    setBusy(false);
+    setState((prev) => ({ ...prev, ob: prev.ob === -1 ? 0 : prev.ob }));
+    showToast('Search cancelled');
+  }, [showToast]);
+
+  const handleCancelGenerate = useCallback(
+    (targetId: string) => {
+      const controller = generateAbortRefs.current.get(targetId);
+      if (controller) {
+        controller.abort();
+        generateAbortRefs.current.delete(targetId);
+      }
+      setState((prev) => ({
+        ...prev,
+        items: prev.items.map((i) =>
+          i.id === targetId && i.st === 'busy' ? { ...i, st: 'need' } : i
+        ),
+      }));
+      showToast('Drafting cancelled');
+    },
+    [showToast]
+  );
+
   const runScan = useCallback(
     async (isFirst: boolean) => {
       if (busy) return;
+      scanAbortRef.current?.abort();
+      const controller = new AbortController();
+      scanAbortRef.current = controller;
+
       setBusy(true);
       let idx = 0;
       setScanMessage(SCAN_MESSAGES[0]);
@@ -390,8 +423,10 @@ export default function App() {
       try {
         const { items: fresh, run } = await scanOpportunities(
           stateRef.current,
-          isFirst ? 'onboarding' : 'manual'
+          isFirst ? 'onboarding' : 'manual',
+          controller.signal
         );
+        if (controller.signal.aborted) return;
 
         setRuns((prev) => [run, ...prev].slice(0, 12));
 
@@ -418,6 +453,14 @@ export default function App() {
             `${fresh.length} new match${fresh.length > 1 ? 'es' : ''} found`,
             `Top pick: ${fresh[0].title} (${run.officialCount} official${dupNote})`
           );
+          showToast(
+            `${fresh.length} new match${fresh.length > 1 ? 'es' : ''} found`,
+            'View on Today',
+            () => {
+              setTab('today');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          );
         } else {
           setState((prev) => ({
             ...prev,
@@ -426,10 +469,13 @@ export default function App() {
           showToast(
             run.duplicatesRemoved > 0
               ? `No new matches (${run.duplicatesRemoved} duplicates skipped).`
-              : 'No new matches right now. Try broadening your search.'
+              : 'No new matches right now. Try broadening your filters.'
           );
         }
       } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError' || controller.signal.aborted) {
+          return;
+        }
         const msg =
           err instanceof Error
             ? err.message
@@ -444,6 +490,9 @@ export default function App() {
         void refreshDiscoveryStatus(false);
       } finally {
         window.clearInterval(interval);
+        if (scanAbortRef.current === controller) {
+          scanAbortRef.current = null;
+        }
         setBusy(false);
       }
     },
@@ -454,6 +503,10 @@ export default function App() {
     async (targetId: string) => {
       const targetItem = stateRef.current.items.find((i) => i.id === targetId);
       if (!targetItem) return;
+
+      generateAbortRefs.current.get(targetId)?.abort();
+      const controller = new AbortController();
+      generateAbortRefs.current.set(targetId, controller);
 
       setState((prev) => ({
         ...prev,
@@ -474,7 +527,12 @@ export default function App() {
       }, 1100);
 
       try {
-        const pack = await generateApplicationPack(targetItem, stateRef.current);
+        const pack = await generateApplicationPack(
+          targetItem,
+          stateRef.current,
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
         const readyItem: Opportunity = {
           ...targetItem,
           st: 'ready',
@@ -494,6 +552,9 @@ export default function App() {
           pushNotification('Application ready', targetItem.title, targetItem.id);
         }
       } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError' || controller.signal.aborted) {
+          return;
+        }
         const msg =
           err instanceof Error ? err.message : 'Couldn’t prepare that application.';
         setState((prev) => ({
@@ -505,6 +566,9 @@ export default function App() {
         showToast(msg);
       } finally {
         window.clearInterval(stepInterval);
+        if (generateAbortRefs.current.get(targetId) === controller) {
+          generateAbortRefs.current.delete(targetId);
+        }
       }
     },
     [handleRunAutomationNow, pushNotification, showToast]
@@ -810,6 +874,14 @@ export default function App() {
     showToast('Essay snippet saved');
   };
 
+  const handleUpdateEssay = (id: string, essay: Omit<EssaySnippet, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      essays: prev.essays.map((e) => (e.id === id ? { ...e, ...essay } : e)),
+    }));
+    showToast('Essay snippet updated');
+  };
+
   const handleDeleteEssay = (id: string) => {
     const removed = state.essays.find((e) => e.id === id);
     if (!removed) return;
@@ -833,6 +905,14 @@ export default function App() {
     showToast('Referee saved');
   };
 
+  const handleUpdateReferee = (id: string, referee: Omit<RefereeRecord, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      referees: prev.referees.map((r) => (r.id === id ? { ...r, ...referee } : r)),
+    }));
+    showToast('Referee updated');
+  };
+
   const handleDeleteReferee = (id: string) => {
     const removed = state.referees.find((r) => r.id === id);
     if (!removed) return;
@@ -854,6 +934,14 @@ export default function App() {
       awards: [{ ...award, id: uid() }, ...prev.awards],
     }));
     showToast('Award saved');
+  };
+
+  const handleUpdateAward = (id: string, award: Omit<AwardRecord, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      awards: prev.awards.map((a) => (a.id === id ? { ...a, ...award } : a)),
+    }));
+    showToast('Award updated');
   };
 
   const handleDeleteAward = (id: string) => {
@@ -962,8 +1050,8 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--tx)] transition-colors duration-200">
       <main
-        className={`pt-safe-top pb-safe-tabs mx-auto min-h-screen w-full px-[16px] lg:px-[24px] ${
-          isOnboarding ? 'max-w-[560px]' : 'max-w-[560px] lg:max-w-[960px]'
+        className={`pt-safe-top pb-safe-tabs mx-auto min-h-screen w-full px-[16px] lg:px-[28px] lg:pb-[48px] ${
+          isOnboarding ? 'max-w-[560px]' : 'max-w-[560px] lg:max-w-[1080px]'
         }`}
       >
         {isOnboarding ? (
@@ -985,23 +1073,49 @@ export default function App() {
         ) : (
           <>
             <TopBar
+              activeTab={tab}
               busy={busy}
               unreadCount={unreadCount}
-              onOpenInbox={() => handleSelectTab('inbox')}
-              onLogoClick={() => handleSelectTab('today')}
+              onSelectTab={handleSelectTab}
+              onOpenAddUrl={() => setAddUrlOpen(true)}
+              onCancelScan={handleCancelScan}
             />
 
             {tab === 'today' && (
               <TodayView
                 state={state}
                 busy={busy}
+                scanMessage={scanMessage}
                 onSkip={handleSkip}
                 onApply={handleApply}
                 onScan={() => void runScan(false)}
+                onCancelScan={handleCancelScan}
+                onOpenSearch={() => handleSelectTab('search')}
                 onOpenProfile={() => handleSelectTab('me')}
                 onOpenQueue={() => setQueueOpen(true)}
                 onOpenAddUrl={() => setAddUrlOpen(true)}
                 onBringToFront={handleBringToFront}
+              />
+            )}
+
+            {tab === 'search' && (
+              <SearchView
+                state={state}
+                runs={runs}
+                busy={busy}
+                scanMessage={scanMessage}
+                onRunScan={() => void runScan(false)}
+                onCancelScan={handleCancelScan}
+                onToggleMulti={handleToggleMulti}
+                onSetLevel={(level) => setState((prev) => ({ ...prev, level }))}
+                onUpdateQuery={(q) => setState((prev) => ({ ...prev, q }))}
+                onSetMinMatch={(minMatch) =>
+                  setState((prev) => ({ ...prev, minMatch }))
+                }
+                onOpenItem={handleOpenItem}
+                onOpenAddUrl={() => setAddUrlOpen(true)}
+                onGoToToday={() => handleSelectTab('today')}
+                onOpenSources={() => handleSelectTab('me')}
               />
             )}
 
@@ -1045,6 +1159,7 @@ export default function App() {
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   });
                 }}
+                onCancelScan={handleCancelScan}
                 onUpdateProfile={(k, v) =>
                   setState((prev) => ({ ...prev, p: { ...prev.p, [k]: v } }))
                 }
@@ -1059,10 +1174,13 @@ export default function App() {
                 onAddExtra={handleAddExtra}
                 onDeleteExtra={handleDeleteExtra}
                 onAddEssay={handleAddEssay}
+                onUpdateEssay={handleUpdateEssay}
                 onDeleteEssay={handleDeleteEssay}
                 onAddReferee={handleAddReferee}
+                onUpdateReferee={handleUpdateReferee}
                 onDeleteReferee={handleDeleteReferee}
                 onAddAward={handleAddAward}
+                onUpdateAward={handleUpdateAward}
                 onDeleteAward={handleDeleteAward}
                 onToggleSource={handleToggleSource}
                 onAddSource={handleAddSource}
@@ -1134,6 +1252,7 @@ export default function App() {
           }))
         }
         onRegenerate={(id) => void runGenerate(id)}
+        onCancelGenerate={handleCancelGenerate}
         onMarkSubmitted={handleMarkSubmitted}
         onRestore={handleRestore}
         onRemove={handleRemoveItem}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { extractOpportunityUrl } from '../../services/vigilService';
 import type { Opportunity, VigilState } from '../../types/vigil';
@@ -36,6 +36,7 @@ export function AddUrlSheet({
   const [extracting, setExtracting] = useState(false);
   const [extractedOpp, setExtractedOpp] = useState<Opportunity | null>(null);
   const [extractStatus, setExtractStatus] = useState<string>('');
+  const extractAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -66,8 +67,18 @@ export function AddUrlSheet({
     setExtractStatus('');
   };
 
+  const handleCancelExtract = () => {
+    extractAbortRef.current?.abort();
+    extractAbortRef.current = null;
+    setExtracting(false);
+    setExtractStatus('Extraction cancelled.');
+  };
+
   const handleClose = () => {
     if (closing) return;
+    extractAbortRef.current?.abort();
+    extractAbortRef.current = null;
+    setExtracting(false);
     setClosing(true);
     window.setTimeout(() => {
       setClosing(false);
@@ -82,14 +93,20 @@ export function AddUrlSheet({
       return;
     }
 
+    extractAbortRef.current?.abort();
+    const controller = new AbortController();
+    extractAbortRef.current = controller;
+
     setExtracting(true);
     setExtractStatus('Checking robots rules and reading the official page…');
     try {
       const { opportunity, fetchMethod } = await extractOpportunityUrl(
         normalized,
         state,
-        notes.trim()
+        notes.trim(),
+        controller.signal
       );
+      if (controller.signal.aborted) return;
       setExtractedOpp(opportunity);
       setUrl(opportunity.url);
       setTitle(opportunity.title);
@@ -103,6 +120,7 @@ export function AddUrlSheet({
           : 'Details extracted from the live announcement page.'
       );
     } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
       const msg =
         err instanceof Error
           ? err.message
@@ -110,6 +128,9 @@ export function AddUrlSheet({
       setExtractStatus(msg);
       onNotify(msg);
     } finally {
+      if (extractAbortRef.current === controller) {
+        extractAbortRef.current = null;
+      }
       setExtracting(false);
     }
   };
@@ -223,14 +244,24 @@ export function AddUrlSheet({
               ariaLabel="Opportunity URL"
             />
           </div>
-          <button
-            type="button"
-            disabled={extracting || !url.trim()}
-            onClick={() => void handleExtract()}
-            className="cursor-pointer whitespace-nowrap shrink-0 rounded-[14px] border-0 bg-[var(--pl)] px-[16px] py-[12px] text-[14px] font-semibold text-[var(--pr)] transition-all duration-150 hover:opacity-90 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {extracting ? 'Reading…' : 'Extract details'}
-          </button>
+          {extracting ? (
+            <button
+              type="button"
+              onClick={handleCancelExtract}
+              className="min-h-[46px] cursor-pointer whitespace-nowrap shrink-0 rounded-[14px] border border-[var(--bd)] bg-[var(--s)] px-[16px] py-[12px] text-[14px] font-semibold text-[var(--tx)] hover:text-[var(--rd)]"
+            >
+              Cancel
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!url.trim()}
+              onClick={() => void handleExtract()}
+              className="min-h-[46px] cursor-pointer whitespace-nowrap shrink-0 rounded-[14px] border-0 bg-[var(--pl)] px-[16px] py-[12px] text-[14px] font-semibold text-[var(--pr)] transition-all duration-150 hover:opacity-90 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Extract details
+            </button>
+          )}
         </div>
 
         {extractStatus && (
@@ -307,18 +338,25 @@ export function AddUrlSheet({
         </div>
 
         <div className="pb-safe-sheet shrink-0 border-t border-[var(--bd)] bg-[var(--s)] px-[20px] pt-[12px] lg:rounded-b-[26px] lg:pb-[18px]">
-          <div className="flex gap-[10px]">
+          <div className="flex gap-[8px]">
+            <button
+              type="button"
+              onClick={handleClose}
+              className="min-h-[46px] cursor-pointer rounded-[13px] border border-[var(--bd)] bg-transparent px-[14px] text-[14px] font-semibold text-[var(--mu)] transition-colors hover:text-[var(--tx)]"
+            >
+              Cancel
+            </button>
             <button
               type="button"
               onClick={() => handleSubmit(false)}
-              className="min-h-[48px] flex-1 cursor-pointer rounded-[14px] border-0 bg-[var(--s2)] px-[14px] text-[14.5px] font-semibold text-[var(--tx)] transition-opacity hover:opacity-90 active:scale-[0.98]"
+              className="min-h-[46px] flex-1 cursor-pointer rounded-[13px] border-0 bg-[var(--s2)] px-[14px] text-[14px] font-semibold text-[var(--tx)] transition-opacity hover:opacity-90 active:scale-[0.98]"
             >
               Save for later
             </button>
             <button
               type="button"
               onClick={() => handleSubmit(true)}
-              className="min-h-[48px] flex-[1.5] cursor-pointer rounded-[14px] border-0 bg-[var(--pr)] px-[14px] text-[14.5px] font-semibold text-[var(--pt)] transition-opacity hover:opacity-95 active:scale-[0.98]"
+              className="min-h-[46px] flex-[1.3] cursor-pointer rounded-[13px] border-0 bg-[var(--pr)] px-[14px] text-[14px] font-semibold text-[var(--pt)] transition-opacity hover:opacity-95 active:scale-[0.98]"
             >
               Track &amp; draft
             </button>

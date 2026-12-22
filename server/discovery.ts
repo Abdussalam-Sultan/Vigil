@@ -30,9 +30,19 @@ export interface DiscoveryInput {
   profile: {
     name?: string;
     country?: string;
+    city?: string;
+    nationality?: string;
+    languages?: string;
     school?: string;
     course?: string;
     gpa?: string;
+    gradYear?: string;
+    testScores?: string;
+    skills?: string;
+    interests?: string;
+    careerGoals?: string;
+    financialNeed?: string;
+    availability?: string;
     bio?: string;
   };
   sources: Array<{ id: string; name: string; url: string; enabled: boolean }>;
@@ -141,6 +151,18 @@ function sanitizeRequirements(
   return out;
 }
 
+const BLOCKED_PLACEHOLDER_HOSTS = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'localhost',
+  '127.0.0.1',
+  '0.0.0.0',
+  'your-site.com',
+  'yoursite.com',
+  'placeholder.com',
+]);
+
 function sanitizeHttpUrl(raw?: string): string | null {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -148,7 +170,16 @@ function sanitizeHttpUrl(raw?: string): string | null {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    if (!parsed.hostname.includes('.')) return null;
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    if (!host.includes('.')) return null;
+    if (
+      BLOCKED_PLACEHOLDER_HOSTS.has(host) ||
+      host.endsWith('.local') ||
+      host.endsWith('.invalid') ||
+      host.endsWith('.example')
+    ) {
+      return null;
+    }
     return parsed.toString();
   } catch {
     return null;
@@ -190,10 +221,19 @@ ${sourceBatch.map((s) => `- ${s.name}: ${s.url}`).join('\n')}
 
 Student profile:
 - Level: ${input.level || 'Undergraduate'}
-- Country: ${input.profile.country || 'Nigeria'}
+- Country: ${input.profile.country || 'Nigeria'}${input.profile.city ? ` (${input.profile.city})` : ''}
+- Nationality: ${input.profile.nationality || input.profile.country || 'Not specified'}
+- Languages: ${input.profile.languages || 'Not specified'}
 - School: ${input.profile.school || 'Not specified'}
 - Course: ${input.profile.course || 'Not specified'}
+- Graduation year: ${input.profile.gradYear || 'Not specified'}
 - GPA: ${input.profile.gpa || 'Not specified'}
+- Test scores: ${input.profile.testScores || 'Not specified'}
+- Skills: ${input.profile.skills || 'Not specified'}
+- Interests: ${input.profile.interests || 'Not specified'}
+- Funding preference: ${input.profile.financialNeed || 'Any'}
+- Availability: ${input.profile.availability || 'Not specified'}
+- Career goals: ${input.profile.careerGoals || input.profile.bio || 'Not specified'}
 - Requested categories: ${categories.join(', ')}
 - Preferred locations: ${input.dest.length > 0 ? input.dest.join(', ') : 'Anywhere'}
 - Extra notes: ${input.q || 'None'}
@@ -201,21 +241,26 @@ ${excludeList ? `- Skip already saved titles: ${excludeList}` : ''}
 
 Return ONLY a valid JSON array (no extra prose) where each item has:
 {
-  "title": "Exact program or role name",
+  "title": "Exact program or role name as written on the official page",
   "provider": "Official organization name",
   "category": "Category name (e.g. Scholarships, Internships, SIWES placements, Hackathons, Graduate programmes, Research opportunities)",
-  "amount": "Funding, stipend, salary, prize, or 'See site'",
-  "deadline": "YYYY-MM-DD if explicitly stated, otherwise ''",
-  "url": "Exact HTTPS official page URL from the list above (or deeper official link found on that page)",
+  "amount": "Exact funding, stipend, salary, prize stated on page, or 'See site'",
+  "deadline": "YYYY-MM-DD ONLY if explicitly stated on the page, otherwise ''",
+  "url": "Exact HTTPS official page URL from the list above (or a verified deeper official link directly found on that page)",
   "tier": "strong | good | stretch",
   "match": 70-96 integer fit score for this student,
-  "fit": ["short reason 1", "short reason 2", "short reason 3"],
-  "watch": "Eligibility caveat or ''",
+  "fit": ["short reason grounded in student profile 1", "short reason 2", "short reason 3"],
+  "watch": "Eligibility caveat stated on the page, or ''",
   "minutes": 15-35 integer prep estimate,
   "req": [
-    { "k": "name|email|school|course|gpa|bio|cv|transcript|id|skills|custom_key", "l": "Specific requirement (e.g. 'Minimum 2:1 / 3.5 GPA', 'CV or résumé', 'Academic transcript', 'Python or Java experience')", "t": "text|textarea|file" }
+    { "k": "name|email|school|course|gpa|bio|cv|transcript|id|skills|custom_key", "l": "Specific requirement stated on page", "t": "text|textarea|file" }
   ]
 }
+STRICT ACCURACY RULES:
+- Extract ONLY opportunities actually present on the URLs above. NEVER invent, guess, or fabricate titles, deadlines, funding amounts, or URLs.
+- If a deadline or amount is not clearly stated, leave deadline as "" and amount as "See site".
+- If fewer than 5 real opportunities are readable, return only the real ones you actually verified.
+- Never fabricate placeholder links like example.com.
 Make sure every opportunity includes 3 to 5 clear, concrete requirements extracted from the page.`;
 }
 
@@ -288,7 +333,7 @@ export async function runDiscoveryScan(
             model: GEMINI_MODEL,
             input: prompt,
             system_instruction:
-              'You are Vigil, a fast, accurate opportunity discovery engine. Extract real scholarships, internships, SIWES placements, fellowships, grants, competitions, hackathons, graduate programmes, entry-level jobs, and research opportunities directly from the provided official URLs, including clear concrete requirements. Always output ONLY a valid JSON array.',
+              'You are Vigil, a strict, zero-hallucination opportunity discovery engine. Extract ONLY real scholarships, internships, SIWES placements, fellowships, grants, competitions, hackathons, graduate programmes, entry-level jobs, and research opportunities directly verified in the provided official URLs. Never invent titles, URLs, funding amounts, or deadlines—leave unknown deadlines empty and unknown amounts as "See site". Always output ONLY a valid JSON array.',
             tools: [{ type: 'url_context' }],
             store: false,
           }),
@@ -317,13 +362,20 @@ export async function runDiscoveryScan(
       if (!title || !provider) continue;
 
       const candidateUrl = sanitizeHttpUrl(raw.url);
+      // If the model emitted an unparseable or placeholder URL, refuse to guess an unrelated site
+      if (raw.url && !candidateUrl) continue;
+
+      const providerFirstWord = provider.toLowerCase().split(/\s+/)[0] || '';
+      const matchedBatchUrl = allowedBatchUrls.find(
+        (u) =>
+          providerFirstWord.length >= 3 &&
+          extractHostname(u).toLowerCase().includes(providerFirstWord)
+      );
       const fallbackUrl =
         candidateUrl ||
-        citations.find((c) => sanitizeHttpUrl(c.url))?.url ||
-        allowedBatchUrls.find((u) =>
-          extractHostname(u).includes(provider.toLowerCase().split(' ')[0] || '')
-        ) ||
-        allowedBatchUrls[0];
+        matchedBatchUrl ||
+        citations.map((c) => sanitizeHttpUrl(c.url)).find(Boolean) ||
+        '';
 
       if (!fallbackUrl) continue;
 
@@ -374,7 +426,33 @@ export async function runDiscoveryScan(
       })),
     ];
 
-    const { unique, duplicatesRemoved } = deduplicateOpportunities(mapped, clientBaseline);
+    // Enforce minimum match threshold when explicitly set (fallback to top scored items only if all fall below)
+    const minMatchThreshold = Math.max(0, Math.min(95, Number(input.minMatch) || 0));
+    const aboveThreshold =
+      minMatchThreshold > 0
+        ? mapped.filter((item) => item.match >= minMatchThreshold)
+        : mapped;
+    const categoryFiltered =
+      input.kinds && input.kinds.length > 0 && aboveThreshold.length > 0
+        ? aboveThreshold.filter((item) => {
+            const cat = (item.category || '').toLowerCase();
+            return input.kinds.some((k) => {
+              const token = k.toLowerCase().split(' ')[0];
+              return !cat || cat.includes(token) || token.includes(cat.split(' ')[0]);
+            });
+          })
+        : aboveThreshold;
+    const candidatePool =
+      categoryFiltered.length > 0
+        ? categoryFiltered
+        : aboveThreshold.length > 0
+          ? aboveThreshold
+          : mapped.sort((a, b) => b.match - a.match);
+
+    const { unique, duplicatesRemoved } = deduplicateOpportunities(
+      candidatePool,
+      clientBaseline
+    );
     const { unique: newForStore } = deduplicateOpportunities(unique, store.discovered);
     const officialCount = unique.filter((i) => i.isOfficialSource).length;
 
@@ -582,7 +660,7 @@ Write a grounded 3-paragraph statement (200-280 words), 3-4 practical short-answ
       model: GEMINI_MODEL,
       input: prompt,
       system_instruction:
-        'You are Vigil, an expert scholarship, internship, SIWES, and career application writer. Never invent achievements or GPAs.',
+        'You are Vigil, a grounded scholarship, internship, SIWES, and career application writer. Use ONLY facts present in the student profile, saved essays, awards, referees, documents, and answers. Never invent achievements, GPAs, employers, dates, or credentials.',
       store: false,
       response_format: {
         type: 'text',
