@@ -112,26 +112,22 @@ export function TodayView({
     <div className="anim-fade-up lg:grid lg:grid-cols-[minmax(0,1fr)_328px] lg:items-start lg:gap-[28px]">
       {/* Main Focus Column */}
       <div className="min-w-0">
-        {/* Clean, airy typographic hero with direct Search & Filter actions */}
-        <section className="mb-[20px]">
-          <div className="flex flex-wrap items-end justify-between gap-x-[16px] gap-y-[12px]">
-            <div className="min-w-0 flex-1">
-              <p className="m-0 mb-[4px] text-[13px] font-medium text-[var(--mu)]">
-                {dateLabel}
-              </p>
-              <h1 className="font-display text-[29px] font-bold leading-[1.1] tracking-[-0.025em] text-[var(--tx)] sm:text-[35px]">
-                {greeting}
-              </h1>
-            </div>
+        {/* Clean, airy typographic hero: date + icon actions above, full-width single-line greeting below */}
+        <section className="mb-[18px]">
+          <div className="mb-[6px] flex items-center justify-between gap-[12px]">
+            <p className="m-0 min-w-0 truncate text-[13px] font-medium text-[var(--mu)]">
+              {dateLabel}
+            </p>
 
             <div className="flex items-center gap-[8px] shrink-0">
               <button
                 type="button"
                 onClick={onOpenSearch}
-                className="inline-flex min-h-[40px] cursor-pointer items-center gap-[6px] rounded-[11px] border border-[var(--bd)] bg-[var(--s)] px-[13px] text-[13.5px] font-semibold text-[var(--tx)] whitespace-nowrap shrink-0 transition-colors hover:border-[var(--pr)]/50 hover:text-[var(--pr)] active:scale-[0.97]"
+                aria-label="Search opportunities"
+                title="Search"
+                className="flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-full border border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] transition-colors hover:border-[var(--pr)]/50 hover:text-[var(--pr)] active:scale-[0.95]"
               >
-                <Search className="h-[14px] w-[14px]" strokeWidth={2.2} />
-                <span>Search</span>
+                <Search className="h-[16px] w-[16px]" strokeWidth={2.1} />
               </button>
 
               {allWaiting.length > 0 && (
@@ -139,16 +135,29 @@ export function TodayView({
                   type="button"
                   onClick={() => setFiltersOpen((prev) => !prev)}
                   aria-expanded={filtersOpen}
-                  className={`inline-flex min-h-[40px] cursor-pointer items-center gap-[6px] rounded-[11px] border px-[12px] text-[13.5px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  aria-label={
+                    hasActiveFilters
+                      ? `Filter queue (${filteredWaiting.length} matching)`
+                      : 'Filter queue'
+                  }
+                  title={
+                    hasActiveFilters
+                      ? `Filtered (${filteredWaiting.length})`
+                      : 'Filter'
+                  }
+                  className={`relative flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-full border transition-colors active:scale-[0.95] ${
                     filtersOpen || hasActiveFilters
-                      ? 'border-[var(--pr)] bg-[var(--pl)]/55 text-[var(--pr)]'
-                      : 'border-[var(--bd)] bg-[var(--s)] text-[var(--mu)] hover:text-[var(--tx)]'
+                      ? 'border-[var(--pr)] bg-[var(--pl)]/70 text-[var(--pr)]'
+                      : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--pr)]/50 hover:text-[var(--pr)]'
                   }`}
                 >
-                  <SlidersHorizontal className="h-[14px] w-[14px]" />
-                  <span>
-                    {hasActiveFilters ? `Filtered (${filteredWaiting.length})` : 'Filter'}
-                  </span>
+                  <SlidersHorizontal className="h-[16px] w-[16px]" strokeWidth={2.1} />
+                  {hasActiveFilters && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-[5px] right-[5px] h-[7px] w-[7px] rounded-full bg-[var(--pr)]"
+                    />
+                  )}
                 </button>
               )}
 
@@ -156,13 +165,17 @@ export function TodayView({
                 type="button"
                 onClick={onOpenAddUrl}
                 aria-label="Add opportunity from link"
-                className="inline-flex min-h-[40px] cursor-pointer items-center gap-[5px] rounded-[11px] border-0 bg-[var(--pr)] px-[13px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap shrink-0 transition-opacity hover:opacity-92 active:scale-[0.97] lg:hidden"
+                title="Add link"
+                className="flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--pr)] text-[var(--pt)] transition-opacity hover:opacity-92 active:scale-[0.95] lg:hidden"
               >
-                <Plus className="h-[15px] w-[15px]" strokeWidth={2.4} />
-                <span>Add</span>
+                <Plus className="h-[18px] w-[18px]" strokeWidth={2.3} />
               </button>
             </div>
           </div>
+
+          <h1 className="font-display m-0 overflow-hidden text-ellipsis whitespace-nowrap text-[clamp(21px,6vw,34px)] font-bold leading-[1.12] tracking-[-0.028em] text-[var(--tx)]">
+            {greeting}
+          </h1>
 
           {/* Active live search strip with Cancel */}
           {busy && (
