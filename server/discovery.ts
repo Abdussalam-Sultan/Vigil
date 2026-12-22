@@ -14,6 +14,7 @@ import {
   isOfficialSourceUrl,
   selectSourceBatch,
 } from './sources.ts';
+import { discoverFromOpenWeb, type LiveWebCandidate } from './openWebDiscovery.ts';
 import {
   readStore,
   writeStore,
@@ -208,16 +209,25 @@ function clampTier(rawTier?: string, match = 75): 'strong' | 'good' | 'stretch' 
   return 'stretch';
 }
 
-function buildFastUrlContextPrompt(
+function buildCandidateRankingPrompt(
   input: DiscoveryInput,
   categories: string[],
-  sourceBatch: Array<{ name: string; url: string }>
+  candidates: LiveWebCandidate[]
 ): string {
   const today = new Date().toISOString().slice(0, 10);
-  const excludeList = input.existingTitles.slice(0, 25).join('; ');
+  const compactCandidates = candidates.map((c, idx) => ({
+    id: idx + 1,
+    title: c.title,
+    provider: c.provider,
+    category: c.categoryHint,
+    amount: c.amount,
+    deadline: c.deadlineHint,
+    url: c.url,
+    source: c.sourceName,
+    summary: c.summary,
+  }));
 
-  return `Today is ${today}. Inspect these official opportunity portals and extract 5 to 7 real opportunities (scholarships, internships, SIWES placements, fellowships, grants, competitions, hackathons, graduate programmes, entry-level jobs, or research roles):
-${sourceBatch.map((s) => `- ${s.name}: ${s.url}`).join('\n')}
+  return `Today is ${today}. Below are REAL, LIVE opportunities fetched just now from open-web feeds and public APIs across the web. Pick the 6 to 8 BEST, most relevant individual opportunities for this student and extract clean structured entries.
 
 Student profile:
 - Level: ${input.level || 'Undergraduate'}
@@ -236,40 +246,55 @@ Student profile:
 - Career goals: ${input.profile.careerGoals || input.profile.bio || 'Not specified'}
 - Requested categories: ${categories.join(', ')}
 - Preferred locations: ${input.dest.length > 0 ? input.dest.join(', ') : 'Anywhere'}
-- Extra notes: ${input.q || 'None'}
-${excludeList ? `- Skip already saved titles: ${excludeList}` : ''}
+- Extra notes / focus: ${input.q || 'None'}
+
+Live candidate list:
+${JSON.stringify(compactCandidates, null, 2)}
 
 Return ONLY a valid JSON array (no extra prose) where each item has:
 {
-  "title": "Exact program or role name as written on the official page",
-  "provider": "Official organization name",
-  "category": "Category name (e.g. Scholarships, Internships, SIWES placements, Hackathons, Graduate programmes, Research opportunities)",
-  "amount": "Exact funding, stipend, salary, prize stated on page, or 'See site'",
-  "deadline": "YYYY-MM-DD ONLY if explicitly stated on the page, otherwise ''",
-  "url": "Exact HTTPS official page URL from the list above (or a verified deeper official link directly found on that page)",
+  "title": "Exact program or role name copied from candidate",
+  "provider": "Official organization or company name",
+  "category": "Best matching category (Scholarships, Internships, SIWES placements, Fellowships, Grants, Competitions, Hackathons, Graduate programmes, Entry-level jobs, Research opportunities)",
+  "amount": "Exact amount/prize/salary from candidate or 'See site'",
+  "deadline": "YYYY-MM-DD ONLY if clearly present in candidate, otherwise ''",
+  "url": "EXACT url copied verbatim from the chosen candidate above",
   "tier": "strong | good | stretch",
-  "match": 70-96 integer fit score for this student,
-  "fit": ["short reason grounded in student profile 1", "short reason 2", "short reason 3"],
-  "watch": "Eligibility caveat stated on the page, or ''",
+  "match": 60-96 integer fit score for this student,
+  "fit": ["short reason grounded in student profile & candidate 1", "short reason 2"],
+  "watch": "Eligibility caveat or ''",
   "minutes": 15-35 integer prep estimate,
   "req": [
-    { "k": "name|email|school|course|gpa|bio|cv|transcript|id|skills|custom_key", "l": "Specific requirement stated on page", "t": "text|textarea|file" }
+    { "k": "name|email|school|course|gpa|bio|cv|transcript|id|skills|custom_key", "l": "Practical requirement", "t": "text|textarea|file" }
   ]
 }
-STRICT ACCURACY RULES:
-- Extract ONLY opportunities actually present on the URLs above. NEVER invent, guess, or fabricate titles, deadlines, funding amounts, or URLs.
-- If a deadline or amount is not clearly stated, leave deadline as "" and amount as "See site".
-- If fewer than 5 real opportunities are readable, return only the real ones you actually verified.
-- Never fabricate placeholder links like example.com.
-Make sure every opportunity includes 3 to 5 clear, concrete requirements extracted from the page.`;
+STRICT RULES:
+- ONLY select items from the candidate list above. Copy each item's exact "url" verbatim — NEVER invent, alter, or fabricate URLs, titles, deadlines, or funding amounts.
+- Skip generic roundup posts like "New Scholarships in X, Y, Z" if individual opportunities exist.
+- Prefer diversity across providers/sources so the student discovers fresh opportunities.
+- Include 3 to 5 clear, practical requirements per opportunity.`;
+}
+
+function buildFallbackUrlContextPrompt(
+  input: DiscoveryInput,
+  categories: string[],
+  sourceBatch: Array<{ name: string; url: string }>
+): string {
+  const today = new Date().toISOString().slice(0, 10);
+  const excludeList = input.existingTitles.slice(0, 25).join('; ');
+  return `Today is ${today}. Inspect these official opportunity portals and extract 5 to 6 real opportunities:
+${sourceBatch.map((s) => `- ${s.name}: ${s.url}`).join('\n')}
+Student: ${input.level || 'Undergraduate'}, ${input.profile.country || 'Nigeria'}, ${input.profile.course || 'Not specified'}, categories: ${categories.join(', ')}, focus: ${input.q || 'None'}.
+${excludeList ? `Skip already saved titles: ${excludeList}` : ''}
+Return ONLY a JSON array of {title, provider, category, amount, deadline (YYYY-MM-DD or ""), url, tier, match, fit (2-3 strings), watch, minutes, req (3-5 {k,l,t})}. Never invent URLs, amounts, or deadlines.`;
 }
 
 let scanInFlight = false;
 let scanStartedAt = 0;
 
 export function isScanRunning(): boolean {
-  // Auto-release stale lock if anything ever hung past 45s
-  if (scanInFlight && Date.now() - scanStartedAt > 45_000) {
+  // Auto-release stale lock if anything ever hung past 65s
+  if (scanInFlight && Date.now() - scanStartedAt > 65_000) {
     scanInFlight = false;
   }
   return scanInFlight;
@@ -315,46 +340,95 @@ export async function runDiscoveryScan(
   try {
     const ai = getGeminiClient();
 
-    // Pick a fast rotating batch of 6 official URLs so url_context completes in ~5-9s
-    const sourceBatch = selectSourceBatch({
-      categories,
-      destinations: input.dest,
-      customSources: input.sources,
-      runIndex: store.runs.filter((r) => r.status === 'ok').length,
-      batchSize: 6,
+    // Step 1: Discover fresh, real opportunities across live open-web feeds & public APIs (fast, zero search quota!)
+    const { candidates } = await discoverFromOpenWeb({
+      kinds: categories,
+      level: input.level,
+      dest: input.dest,
+      q: input.q,
+      profile: input.profile,
+      existingUrls: input.existingUrls,
+      existingTitles: input.existingTitles,
     });
 
-    const prompt = buildFastUrlContextPrompt(input, categories, sourceBatch);
+    const allowedCandidateUrls = new Map<string, LiveWebCandidate>();
+    for (const c of candidates) {
+      allowedCandidateUrls.set(c.url.toLowerCase(), c);
+    }
 
-    const interaction = await withRetry(
-      () =>
-        withTimeout(
-          ai.interactions.create({
-            model: GEMINI_MODEL,
-            input: prompt,
-            system_instruction:
-              'You are Vigil, a strict, zero-hallucination opportunity discovery engine. Extract ONLY real scholarships, internships, SIWES placements, fellowships, grants, competitions, hackathons, graduate programmes, entry-level jobs, and research opportunities directly verified in the provided official URLs. Never invent titles, URLs, funding amounts, or deadlines—leave unknown deadlines empty and unknown amounts as "See site". Always output ONLY a valid JSON array.',
-            tools: [{ type: 'url_context' }],
-            store: false,
-          }),
-          24_000,
-          'Live opportunity search'
-        ),
-      1,
-      500
-    );
+    let rawList: RawDiscoveredItem[] = [];
+    let safeCitations: Array<{ url: string; title: string }> = [];
 
-    const { text, citations } = extractTextAndCitations(interaction);
-    const parsed = safeParseJson<RawDiscoveredItem[] | { items?: RawDiscoveredItem[] }>(text);
-    const rawList = Array.isArray(parsed)
-      ? parsed
-      : Array.isArray(parsed?.items)
-        ? parsed.items
-        : [];
+    if (candidates.length > 0) {
+      // Step 2: Fast grounded Gemini ranking & requirement extraction strictly from the verified live candidates
+      const prompt = buildCandidateRankingPrompt(input, categories, candidates);
+      const interaction = await withRetry(
+        () =>
+          withTimeout(
+            ai.interactions.create({
+              model: GEMINI_MODEL,
+              input: prompt,
+              system_instruction:
+                'You are Vigil, a strict, zero-hallucination opportunity curator. Select and enrich ONLY items from the provided live candidate list. Copy each candidate URL verbatim. Always output ONLY a valid JSON array.',
+              store: false,
+            }),
+            20_000,
+            'Opportunity ranking'
+          ),
+        1,
+        400
+      );
+      const { text } = extractTextAndCitations(interaction);
+      const parsed = safeParseJson<RawDiscoveredItem[] | { items?: RawDiscoveredItem[] }>(text);
+      rawList = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.items)
+          ? parsed.items
+          : [];
+    }
+
+    // Step 3: If live open-web feeds returned too few items, supplement with optional user-saved sources via url_context
+    const enabledCustom = (input.sources || []).filter((s) => s.enabled);
+    if (rawList.length < 3 && enabledCustom.length > 0) {
+      const sourceBatch = selectSourceBatch({
+        categories,
+        destinations: input.dest,
+        customSources: enabledCustom,
+        runIndex: store.runs.filter((r) => r.status === 'ok').length,
+        batchSize: 5,
+      });
+      const fallbackInteraction = await withTimeout(
+        ai.interactions.create({
+          model: GEMINI_MODEL,
+          input: buildFallbackUrlContextPrompt(input, categories, sourceBatch),
+          system_instruction:
+            'Extract ONLY real opportunities verified from the provided URLs. Never invent titles, URLs, deadlines, or amounts. Output ONLY a valid JSON array.',
+          tools: [{ type: 'url_context' }],
+          store: false,
+        }),
+        22_000,
+        'Saved source check'
+      );
+      const { text: fbText, citations: fbCitations } = extractTextAndCitations(fallbackInteraction);
+      const fbParsed = safeParseJson<RawDiscoveredItem[] | { items?: RawDiscoveredItem[] }>(fbText);
+      const fbList = Array.isArray(fbParsed)
+        ? fbParsed
+        : Array.isArray(fbParsed?.items)
+          ? fbParsed.items
+          : [];
+      rawList = [...rawList, ...fbList];
+      safeCitations = fbCitations
+        .map((c) => ({ url: sanitizeHttpUrl(c.url), title: (c.title || '').toLowerCase() }))
+        .filter((c): c is { url: string; title: string } => Boolean(c.url));
+      for (const s of sourceBatch) {
+        const clean = sanitizeHttpUrl(s.url);
+        if (clean) safeCitations.push({ url: clean, title: s.name.toLowerCase() });
+      }
+    }
 
     const now = Date.now();
     const mapped: ServerOpportunity[] = [];
-    const allowedBatchUrls = sourceBatch.map((s) => s.url);
+    const seenMappedUrls = new Set<string>();
 
     for (const raw of rawList) {
       const title = String(raw?.title || '').trim();
@@ -362,43 +436,43 @@ export async function runDiscoveryScan(
       if (!title || !provider) continue;
 
       const candidateUrl = sanitizeHttpUrl(raw.url);
-      // If the model emitted an unparseable or placeholder URL, refuse to guess an unrelated site
-      if (raw.url && !candidateUrl) continue;
+      if (!candidateUrl && candidates.length > 0) continue;
 
-      const providerFirstWord = provider.toLowerCase().split(/\s+/)[0] || '';
-      const matchedBatchUrl = allowedBatchUrls.find(
-        (u) =>
-          providerFirstWord.length >= 3 &&
-          extractHostname(u).toLowerCase().includes(providerFirstWord)
-      );
-      const fallbackUrl =
-        candidateUrl ||
-        matchedBatchUrl ||
-        citations.map((c) => sanitizeHttpUrl(c.url)).find(Boolean) ||
-        '';
+      // When ranking open-web candidates, enforce exact match against verified live URLs or url_context citations
+      const liveMatch = candidateUrl ? allowedCandidateUrls.get(candidateUrl.toLowerCase()) : undefined;
+      const citationMatch =
+        candidateUrl &&
+        safeCitations.some(
+          (c) =>
+            c.url.toLowerCase() === candidateUrl.toLowerCase() ||
+            extractHostname(c.url) === extractHostname(candidateUrl)
+        );
+      if (!liveMatch && !citationMatch) continue;
 
-      if (!fallbackUrl) continue;
+      const resolvedUrl = liveMatch?.url || candidateUrl!;
+      if (seenMappedUrls.has(resolvedUrl.toLowerCase())) continue;
+      seenMappedUrls.add(resolvedUrl.toLowerCase());
 
-      const match = Math.max(0, Math.min(100, Math.round(Number(raw.match) || 78)));
+      const match = Math.max(0, Math.min(100, Math.round(Number(raw.match) || 76)));
       const req = sanitizeRequirements(raw.req);
 
       mapped.push({
         id: 'opp_' + crypto.randomBytes(5).toString('hex'),
-        title: title.slice(0, 140),
+        title: (liveMatch?.title || title).slice(0, 140),
         provider: provider.slice(0, 120),
-        category: String(raw.category || categories[0] || 'Opportunities').slice(0, 60),
-        amount: String(raw.amount || 'See site').slice(0, 80),
-        deadline: normalizeDate(raw.deadline),
-        url: fallbackUrl,
+        category: String(raw.category || liveMatch?.categoryHint || categories[0] || 'Opportunities').slice(0, 60),
+        amount: String(raw.amount || liveMatch?.amount || 'See site').slice(0, 80),
+        deadline: normalizeDate(raw.deadline || liveMatch?.deadlineHint),
+        url: resolvedUrl,
         tier: clampTier(raw.tier, match),
         match,
         fit: Array.isArray(raw.fit)
           ? raw.fit.map((s) => String(s).trim()).filter(Boolean).slice(0, 3)
-          : ['Extracted from official source'],
+          : ['Discovered via live open-web search'],
         watch: String(raw.watch || '').trim().slice(0, 220),
         minutes: Math.max(5, Math.min(90, Math.round(Number(raw.minutes) || 20))),
         req,
-        isOfficialSource: isOfficialSourceUrl(fallbackUrl, provider),
+        isOfficialSource: isOfficialSourceUrl(resolvedUrl, provider),
         sourceVerified: true,
         discoveredAt: new Date(now).toISOString(),
         createdAt: now - mapped.length * 1000,
@@ -407,7 +481,7 @@ export async function runDiscoveryScan(
 
     if (mapped.length === 0) {
       throw new Error(
-        'No readable opportunities were returned from those sources. Try toggling more sources or searching again.'
+        'No new verified opportunities matched this search right now. Try broadening your filters or focus keywords.'
       );
     }
 

@@ -204,8 +204,8 @@ export const APPLICATION_DEADLINE_FILTERS: {
 
 export const SCAN_MESSAGES = [
   'Reading your profile…',
-  'Searching official sources…',
-  'Checking eligibility…',
+  'Searching across the web…',
+  'Checking eligibility & URLs…',
   'Ranking by fit…',
 ] as const;
 

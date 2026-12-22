@@ -183,7 +183,7 @@ export function TodayView({
               <div className="flex min-w-0 items-center gap-[10px]">
                 <Loader2 className="h-[16px] w-[16px] shrink-0 animate-spin text-[var(--pr)]" />
                 <span className="truncate text-[13.5px] font-medium text-[var(--tx)]">
-                  {scanMessage || 'Searching official sources…'}
+                  {scanMessage || 'Searching the web for fresh matches…'}
                 </span>
               </div>
               <button
@@ -297,7 +297,7 @@ export function TodayView({
             </h2>
             <p className="m-0 mx-auto max-w-[320px] text-[14.5px] leading-[1.55] text-[var(--mu)]">
               {busy
-                ? 'Scanning official portals for opportunities that fit your profile.'
+                ? 'Searching across the web for opportunities that fit your profile.'
                 : `Next automatic check is set for ${state.time}. Run a search now or paste any official link.`}
             </p>
             <div className="mt-[22px] flex flex-col gap-[10px] sm:mx-auto sm:max-w-[360px] sm:flex-row">
@@ -410,7 +410,7 @@ export function TodayView({
             <p className="m-0 text-[13.5px] leading-[1.5] text-[var(--mu)]">
               {hasActiveFilters
                 ? 'No other waiting matches match your active filter.'
-                : 'Your queue is clear. Search official sources or paste any link.'}
+                : 'Your queue is clear. Run a live search or paste any link.'}
             </p>
           ) : (
             <div className="flex flex-col divide-y divide-[var(--bd)]/80">

@@ -222,11 +222,12 @@ export function SearchView({
         <div className="mb-[14px] flex items-start justify-between gap-[12px]">
           <div className="min-w-0">
             <h2 className="font-display text-[18px] font-bold text-[var(--tx)] sm:text-[20px]">
-              Search official portals
+              Discover new matches
             </h2>
             <p className="m-0 mt-[3px] text-[13.5px] text-[var(--mu)]">
-              Reads {enabledSourcesCount} active official source
-              {enabledSourcesCount === 1 ? '' : 's'} and skips duplicates.
+              {enabledSourcesCount > 0
+                ? `Searches the open web plus ${enabledSourcesCount} saved source${enabledSourcesCount === 1 ? '' : 's'}, skipping duplicates.`
+                : 'Searches the open web for fresh opportunities and skips duplicates.'}
             </p>
           </div>
           {waitingCount > 0 && (
@@ -298,7 +299,7 @@ export function SearchView({
         {busy && (
           <div className="mt-[12px] flex items-center gap-[10px] rounded-[12px] bg-[var(--pl)]/45 px-[14px] py-[10px] text-[13.5px] font-medium text-[var(--tx)]">
             <Loader2 className="h-[15px] w-[15px] shrink-0 animate-spin text-[var(--pr)]" />
-            <span className="truncate">{scanMessage || 'Searching official sources…'}</span>
+            <span className="truncate">{scanMessage || 'Searching the web for fresh matches…'}</span>
           </div>
         )}
 
@@ -558,7 +559,7 @@ export function SearchView({
               Nothing saved yet
             </h3>
             <p className="m-0 mx-auto max-w-[320px] text-[14px] leading-[1.55] text-[var(--mu)]">
-              Run a search above to pull verified opportunities from official portals, or paste any link directly.
+              Run a search above to discover fresh opportunities across the web, or paste any link directly.
             </p>
             <div className="mt-[18px] flex flex-wrap justify-center gap-[10px]">
               {!busy && (
@@ -585,7 +586,7 @@ export function SearchView({
               No saved matches found
             </h3>
             <p className="m-0 mb-[16px] text-[14px] text-[var(--mu)]">
-              Try a different keyword, clear your filters, or search official portals above.
+              Try a different keyword, clear your filters, or run an open-web search above.
             </p>
             <button
               type="button"

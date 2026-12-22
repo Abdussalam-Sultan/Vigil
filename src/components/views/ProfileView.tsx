@@ -1028,7 +1028,7 @@ export function ProfileView({
                   Opportunity search
                 </h2>
                 <p className="m-0 text-[12.5px] text-[var(--mu)]">
-                  {activeSourcesCount} active official sources
+                  Open web + {activeSourcesCount} extra source{activeSourcesCount === 1 ? '' : 's'}
                 </p>
               </div>
               {busy ? (
