@@ -1,0 +1,1072 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { BottomTabs } from './components/layout/BottomTabs';
+import { TopBar } from './components/layout/TopBar';
+import { AddUrlSheet } from './components/sheet/AddUrlSheet';
+import { ApplicationSheet } from './components/sheet/ApplicationSheet';
+import { QueueDrawer } from './components/sheet/QueueDrawer';
+import { Toast } from './components/ui/Toast';
+import { ApplicationsView } from './components/views/ApplicationsView';
+import { InboxView } from './components/views/InboxView';
+import { OnboardingView } from './components/views/OnboardingView';
+import { ProfileView } from './components/views/ProfileView';
+import { TodayView } from './components/views/TodayView';
+import {
+  PROFILE_FIELDS,
+  SCAN_MESSAGES,
+  STORAGE_KEY,
+} from './constants/vigil';
+import {
+  cancelScheduledRun,
+  fetchAutomationStatus,
+  fetchDiscoveryStatus,
+  generateApplicationPack,
+  scanOpportunities,
+  scheduleAutomationRun,
+  syncDiscoveryConfig,
+  triggerScheduledRunNow,
+} from './services/vigilService';
+import type {
+  AutomationMode,
+  AutomationStatusResponse,
+  AwardRecord,
+  DiscoveryRunLog,
+  DiscoverySource,
+  DocumentRecord,
+  EssaySnippet,
+  OnboardingStep,
+  Opportunity,
+  RefereeRecord,
+  SearchCadence,
+  TabKey,
+  ThemeMode,
+  ToastState,
+  VigilState,
+} from './types/vigil';
+import {
+  applyTheme,
+  countDoneToday,
+  daysUntil,
+  detectDocumentKey,
+  isValidEmail,
+  loadState,
+  missingRequirements,
+  saveState,
+  todayKey,
+  uid,
+} from './utils/vigil';
+
+export default function App() {
+  const [state, setState] = useState<VigilState>(() => loadState());
+  const [tab, setTab] = useState<TabKey>('today');
+  const [busy, setBusy] = useState(false);
+  const [scanMessage, setScanMessage] = useState<string>(SCAN_MESSAGES[0]);
+  const [runs, setRuns] = useState<DiscoveryRunLog[]>([]);
+  const [automation, setAutomation] = useState<AutomationStatusResponse | null>(null);
+  const [sheetId, setSheetId] = useState<string | null>(null);
+  const [addUrlOpen, setAddUrlOpen] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const notifiedJobReportsRef = useRef<Set<string>>(new Set());
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const toastTimerRef = useRef<number | null>(null);
+  const toastIdRef = useRef(0);
+
+  // Sync theme to document root
+  useEffect(() => {
+    applyTheme(state.theme);
+  }, [state.theme]);
+
+  // Persist state to localStorage on changes
+  useEffect(() => {
+    saveState(state);
+  }, [state]);
+
+  // Sync discovery schedule, categories, and sources to backend scheduler
+  useEffect(() => {
+    if (!state.done) return;
+    const timer = window.setTimeout(() => {
+      void syncDiscoveryConfig(stateRef.current).catch(() => {
+        // Non-blocking sync
+      });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [
+    state.done,
+    state.cadence,
+    state.time,
+    state.minMatch,
+    state.kinds,
+    state.level,
+    state.dest,
+    state.q,
+    state.sources,
+    state.p.country,
+    state.p.school,
+    state.p.course,
+    state.p.gpa,
+  ]);
+
+  // Load server discovery status, run history, and any opportunities found automatically in background
+  const refreshDiscoveryStatus = useCallback(async (mergeBackground = false) => {
+    try {
+      const status = await fetchDiscoveryStatus();
+      setRuns(status.runs || []);
+
+      if (mergeBackground && status.recentDiscovered && status.recentDiscovered.length > 0) {
+        setState((prev) => {
+          const seenUrls = new Set(prev.items.map((x) => x.url.toLowerCase()));
+          const seenTitles = new Set(prev.items.map((x) => x.title.toLowerCase()));
+          const fresh = status.recentDiscovered!
+            .filter(
+              (x) =>
+                !seenUrls.has((x.url || '').toLowerCase()) &&
+                !seenTitles.has((x.title || '').toLowerCase())
+            )
+            .map((x) => ({ ...x, st: 'new' as const, ans: {} }));
+
+          if (fresh.length === 0) return prev;
+          return {
+            ...prev,
+            items: [...fresh, ...prev.items],
+          };
+        });
+      }
+    } catch {
+      // Ignore transient status check errors on mount
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDiscoveryStatus(state.done);
+  }, [state.done, refreshDiscoveryStatus]);
+
+  // Sync document title unread badge
+  const unreadCount = state.inbox.filter((n) => !n.r).length;
+  useEffect(() => {
+    document.title =
+      unreadCount > 0 ? `(${unreadCount}) Vigil` : 'Vigil: scholarship agent';
+  }, [unreadCount]);
+
+  // Mark inbox items read when entering Inbox tab
+  useEffect(() => {
+    if (tab === 'inbox' && unreadCount > 0) {
+      setState((prev) => ({
+        ...prev,
+        inbox: prev.inbox.map((n) => (n.r ? n : { ...n, r: 1 })),
+      }));
+    }
+  }, [tab, unreadCount]);
+
+  const showToast = useCallback(
+    (message: string, actionLabel?: string, onAction?: () => void) => {
+      toastIdRef.current += 1;
+      setToast({ id: toastIdRef.current, message, actionLabel, onAction });
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(
+        () => setToast(null),
+        actionLabel ? 5500 : 4200
+      );
+    },
+    []
+  );
+
+  const handleToastAction = useCallback(() => {
+    if (toast?.onAction) toast.onAction();
+    setToast(null);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+  }, [toast]);
+
+  const pushNotification = useCallback(
+    (title: string, body: string, id?: string) => {
+      const entry = {
+        t: title,
+        b: body,
+        id,
+        at: new Date().toLocaleString(),
+        r: 0 as const,
+      };
+      setState((prev) => ({
+        ...prev,
+        inbox: [entry, ...prev.inbox].slice(0, 50),
+      }));
+      showToast(title);
+      try {
+        if (
+          stateRef.current.notif &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          new Notification(title, { body });
+        }
+      } catch {
+        // Ignore restricted notification environments
+      }
+    },
+    [showToast]
+  );
+
+  const refreshAutomationStatus = useCallback(
+    async (notifyNew = false) => {
+      try {
+        const data = await fetchAutomationStatus();
+        setAutomation(data);
+        for (const job of data.jobs || []) {
+          if (
+            (job.status === 'ready_for_review' ||
+              job.status === 'action_needed' ||
+              job.status === 'error') &&
+            job.report?.checkedAt
+          ) {
+            const key = `${job.id}:${job.report.checkedAt}`;
+            if (!notifiedJobReportsRef.current.has(key)) {
+              notifiedJobReportsRef.current.add(key);
+              if (notifyNew) {
+                const heading =
+                  job.status === 'ready_for_review'
+                    ? 'Application ready to review'
+                    : job.status === 'action_needed'
+                      ? 'Scheduled run needs you'
+                      : 'Scheduled run failed';
+                pushNotification(
+                  heading,
+                  `${job.title}: ${job.report.summary}`,
+                  job.opportunityId
+                );
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore transient status fetch issues
+      }
+    },
+    [pushNotification]
+  );
+
+  useEffect(() => {
+    void refreshAutomationStatus(false);
+  }, [refreshAutomationStatus]);
+
+  const handleScheduleJob = useCallback(
+    async (item: Opportunity, scheduledForIso: string, mode: AutomationMode) => {
+      try {
+        const job = await scheduleAutomationRun(
+          item,
+          stateRef.current,
+          scheduledForIso,
+          mode
+        );
+        await refreshAutomationStatus(false);
+        const label = new Date(job.scheduledFor).toLocaleString([], {
+          weekday: 'short',
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        showToast(`Scheduled for ${label}`);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not schedule this run.'
+        );
+      }
+    },
+    [refreshAutomationStatus, showToast]
+  );
+
+  const handleCancelJob = useCallback(
+    async (jobId: string) => {
+      try {
+        await cancelScheduledRun(jobId);
+        await refreshAutomationStatus(false);
+        showToast('Scheduled run cancelled');
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not cancel scheduled run.'
+        );
+      }
+    },
+    [refreshAutomationStatus, showToast]
+  );
+
+  const handleDispatchJob = useCallback(
+    async (jobId: string) => {
+      try {
+        const result = await triggerScheduledRunNow(jobId);
+        await refreshAutomationStatus(false);
+        showToast(
+          result.dispatched
+            ? 'Started on GitHub Actions. Watch Inbox for the screenshot report.'
+            : result.reason || 'Queued for the next scheduled GitHub Actions run.'
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not start scheduled run.'
+        );
+      }
+    },
+    [refreshAutomationStatus, showToast]
+  );
+
+  const runScan = useCallback(
+    async (isFirst: boolean) => {
+      if (busy) return;
+      setBusy(true);
+      let idx = 0;
+      setScanMessage(SCAN_MESSAGES[0]);
+      const interval = window.setInterval(() => {
+        idx = (idx + 1) % SCAN_MESSAGES.length;
+        setScanMessage(SCAN_MESSAGES[idx]);
+      }, 1100);
+
+      setState((prev) => ({
+        ...prev,
+        last: todayKey(),
+        ...(isFirst ? { ob: -1 as OnboardingStep } : {}),
+      }));
+
+      try {
+        const { items: fresh, run } = await scanOpportunities(
+          stateRef.current,
+          isFirst ? 'onboarding' : 'manual'
+        );
+
+        setRuns((prev) => [run, ...prev].slice(0, 12));
+
+        if (fresh.length > 0) {
+          setState((prev) => {
+            const seenUrls = new Set(prev.items.map((x) => x.url.toLowerCase()));
+            const seenTitles = new Set(prev.items.map((x) => x.title.toLowerCase()));
+            const unique = fresh.filter(
+              (x) =>
+                !seenUrls.has(x.url.toLowerCase()) &&
+                !seenTitles.has(x.title.toLowerCase())
+            );
+            return {
+              ...prev,
+              items: [...unique, ...prev.items],
+              ob: prev.ob === -1 ? 0 : prev.ob,
+            };
+          });
+          const dupNote =
+            run.duplicatesRemoved > 0
+              ? ` · ${run.duplicatesRemoved} duplicates removed`
+              : '';
+          pushNotification(
+            `${fresh.length} new match${fresh.length > 1 ? 'es' : ''} found`,
+            `Top pick: ${fresh[0].title} (${run.officialCount} official${dupNote})`
+          );
+        } else {
+          setState((prev) => ({
+            ...prev,
+            ob: prev.ob === -1 ? 0 : prev.ob,
+          }));
+          showToast(
+            run.duplicatesRemoved > 0
+              ? `No new matches (${run.duplicatesRemoved} duplicates skipped).`
+              : 'No new matches right now. Try broadening your search.'
+          );
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Live search failed. Please check your connection and try again.';
+        setState((prev) => ({
+          ...prev,
+          last: '',
+          retryAt: Date.now() + 18e5,
+          ob: prev.ob === -1 ? 0 : prev.ob,
+        }));
+        pushNotification('Search could not complete', msg);
+        void refreshDiscoveryStatus(false);
+      } finally {
+        window.clearInterval(interval);
+        setBusy(false);
+      }
+    },
+    [busy, pushNotification, refreshDiscoveryStatus, showToast]
+  );
+
+  const runGenerate = useCallback(
+    async (targetId: string) => {
+      const targetItem = stateRef.current.items.find((i) => i.id === targetId);
+      if (!targetItem) return;
+
+      setState((prev) => ({
+        ...prev,
+        items: prev.items.map((i) =>
+          i.id === targetId ? { ...i, st: 'busy', stp: 0 } : i
+        ),
+      }));
+
+      const stepInterval = window.setInterval(() => {
+        setState((prev) => ({
+          ...prev,
+          items: prev.items.map((i) =>
+            i.id === targetId && i.st === 'busy'
+              ? { ...i, stp: Math.min(3, (i.stp ?? 0) + 1) }
+              : i
+          ),
+        }));
+      }, 1100);
+
+      try {
+        const pack = await generateApplicationPack(targetItem, stateRef.current);
+        setState((prev) => ({
+          ...prev,
+          items: prev.items.map((i) =>
+            i.id === targetId
+              ? { ...i, st: 'ready', pack, dd: i.dd || todayKey() }
+              : i
+          ),
+        }));
+        pushNotification('Application ready', targetItem.title, targetItem.id);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Couldn’t prepare that application.';
+        setState((prev) => ({
+          ...prev,
+          items: prev.items.map((i) =>
+            i.id === targetId ? { ...i, st: 'need' } : i
+          ),
+        }));
+        showToast(msg);
+      } finally {
+        window.clearInterval(stepInterval);
+      }
+    },
+    [pushNotification, showToast]
+  );
+
+  // Scheduled deadline reminder & background refresh check
+  useEffect(() => {
+    const tick = () => {
+      const current = stateRef.current;
+      if (!current.done) return;
+
+      if (current.rem !== todayKey()) {
+        const urgent = current.items.filter((i) => {
+          const d = daysUntil(i.deadline);
+          return (
+            (i.st === 'ready' || i.st === 'need') &&
+            d !== null &&
+            d >= 0 &&
+            d <= 5
+          );
+        });
+        if (urgent.length > 0) {
+          setState((prev) => ({ ...prev, rem: todayKey() }));
+          const d = daysUntil(urgent[0].deadline);
+          pushNotification(
+            'Deadline soon',
+            `${urgent[0].title} closes in ${d} days`,
+            urgent[0].id
+          );
+        }
+      }
+
+      // Periodically sync any newly discovered opportunities and finished automation runs
+      void refreshDiscoveryStatus(true);
+      void refreshAutomationStatus(true);
+    };
+
+    const interval = window.setInterval(tick, 60_000);
+    return () => window.clearInterval(interval);
+  }, [pushNotification, refreshAutomationStatus, refreshDiscoveryStatus]);
+
+  const handleSelectTab = (next: TabKey) => {
+    setTab(next);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleToggleMulti = (field: 'kinds' | 'dest', value: string) => {
+    setState((prev) => {
+      const list = prev[field];
+      const next = list.includes(value)
+        ? list.filter((x) => x !== value)
+        : [...list, value];
+      return { ...prev, [field]: next };
+    });
+  };
+
+  const handleToggleNotif = async () => {
+    try {
+      const permission = await Notification.requestPermission();
+      const granted = permission === 'granted';
+      setState((prev) => ({ ...prev, notif: granted }));
+      if (!granted) {
+        showToast('Browser alerts are blocked here. In-app alerts still work.');
+      }
+    } catch {
+      setState((prev) => ({ ...prev, notif: !prev.notif }));
+      showToast('In-app alerts are on.');
+    }
+  };
+
+  const handleGoStep = (step: OnboardingStep) => {
+    if (
+      state.ob === 0 &&
+      step > 0 &&
+      (!state.p.name?.trim() || !isValidEmail(state.p.email))
+    ) {
+      showToast('Add your name and a valid email to continue.');
+      return;
+    }
+    setState((prev) => ({ ...prev, ob: step }));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleStartSearching = () => {
+    setState((prev) => ({ ...prev, done: true }));
+    void runScan(true);
+  };
+
+  const handleSkip = (item: Opportunity) => {
+    setState((prev) => ({
+      ...prev,
+      items: prev.items.map((x) => (x.id === item.id ? { ...x, st: 'skip' } : x)),
+    }));
+    showToast('Skipped', 'Undo', () => {
+      setState((prev) => ({
+        ...prev,
+        items: prev.items.map((x) =>
+          x.id === item.id ? { ...x, st: 'new' } : x
+        ),
+      }));
+    });
+  };
+
+  const handleApply = (item: Opportunity) => {
+    if (countDoneToday(state) >= state.cap) {
+      showToast(`Daily limit of ${state.cap} reached. Raise it in Profile.`);
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      items: prev.items.map((x) =>
+        x.id === item.id ? { ...x, st: 'need' } : x
+      ),
+    }));
+    setSheetId(item.id);
+    if (missingRequirements(state, item).length === 0) {
+      void runGenerate(item.id);
+    }
+  };
+
+  const handleAddCustomOpportunity = (item: Opportunity, startDraft: boolean) => {
+    const duplicate = state.items.find(
+      (existing) => existing.url.toLowerCase() === item.url.toLowerCase()
+    );
+    if (duplicate) {
+      showToast('That link is already tracked.');
+      if (duplicate.st === 'new') {
+        handleBringToFront(duplicate.id);
+        setTab('today');
+      } else {
+        setSheetId(duplicate.id);
+      }
+      return;
+    }
+
+    setState((prev) => ({
+      ...prev,
+      items: [item, ...prev.items],
+    }));
+
+    if (startDraft) {
+      setSheetId(item.id);
+      if (missingRequirements(state, item).length === 0) {
+        window.setTimeout(() => void runGenerate(item.id), 40);
+      }
+    } else {
+      setTab('today');
+      showToast(`Added ${item.title} to your queue`);
+    }
+  };
+
+  const handleBringToFront = (id: string) => {
+    setState((prev) => {
+      const target = prev.items.find((x) => x.id === id);
+      if (!target) return prev;
+      const rest = prev.items.filter((x) => x.id !== id);
+      return { ...prev, items: [target, ...rest] };
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handlePrepare = (
+    item: Opportunity,
+    answers: Record<string, { label: string; value: string }>,
+    files: DocumentRecord[],
+    extra: { label: string; value: string } | null,
+    saveToProfile: boolean
+  ) => {
+    setState((prev) => {
+      const nextProfile = { ...prev.p };
+      const nextExtra = [...prev.extra];
+      const nextDocs = [...prev.docs, ...files];
+      const nextItemAns = { ...(item.ans || {}) };
+      let nextItemReq = [...(item.req || [])];
+
+      Object.entries(answers).forEach(([k, { label, value }]) => {
+        nextItemAns[k] = value;
+        if (!saveToProfile) return;
+        if (k === 'bio' || PROFILE_FIELDS.some((f) => f.key === k)) {
+          if (!nextProfile[k]) nextProfile[k] = value;
+        } else {
+          const existingIdx = nextExtra.findIndex((x) => x.k === k);
+          if (existingIdx >= 0) {
+            nextExtra[existingIdx] = { ...nextExtra[existingIdx], v: value };
+          } else {
+            nextExtra.push({ id: uid(), k, l: label, v: value });
+          }
+        }
+      });
+
+      if (extra) {
+        const key = 'x_' + uid();
+        nextItemAns[key] = extra.value;
+        nextItemReq = [...nextItemReq, { k: key, l: extra.label, t: 'text' }];
+        if (saveToProfile) {
+          nextExtra.push({ id: uid(), k: key, l: extra.label, v: extra.value });
+        }
+      }
+
+      return {
+        ...prev,
+        p: nextProfile,
+        extra: nextExtra,
+        docs: nextDocs,
+        items: prev.items.map((x) =>
+          x.id === item.id ? { ...x, ans: nextItemAns, req: nextItemReq } : x
+        ),
+      };
+    });
+
+    window.setTimeout(() => void runGenerate(item.id), 40);
+  };
+
+  const handleOpenItem = (item?: Opportunity) => {
+    if (!item) return;
+    if (item.st === 'new') {
+      handleBringToFront(item.id);
+      setTab('today');
+      setSheetId(null);
+    } else {
+      setSheetId(item.id);
+    }
+  };
+
+  const handleMarkSubmitted = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      items: prev.items.map((i) => (i.id === id ? { ...i, st: 'done' } : i)),
+    }));
+    showToast('Nice work. Marked as submitted.');
+  };
+
+  const handleRestore = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      items: prev.items.map((i) => (i.id === id ? { ...i, st: 'new' } : i)),
+    }));
+    setSheetId(null);
+    showToast('Moved back to Today');
+  };
+
+  const handleRemoveItem = (id: string) => {
+    const index = state.items.findIndex((i) => i.id === id);
+    if (index === -1) return;
+    const removed = state.items[index];
+    setState((prev) => ({
+      ...prev,
+      items: prev.items.filter((i) => i.id !== id),
+    }));
+    setSheetId(null);
+    showToast('Removed', 'Undo', () => {
+      setState((prev) => {
+        const copy = [...prev.items];
+        copy.splice(Math.min(index, copy.length), 0, removed);
+        return { ...prev, items: copy };
+      });
+    });
+  };
+
+  const handleAddExtra = (label: string, value: string) => {
+    const key =
+      'x_' + (label.toLowerCase().replace(/\W+/g, '_') || uid());
+    setState((prev) => ({
+      ...prev,
+      extra: [...prev.extra, { id: uid(), k: key, l: label, v: value }],
+    }));
+  };
+
+  const handleDeleteExtra = (id: string) => {
+    const removed = state.extra.find((x) => x.id === id);
+    if (!removed) return;
+    setState((prev) => ({
+      ...prev,
+      extra: prev.extra.filter((x) => x.id !== id),
+    }));
+    showToast(`Removed ${removed.l}`, 'Undo', () => {
+      setState((prev) => ({
+        ...prev,
+        extra: [...prev.extra, removed],
+      }));
+    });
+  };
+
+  // Vault handlers
+  const handleAddEssay = (essay: Omit<EssaySnippet, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      essays: [{ ...essay, id: uid() }, ...prev.essays],
+    }));
+    showToast('Essay snippet saved');
+  };
+
+  const handleDeleteEssay = (id: string) => {
+    const removed = state.essays.find((e) => e.id === id);
+    if (!removed) return;
+    setState((prev) => ({
+      ...prev,
+      essays: prev.essays.filter((e) => e.id !== id),
+    }));
+    showToast(`Removed ${removed.title}`, 'Undo', () => {
+      setState((prev) => ({
+        ...prev,
+        essays: [removed, ...prev.essays],
+      }));
+    });
+  };
+
+  const handleAddReferee = (referee: Omit<RefereeRecord, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      referees: [...prev.referees, { ...referee, id: uid() }],
+    }));
+    showToast('Referee saved');
+  };
+
+  const handleDeleteReferee = (id: string) => {
+    const removed = state.referees.find((r) => r.id === id);
+    if (!removed) return;
+    setState((prev) => ({
+      ...prev,
+      referees: prev.referees.filter((r) => r.id !== id),
+    }));
+    showToast(`Removed ${removed.name}`, 'Undo', () => {
+      setState((prev) => ({
+        ...prev,
+        referees: [...prev.referees, removed],
+      }));
+    });
+  };
+
+  const handleAddAward = (award: Omit<AwardRecord, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      awards: [{ ...award, id: uid() }, ...prev.awards],
+    }));
+    showToast('Award saved');
+  };
+
+  const handleDeleteAward = (id: string) => {
+    const removed = state.awards.find((a) => a.id === id);
+    if (!removed) return;
+    setState((prev) => ({
+      ...prev,
+      awards: prev.awards.filter((a) => a.id !== id),
+    }));
+    showToast(`Removed ${removed.title}`, 'Undo', () => {
+      setState((prev) => ({
+        ...prev,
+        awards: [removed, ...prev.awards],
+      }));
+    });
+  };
+
+  // Sources & Schedule handlers
+  const handleToggleSource = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      sources: prev.sources.map((s) =>
+        s.id === id ? { ...s, enabled: !s.enabled } : s
+      ),
+    }));
+  };
+
+  const handleAddSource = (source: Omit<DiscoverySource, 'id' | 'enabled'>) => {
+    const exists = state.sources.some(
+      (s) => s.url.toLowerCase() === source.url.toLowerCase()
+    );
+    if (exists) {
+      showToast('That source is already on your list.');
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      sources: [...prev.sources, { ...source, id: uid(), enabled: true }],
+    }));
+    showToast(`Added ${source.name}`);
+  };
+
+  const handleDeleteSource = (id: string) => {
+    const removed = state.sources.find((s) => s.id === id);
+    if (!removed) return;
+    setState((prev) => ({
+      ...prev,
+      sources: prev.sources.filter((s) => s.id !== id),
+    }));
+    showToast(`Removed ${removed.name}`, 'Undo', () => {
+      setState((prev) => ({
+        ...prev,
+        sources: [...prev.sources, removed],
+      }));
+    });
+  };
+
+  const handleAddDocuments = (label: string, files: FileList) => {
+    const additions: DocumentRecord[] = Array.from(files).map((file) => {
+      const displayLabel = label || 'Document';
+      const fallbackKey = 'doc_' + uid();
+      return {
+        id: uid(),
+        k: detectDocumentKey(displayLabel, fallbackKey),
+        l: displayLabel,
+        n: file.name,
+      };
+    });
+    setState((prev) => ({ ...prev, docs: [...prev.docs, ...additions] }));
+    showToast(
+      `Saved ${additions.length} file${additions.length > 1 ? 's' : ''}`
+    );
+  };
+
+  const handleDeleteDocument = (id: string) => {
+    const removed = state.docs.find((d) => d.id === id);
+    if (!removed) return;
+    setState((prev) => ({
+      ...prev,
+      docs: prev.docs.filter((d) => d.id !== id),
+    }));
+    showToast(`Removed ${removed.n}`, 'Undo', () => {
+      setState((prev) => ({
+        ...prev,
+        docs: [...prev.docs, removed],
+      }));
+    });
+  };
+
+  const handleResetAll = () => {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+    window.location.reload();
+  };
+
+  const activeSheetItem = sheetId
+    ? state.items.find((i) => i.id === sheetId) || null
+    : null;
+
+  const waitingItems = state.items.filter((i) => i.st === 'new');
+  const isOnboarding = !state.done || state.ob === -1;
+
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--tx)] transition-colors duration-200">
+      <main
+        className={`pt-safe-top pb-safe-tabs mx-auto min-h-screen w-full px-[16px] lg:px-[24px] ${
+          isOnboarding ? 'max-w-[560px]' : 'max-w-[560px] lg:max-w-[960px]'
+        }`}
+      >
+        {isOnboarding ? (
+          <OnboardingView
+            state={state}
+            scanMessage={scanMessage}
+            onUpdateProfile={(k, v) =>
+              setState((prev) => ({ ...prev, p: { ...prev.p, [k]: v } }))
+            }
+            onUpdateQuery={(q) => setState((prev) => ({ ...prev, q }))}
+            onToggleMulti={handleToggleMulti}
+            onSetLevel={(level) => setState((prev) => ({ ...prev, level }))}
+            onSetCap={(cap) => setState((prev) => ({ ...prev, cap }))}
+            onSetTime={(time) => setState((prev) => ({ ...prev, time }))}
+            onToggleNotif={handleToggleNotif}
+            onGoStep={handleGoStep}
+            onStartSearching={handleStartSearching}
+          />
+        ) : (
+          <>
+            <TopBar
+              busy={busy}
+              unreadCount={unreadCount}
+              onOpenInbox={() => handleSelectTab('inbox')}
+              onLogoClick={() => handleSelectTab('today')}
+            />
+
+            {tab === 'today' && (
+              <TodayView
+                state={state}
+                busy={busy}
+                onSkip={handleSkip}
+                onApply={handleApply}
+                onScan={() => void runScan(false)}
+                onOpenProfile={() => handleSelectTab('me')}
+                onOpenQueue={() => setQueueOpen(true)}
+                onOpenAddUrl={() => setAddUrlOpen(true)}
+                onBringToFront={handleBringToFront}
+              />
+            )}
+
+            {tab === 'pipe' && (
+              <ApplicationsView
+                items={state.items}
+                automationJobs={automation?.jobs || []}
+                onOpen={handleOpenItem}
+                onOpenAddUrl={() => setAddUrlOpen(true)}
+              />
+            )}
+
+            {tab === 'inbox' && (
+              <InboxView
+                inbox={state.inbox}
+                onOpenItem={(id) =>
+                  handleOpenItem(state.items.find((i) => i.id === id))
+                }
+                onClearInbox={() => setState((prev) => ({ ...prev, inbox: [] }))}
+              />
+            )}
+
+            {tab === 'me' && (
+              <ProfileView
+                state={state}
+                runs={runs}
+                automation={automation}
+                onDispatchJob={handleDispatchJob}
+                onCancelJob={handleCancelJob}
+                onOpenOpportunity={(oppId) =>
+                  handleOpenItem(state.items.find((i) => i.id === oppId))
+                }
+                busy={busy}
+                onRunScan={() => {
+                  void runScan(false).then(() => {
+                    setTab('today');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  });
+                }}
+                onUpdateProfile={(k, v) =>
+                  setState((prev) => ({ ...prev, p: { ...prev.p, [k]: v } }))
+                }
+                onUpdateExtra={(id, v) =>
+                  setState((prev) => ({
+                    ...prev,
+                    extra: prev.extra.map((x) =>
+                      x.id === id ? { ...x, v } : x
+                    ),
+                  }))
+                }
+                onAddExtra={handleAddExtra}
+                onDeleteExtra={handleDeleteExtra}
+                onAddEssay={handleAddEssay}
+                onDeleteEssay={handleDeleteEssay}
+                onAddReferee={handleAddReferee}
+                onDeleteReferee={handleDeleteReferee}
+                onAddAward={handleAddAward}
+                onDeleteAward={handleDeleteAward}
+                onToggleSource={handleToggleSource}
+                onAddSource={handleAddSource}
+                onDeleteSource={handleDeleteSource}
+                onSetCadence={(cadence: SearchCadence) =>
+                  setState((prev) => ({ ...prev, cadence }))
+                }
+                onSetMinMatch={(minMatch: number) =>
+                  setState((prev) => ({ ...prev, minMatch }))
+                }
+                onAddDocuments={handleAddDocuments}
+                onDeleteDocument={handleDeleteDocument}
+                onToggleMulti={handleToggleMulti}
+                onSetLevel={(level) => setState((prev) => ({ ...prev, level }))}
+                onUpdateQuery={(q) => setState((prev) => ({ ...prev, q }))}
+                onSetCap={(cap) => setState((prev) => ({ ...prev, cap }))}
+                onSetTime={(time) => setState((prev) => ({ ...prev, time }))}
+                onToggleNotif={handleToggleNotif}
+                onSetTheme={(theme: ThemeMode) =>
+                  setState((prev) => ({ ...prev, theme }))
+                }
+                onResetAll={handleResetAll}
+                onNotify={(msg) => showToast(msg)}
+              />
+            )}
+
+            <BottomTabs
+              activeTab={tab}
+              unreadCount={unreadCount}
+              onSelect={handleSelectTab}
+            />
+          </>
+        )}
+      </main>
+
+      <Toast toast={toast} onAction={handleToastAction} />
+
+      <ApplicationSheet
+        item={activeSheetItem}
+        state={state}
+        scheduledJob={
+          activeSheetItem
+            ? (automation?.jobs || []).find(
+                (j) =>
+                  j.opportunityId === activeSheetItem.id &&
+                  j.status !== 'cancelled'
+              ) || null
+            : null
+        }
+        githubDispatchConfigured={Boolean(automation?.githubDispatchConfigured)}
+        onScheduleJob={handleScheduleJob}
+        onCancelJob={handleCancelJob}
+        onDispatchJob={handleDispatchJob}
+        onClose={() => setSheetId(null)}
+        onPrepare={handlePrepare}
+        onUpdateStatement={(id, value) =>
+          setState((prev) => ({
+            ...prev,
+            items: prev.items.map((i) =>
+              i.id === id && i.pack
+                ? { ...i, pack: { ...i.pack, statement: value } }
+                : i
+            ),
+          }))
+        }
+        onRegenerate={(id) => void runGenerate(id)}
+        onMarkSubmitted={handleMarkSubmitted}
+        onRestore={handleRestore}
+        onRemove={handleRemoveItem}
+        onNotify={(msg) => showToast(msg)}
+      />
+
+      <AddUrlSheet
+        open={addUrlOpen}
+        state={state}
+        onClose={() => setAddUrlOpen(false)}
+        onAdd={handleAddCustomOpportunity}
+        onNotify={(msg) => showToast(msg)}
+      />
+
+      <QueueDrawer
+        open={queueOpen}
+        items={waitingItems}
+        activeId={waitingItems[0]?.id}
+        onClose={() => setQueueOpen(false)}
+        onSelectFront={handleBringToFront}
+        onSkip={handleSkip}
+        onOpenAddUrl={() => setAddUrlOpen(true)}
+      />
+    </div>
+  );
+}

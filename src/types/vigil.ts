@@ -1,0 +1,234 @@
+export type OpportunityStatus = 'new' | 'need' | 'busy' | 'ready' | 'done' | 'skip';
+
+export type OpportunityTier = 'strong' | 'good' | 'stretch';
+
+export type RequirementFieldType = 'text' | 'textarea' | 'file';
+
+export type ThemeMode = 'auto' | 'light' | 'dark';
+
+export type TabKey = 'today' | 'pipe' | 'inbox' | 'me';
+
+/** Onboarding step: -1 = initial searching hero, 0/1/2 = setup steps */
+export type OnboardingStep = -1 | 0 | 1 | 2;
+
+export interface UserProfile {
+  name?: string;
+  email?: string;
+  phone?: string;
+  country?: string;
+  school?: string;
+  course?: string;
+  gpa?: string;
+  bio?: string;
+  [key: string]: string | undefined;
+}
+
+export interface DocumentRecord {
+  id: string;
+  k: string;
+  l: string;
+  n: string;
+}
+
+export interface ExtraDetail {
+  id: string;
+  k: string;
+  l: string;
+  v: string;
+}
+
+export interface EssaySnippet {
+  id: string;
+  title: string;
+  body: string;
+}
+
+export interface RefereeRecord {
+  id: string;
+  name: string;
+  role: string;
+  email: string;
+  relation: string;
+}
+
+export interface AwardRecord {
+  id: string;
+  title: string;
+  issuer: string;
+  year: string;
+  note: string;
+}
+
+export interface DiscoverySource {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+}
+
+export type SearchCadence = 'daily' | 'weekdays' | 'weekly';
+
+export type ApplicationSort = 'deadline' | 'match' | 'recent';
+
+export interface RequirementField {
+  k: string;
+  l: string;
+  t: RequirementFieldType;
+}
+
+export interface ApplicationAnswer {
+  q: string;
+  a: string;
+}
+
+export interface ApplicationPack {
+  statement: string;
+  answers: ApplicationAnswer[];
+  checklist: string[];
+}
+
+export interface Opportunity {
+  id: string;
+  st: OpportunityStatus;
+  title: string;
+  provider: string;
+  category?: string;
+  amount: string;
+  deadline: string;
+  url: string;
+  tier: OpportunityTier;
+  match: number;
+  fit: string[];
+  watch: string;
+  minutes: number;
+  req: RequirementField[];
+  ans: Record<string, string>;
+  pack?: ApplicationPack;
+  dd?: string;
+  stp?: number;
+  createdAt?: number;
+  isCustom?: boolean;
+  isOfficialSource?: boolean;
+  sourceVerified?: boolean;
+  discoveredAt?: string;
+}
+
+export interface DiscoveryRunLog {
+  id: string;
+  startedAt: string;
+  finishedAt: string;
+  trigger: 'manual' | 'scheduled' | 'onboarding';
+  status: 'ok' | 'error';
+  foundCount: number;
+  newCount: number;
+  duplicatesRemoved: number;
+  officialCount: number;
+  categoriesSearched: string[];
+  error?: string;
+}
+
+export interface DiscoveryStatusResponse {
+  configured: boolean;
+  scanInProgress: boolean;
+  discoveredCount: number;
+  runs: DiscoveryRunLog[];
+  recentDiscovered?: Array<Omit<Opportunity, 'st' | 'ans'>>;
+  config: {
+    enabled: boolean;
+    cadence: SearchCadence;
+    time: string;
+    lastRunAt?: string;
+  };
+}
+
+export interface InboxNotification {
+  id?: string;
+  t: string;
+  b: string;
+  at: string;
+  r: 0 | 1;
+}
+
+export interface VigilState {
+  ob: OnboardingStep;
+  done: boolean;
+  p: UserProfile;
+  docs: DocumentRecord[];
+  extra: ExtraDetail[];
+  essays: EssaySnippet[];
+  referees: RefereeRecord[];
+  awards: AwardRecord[];
+  sources: DiscoverySource[];
+  cadence: SearchCadence;
+  minMatch: number;
+  kinds: string[];
+  level: string;
+  dest: string[];
+  q: string;
+  cap: number;
+  time: string;
+  notif: boolean;
+  theme: ThemeMode;
+  items: Opportunity[];
+  inbox: InboxNotification[];
+  last: string;
+  rem: string;
+  retryAt?: number;
+}
+
+export type AutomationMode = 'fill_and_review' | 'preflight_check';
+
+export type AutomationJobStatus =
+  | 'scheduled'
+  | 'running'
+  | 'ready_for_review'
+  | 'action_needed'
+  | 'completed'
+  | 'cancelled'
+  | 'error';
+
+export interface AutomationJobReport {
+  checkedAt: string;
+  finalUrl?: string;
+  pageTitle?: string;
+  filledCount: number;
+  filledFields: string[];
+  manualItems: string[];
+  requiresLogin: boolean;
+  hasCaptcha: boolean;
+  portalOpen: boolean;
+  summary: string;
+  artifactRunUrl?: string;
+  error?: string;
+}
+
+export interface AutomationJobSummary {
+  id: string;
+  opportunityId: string;
+  title: string;
+  provider: string;
+  url: string;
+  deadline: string;
+  mode: AutomationMode;
+  scheduledFor: string;
+  status: AutomationJobStatus;
+  createdAt: string;
+  updatedAt: string;
+  dispatchedAt?: string;
+  report?: AutomationJobReport;
+}
+
+export interface AutomationStatusResponse {
+  githubDispatchConfigured: boolean;
+  automationSecretConfigured: boolean;
+  workflowFile: string;
+  repoConfigured: boolean;
+  jobs: AutomationJobSummary[];
+}
+
+export interface ToastState {
+  id: number;
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}

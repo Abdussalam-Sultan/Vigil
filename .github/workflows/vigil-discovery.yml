@@ -1,0 +1,36 @@
+name: Vigil Opportunity Discovery
+
+on:
+  schedule:
+    # Runs daily at 08:00 UTC. Adjust cron expression as needed.
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trigger-discovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger live opportunity scan
+        env:
+          VIGIL_API_URL: ${{ secrets.VIGIL_API_URL }}
+        run: |
+          if [ -z "$VIGIL_API_URL" ]; then
+            echo "VIGIL_API_URL secret is not set yet. Skipping scan."
+            exit 0
+          fi
+          BASE_URL="${VIGIL_API_URL%/}"
+          case "$BASE_URL" in
+            https://*|http://localhost*|http://127.0.0.1*) ;;
+            *)
+              echo "VIGIL_API_URL must start with https:// (or localhost for testing)."
+              exit 1
+              ;;
+          esac
+          curl -fsS --max-time 60 \
+            -X POST "${BASE_URL}/api/discovery/scan" \
+            -H "Content-Type: application/json" \
+            -d '{}'

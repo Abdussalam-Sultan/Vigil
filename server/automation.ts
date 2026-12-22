@@ -1,0 +1,445 @@
+import crypto from 'node:crypto';
+import { validateSafePublicUrl } from './fetcher.ts';
+import {
+  readStore,
+  writeStore,
+  type AutomationJob,
+  type AutomationJobReport,
+  type AutomationJobStatus,
+  type AutomationMode,
+} from './store.ts';
+
+const ALLOWED_MODES = new Set<AutomationMode>(['fill_and_review', 'preflight_check']);
+const ALLOWED_CALLBACK_STATUSES = new Set<AutomationJobStatus>([
+  'ready_for_review',
+  'action_needed',
+  'completed',
+  'error',
+]);
+const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+const SAFE_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const SAFE_WORKFLOW_RE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
+
+export interface AutomationJobSummary {
+  id: string;
+  opportunityId: string;
+  title: string;
+  provider: string;
+  url: string;
+  deadline: string;
+  mode: AutomationMode;
+  scheduledFor: string;
+  status: AutomationJobStatus;
+  createdAt: string;
+  updatedAt: string;
+  dispatchedAt?: string;
+  report?: AutomationJobReport;
+}
+
+export function getAutomationConfig() {
+  const secret = process.env.VIGIL_AUTOMATION_SECRET?.trim() || '';
+  const githubToken = process.env.GITHUB_TOKEN?.trim() || '';
+  const rawRepo = process.env.GITHUB_REPO?.trim() || '';
+  const rawWorkflow = process.env.GITHUB_WORKFLOW_FILE?.trim() || 'vigil-apply-scheduler.yml';
+
+  const repoValid = SAFE_REPO_RE.test(rawRepo);
+  const workflowValid = SAFE_WORKFLOW_RE.test(rawWorkflow);
+
+  return {
+    automationSecretConfigured: Boolean(secret),
+    repoConfigured: repoValid,
+    githubDispatchConfigured: Boolean(githubToken && repoValid && workflowValid),
+    workflowFile: workflowValid ? rawWorkflow : 'vigil-apply-scheduler.yml',
+  };
+}
+
+export function verifyAutomationBearer(authHeader: string | undefined): {
+  ok: boolean;
+  status: number;
+  message: string;
+} {
+  const expected = process.env.VIGIL_AUTOMATION_SECRET?.trim();
+  if (!expected) {
+    return {
+      ok: false,
+      status: 503,
+      message: 'VIGIL_AUTOMATION_SECRET is not configured on the server yet.',
+    };
+  }
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return { ok: false, status: 401, message: 'Missing Bearer token.' };
+  }
+  const provided = authHeader.slice('Bearer '.length).trim();
+  const expectedBuf = Buffer.from(expected, 'utf-8');
+  const providedBuf = Buffer.from(provided, 'utf-8');
+  if (
+    expectedBuf.length !== providedBuf.length ||
+    !crypto.timingSafeEqual(expectedBuf, providedBuf)
+  ) {
+    return { ok: false, status: 401, message: 'Invalid automation token.' };
+  }
+  return { ok: true, status: 200, message: 'ok' };
+}
+
+export function toJobSummary(job: AutomationJob): AutomationJobSummary {
+  return {
+    id: job.id,
+    opportunityId: job.opportunityId,
+    title: job.title,
+    provider: job.provider,
+    url: job.url,
+    deadline: job.deadline,
+    mode: job.mode,
+    scheduledFor: job.scheduledFor,
+    status: job.status,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+    dispatchedAt: job.dispatchedAt,
+    report: job.report,
+  };
+}
+
+function cleanString(value: unknown, maxLen: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, maxLen) : '';
+}
+
+function sanitizeOptionalHttpsUrl(raw: unknown): string | undefined {
+  const str = cleanString(raw, 500);
+  if (!str) return undefined;
+  try {
+    const parsed = new URL(str);
+    if (parsed.protocol !== 'https:') return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+export function listAutomationJobs(): AutomationJobSummary[] {
+  const store = readStore();
+  return [...store.automationJobs]
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    .map(toJobSummary);
+}
+
+export async function createScheduledJob(
+  body: Record<string, unknown>
+): Promise<AutomationJobSummary> {
+  const rawUrl = cleanString(body.url, 600);
+  const safeUrl = (await validateSafePublicUrl(rawUrl)).toString();
+
+  const opportunityId = cleanString(body.opportunityId, 80);
+  const title = cleanString(body.title, 200);
+  if (!opportunityId || !title) {
+    throw new Error('Opportunity ID and title are required.');
+  }
+
+  const rawScheduledFor = cleanString(body.scheduledFor, 64);
+  const scheduledDate = new Date(rawScheduledFor);
+  if (Number.isNaN(scheduledDate.getTime())) {
+    throw new Error('Choose a valid date and time.');
+  }
+
+  const modeRaw = cleanString(body.mode, 32) as AutomationMode;
+  const mode: AutomationMode = ALLOWED_MODES.has(modeRaw)
+    ? modeRaw
+    : 'fill_and_review';
+
+  const rawPayload =
+    body.payload && typeof body.payload === 'object'
+      ? (body.payload as Record<string, unknown>)
+      : {};
+
+  const rawProfile =
+    rawPayload.profile && typeof rawPayload.profile === 'object'
+      ? (rawPayload.profile as Record<string, unknown>)
+      : {};
+
+  const profile: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(rawProfile).slice(0, 20)) {
+    const key = cleanString(k, 40);
+    // Explicitly strip any password-like field names from ever being persisted
+    if (!key || /pass(word|code)?|secret|token|pin|ssn/i.test(key)) continue;
+    profile[key] = cleanString(v, 1000);
+  }
+
+  const extra = Array.isArray(rawPayload.extra)
+    ? rawPayload.extra
+        .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        .slice(0, 25)
+        .map((x) => ({
+          label: cleanString(x.label ?? x.l, 80),
+          value: cleanString(x.value ?? x.v, 500),
+        }))
+        .filter((x) => x.label && x.value && !/pass(word|code)?|secret|token|pin/i.test(x.label))
+    : [];
+
+  const referees = Array.isArray(rawPayload.referees)
+    ? rawPayload.referees
+        .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+        .slice(0, 6)
+        .map((r) => ({
+          name: cleanString(r.name, 120),
+          role: cleanString(r.role, 120),
+          email: cleanString(r.email, 160),
+          relation: cleanString(r.relation, 120),
+        }))
+        .filter((r) => r.name)
+    : [];
+
+  const awards = Array.isArray(rawPayload.awards)
+    ? rawPayload.awards
+        .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+        .slice(0, 12)
+        .map((a) => ({
+          title: cleanString(a.title, 160),
+          issuer: cleanString(a.issuer, 120),
+          year: cleanString(a.year, 16),
+          note: cleanString(a.note, 300),
+        }))
+        .filter((a) => a.title)
+    : [];
+
+  const answers = Array.isArray(rawPayload.answers)
+    ? rawPayload.answers
+        .filter((qa): qa is Record<string, unknown> => Boolean(qa && typeof qa === 'object'))
+        .slice(0, 20)
+        .map((qa) => ({
+          q: cleanString(qa.q, 400),
+          a: cleanString(qa.a, 3000),
+        }))
+        .filter((qa) => qa.q && qa.a)
+    : [];
+
+  const checklist = Array.isArray(rawPayload.checklist)
+    ? rawPayload.checklist.map((c) => cleanString(c, 200)).filter(Boolean).slice(0, 20)
+    : [];
+
+  const documents = Array.isArray(rawPayload.documents)
+    ? rawPayload.documents
+        .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
+        .slice(0, 20)
+        .map((d) => ({
+          label: cleanString(d.label ?? d.l, 100),
+          filename: cleanString(d.filename ?? d.n, 160),
+        }))
+        .filter((d) => d.filename)
+    : [];
+
+  const now = new Date().toISOString();
+  const store = readStore();
+
+  // Replace an existing active scheduled job for the same opportunity so users can easily reschedule
+  const existingIdx = store.automationJobs.findIndex(
+    (j) =>
+      j.opportunityId === opportunityId &&
+      (j.status === 'scheduled' || j.status === 'action_needed' || j.status === 'error')
+  );
+
+  const job: AutomationJob = {
+    id:
+      existingIdx >= 0
+        ? store.automationJobs[existingIdx].id
+        : `job_${crypto.randomBytes(6).toString('hex')}`,
+    opportunityId,
+    title,
+    provider: cleanString(body.provider, 160),
+    url: safeUrl,
+    deadline: cleanString(body.deadline, 40),
+    mode,
+    scheduledFor: scheduledDate.toISOString(),
+    status: 'scheduled',
+    createdAt: existingIdx >= 0 ? store.automationJobs[existingIdx].createdAt : now,
+    updatedAt: now,
+    payload: {
+      profile,
+      extra,
+      referees,
+      awards,
+      statement: cleanString(rawPayload.statement, 8000),
+      answers,
+      checklist,
+      documents,
+    },
+  };
+
+  if (existingIdx >= 0) {
+    store.automationJobs[existingIdx] = job;
+  } else {
+    store.automationJobs.unshift(job);
+  }
+  writeStore(store);
+
+  return toJobSummary(job);
+}
+
+export function cancelAutomationJob(jobId: string): AutomationJobSummary | null {
+  if (!SAFE_JOB_ID_RE.test(jobId)) return null;
+  const store = readStore();
+  const idx = store.automationJobs.findIndex((j) => j.id === jobId);
+  if (idx === -1) return null;
+  store.automationJobs[idx] = {
+    ...store.automationJobs[idx],
+    status: 'cancelled',
+    updatedAt: new Date().toISOString(),
+  };
+  writeStore(store);
+  return toJobSummary(store.automationJobs[idx]);
+}
+
+export function claimDueJobs(specificJobId?: string): AutomationJob[] {
+  const store = readStore();
+  const nowMs = Date.now();
+  const claimed: AutomationJob[] = [];
+
+  for (let i = 0; i < store.automationJobs.length; i += 1) {
+    const job = store.automationJobs[i];
+    if (specificJobId) {
+      if (!SAFE_JOB_ID_RE.test(specificJobId)) continue;
+      if (job.id !== specificJobId) continue;
+      if (job.status === 'cancelled') continue;
+    } else {
+      if (job.status !== 'scheduled') continue;
+      if (new Date(job.scheduledFor).getTime() > nowMs) continue;
+    }
+
+    const updated: AutomationJob = {
+      ...job,
+      status: 'running',
+      dispatchedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    store.automationJobs[i] = updated;
+    claimed.push(updated);
+    if (claimed.length >= 5) break;
+  }
+
+  if (claimed.length > 0) {
+    writeStore(store);
+  }
+  return claimed;
+}
+
+export function recordJobCallback(
+  jobId: string,
+  body: Record<string, unknown>
+): AutomationJobSummary | null {
+  if (!SAFE_JOB_ID_RE.test(jobId)) return null;
+  const store = readStore();
+  const idx = store.automationJobs.findIndex((j) => j.id === jobId);
+  if (idx === -1) return null;
+
+  const rawStatus = cleanString(body.status, 32) as AutomationJobStatus;
+  const nextStatus: AutomationJobStatus = ALLOWED_CALLBACK_STATUSES.has(rawStatus)
+    ? rawStatus
+    : 'ready_for_review';
+
+  const rawReport =
+    body.report && typeof body.report === 'object'
+      ? (body.report as Record<string, unknown>)
+      : {};
+
+  const report: AutomationJobReport = {
+    checkedAt: new Date().toISOString(),
+    finalUrl: sanitizeOptionalHttpsUrl(rawReport.finalUrl),
+    pageTitle: cleanString(rawReport.pageTitle, 200) || undefined,
+    filledCount: Math.max(0, Math.min(200, Number(rawReport.filledCount) || 0)),
+    filledFields: Array.isArray(rawReport.filledFields)
+      ? rawReport.filledFields.map((f) => cleanString(f, 160)).filter(Boolean).slice(0, 60)
+      : [],
+    manualItems: Array.isArray(rawReport.manualItems)
+      ? rawReport.manualItems.map((m) => cleanString(m, 200)).filter(Boolean).slice(0, 40)
+      : [],
+    requiresLogin: Boolean(rawReport.requiresLogin),
+    hasCaptcha: Boolean(rawReport.hasCaptcha),
+    portalOpen: rawReport.portalOpen !== false,
+    summary:
+      cleanString(rawReport.summary, 400) ||
+      (nextStatus === 'ready_for_review'
+        ? 'Fields filled and screenshot captured for review.'
+        : 'Portal needs your attention.'),
+    artifactRunUrl: sanitizeOptionalHttpsUrl(rawReport.artifactRunUrl),
+    error: cleanString(rawReport.error, 300) || undefined,
+  };
+
+  store.automationJobs[idx] = {
+    ...store.automationJobs[idx],
+    status: nextStatus,
+    updatedAt: new Date().toISOString(),
+    report,
+  };
+  writeStore(store);
+  return toJobSummary(store.automationJobs[idx]);
+}
+
+export async function dispatchGitHubWorkflow(jobId: string): Promise<{
+  dispatched: boolean;
+  reason?: string;
+  job?: AutomationJobSummary;
+}> {
+  if (!SAFE_JOB_ID_RE.test(jobId)) {
+    throw new Error('Invalid job ID.');
+  }
+
+  const store = readStore();
+  const idx = store.automationJobs.findIndex((j) => j.id === jobId);
+  if (idx === -1) {
+    throw new Error('Scheduled job not found.');
+  }
+
+  const cfg = getAutomationConfig();
+  if (!cfg.githubDispatchConfigured) {
+    // Move scheduledFor to now so the next scheduled GitHub Actions cron picks it up automatically
+    store.automationJobs[idx] = {
+      ...store.automationJobs[idx],
+      status: 'scheduled',
+      scheduledFor: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    writeStore(store);
+    return {
+      dispatched: false,
+      reason:
+        'Queued for immediate pickup on the next GitHub Actions run. Set GITHUB_TOKEN and GITHUB_REPO on the server for instant one-tap dispatch.',
+      job: toJobSummary(store.automationJobs[idx]),
+    };
+  }
+
+  const token = process.env.GITHUB_TOKEN!.trim();
+  const repo = process.env.GITHUB_REPO!.trim();
+  const ref = process.env.GITHUB_REF?.trim() || 'main';
+  const endpoint = `https://api.github.com/repos/${repo}/actions/workflows/${cfg.workflowFile}/dispatches`;
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'Content-Type': 'application/json',
+      'User-Agent': 'vigil-scholarship-agent',
+    },
+    body: JSON.stringify({
+      ref,
+      inputs: { job_id: jobId },
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`GitHub dispatch failed (HTTP ${response.status})${errText ? `: ${errText.slice(0, 140)}` : ''}`);
+  }
+
+  store.automationJobs[idx] = {
+    ...store.automationJobs[idx],
+    status: 'running',
+    dispatchedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  writeStore(store);
+
+  return {
+    dispatched: true,
+    job: toJobSummary(store.automationJobs[idx]),
+  };
+}

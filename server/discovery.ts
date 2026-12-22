@@ -1,0 +1,637 @@
+import crypto from 'node:crypto';
+import { deduplicateOpportunities } from './dedupe.ts';
+import { fetchPublicPageRespectful } from './fetcher.ts';
+import {
+  extractTextAndCitations,
+  GEMINI_MODEL,
+  getGeminiClient,
+  safeParseJson,
+  withRetry,
+  withTimeout,
+} from './gemini.ts';
+import {
+  extractHostname,
+  isOfficialSourceUrl,
+  selectSourceBatch,
+} from './sources.ts';
+import {
+  readStore,
+  writeStore,
+  type DiscoveryRunLog,
+  type ServerOpportunity,
+} from './store.ts';
+
+export interface DiscoveryInput {
+  kinds: string[];
+  level: string;
+  dest: string[];
+  q: string;
+  minMatch: number;
+  profile: {
+    name?: string;
+    country?: string;
+    school?: string;
+    course?: string;
+    gpa?: string;
+    bio?: string;
+  };
+  sources: Array<{ id: string; name: string; url: string; enabled: boolean }>;
+  existingUrls: string[];
+  existingTitles: string[];
+  trigger?: 'manual' | 'scheduled' | 'onboarding';
+}
+
+interface RawDiscoveredItem {
+  title?: string;
+  provider?: string;
+  category?: string;
+  amount?: string;
+  deadline?: string;
+  url?: string;
+  tier?: string;
+  match?: number;
+  fit?: string[];
+  watch?: string;
+  minutes?: number;
+  req?: Array<{ k?: string; l?: string; t?: string }>;
+}
+
+const KNOWN_REQ_TYPES = new Map<string, 'text' | 'textarea' | 'file'>([
+  ['name', 'text'],
+  ['email', 'text'],
+  ['phone', 'text'],
+  ['country', 'text'],
+  ['school', 'text'],
+  ['course', 'text'],
+  ['gpa', 'text'],
+  ['bio', 'textarea'],
+  ['statement', 'textarea'],
+  ['essay', 'textarea'],
+  ['skills', 'textarea'],
+  ['cv', 'file'],
+  ['resume', 'file'],
+  ['transcript', 'file'],
+  ['id', 'file'],
+  ['passport', 'file'],
+  ['letter', 'file'],
+  ['recommendation', 'file'],
+]);
+
+function sanitizeRequirements(
+  rawReq: RawDiscoveredItem['req']
+): Array<{ k: string; l: string; t: 'text' | 'textarea' | 'file' }> {
+  if (!Array.isArray(rawReq) || rawReq.length === 0) {
+    return [
+      { k: 'name', l: 'Full name', t: 'text' },
+      { k: 'email', l: 'Email', t: 'text' },
+      { k: 'cv', l: 'CV or résumé', t: 'file' },
+      { k: 'transcript', l: 'Academic transcript', t: 'file' },
+    ];
+  }
+  const seen = new Set<string>();
+  const out: Array<{ k: string; l: string; t: 'text' | 'textarea' | 'file' }> = [];
+
+  for (const r of rawReq.slice(0, 7)) {
+    const label = String(r?.l || r?.k || '').trim();
+    if (!label) continue;
+    const rawKey = String(r?.k || label)
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 32);
+    const key = rawKey || `req_${out.length + 1}`;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+
+    // Infer clean field type even if model puts descriptive text in `t`
+    const rawType = String(r?.t || '').toLowerCase();
+    const labelLower = label.toLowerCase();
+    let type: 'text' | 'textarea' | 'file' = 'text';
+    if (
+      rawType === 'file' ||
+      /\b(cv|resume|résumé|transcript|passport|id|certificate|letter|upload|pdf)\b/.test(
+        `${key} ${labelLower}`
+      )
+    ) {
+      type = 'file';
+    } else if (
+      rawType === 'textarea' ||
+      /\b(essay|statement|bio|motivation|proposal|experience|skills|description)\b/.test(
+        `${key} ${labelLower}`
+      )
+    ) {
+      type = 'textarea';
+    } else if (KNOWN_REQ_TYPES.has(key)) {
+      type = KNOWN_REQ_TYPES.get(key)!;
+    }
+
+    const displayLabel =
+      rawType &&
+      rawType !== 'text' &&
+      rawType !== 'textarea' &&
+      rawType !== 'file' &&
+      rawType.length <= 60 &&
+      !label.toLowerCase().includes(rawType)
+        ? `${label}: ${String(r?.t).trim()}`
+        : label;
+
+    out.push({ k: key, l: displayLabel.slice(0, 72), t: type });
+  }
+  return out;
+}
+
+function sanitizeHttpUrl(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (!parsed.hostname.includes('.')) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function normalizeDate(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || /rolling|varies|check|tbd|unknown|n\/a|ongoing|open/i.test(trimmed)) {
+    return '';
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = Date.parse(trimmed);
+  if (Number.isNaN(parsed)) return '';
+  const d = new Date(parsed);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    d.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+function clampTier(rawTier?: string, match = 75): 'strong' | 'good' | 'stretch' {
+  if (rawTier === 'strong' || rawTier === 'good' || rawTier === 'stretch') return rawTier;
+  if (match >= 85) return 'strong';
+  if (match >= 72) return 'good';
+  return 'stretch';
+}
+
+function buildFastUrlContextPrompt(
+  input: DiscoveryInput,
+  categories: string[],
+  sourceBatch: Array<{ name: string; url: string }>
+): string {
+  const today = new Date().toISOString().slice(0, 10);
+  const excludeList = input.existingTitles.slice(0, 25).join('; ');
+
+  return `Today is ${today}. Inspect these official opportunity portals and extract 5 to 7 real opportunities (scholarships, internships, SIWES placements, fellowships, grants, competitions, hackathons, graduate programmes, entry-level jobs, or research roles):
+${sourceBatch.map((s) => `- ${s.name}: ${s.url}`).join('\n')}
+
+Student profile:
+- Level: ${input.level || 'Undergraduate'}
+- Country: ${input.profile.country || 'Nigeria'}
+- School: ${input.profile.school || 'Not specified'}
+- Course: ${input.profile.course || 'Not specified'}
+- GPA: ${input.profile.gpa || 'Not specified'}
+- Requested categories: ${categories.join(', ')}
+- Preferred locations: ${input.dest.length > 0 ? input.dest.join(', ') : 'Anywhere'}
+- Extra notes: ${input.q || 'None'}
+${excludeList ? `- Skip already saved titles: ${excludeList}` : ''}
+
+Return ONLY a valid JSON array (no extra prose) where each item has:
+{
+  "title": "Exact program or role name",
+  "provider": "Official organization name",
+  "category": "Category name (e.g. Scholarships, Internships, SIWES placements, Hackathons, Graduate programmes, Research opportunities)",
+  "amount": "Funding, stipend, salary, prize, or 'See site'",
+  "deadline": "YYYY-MM-DD if explicitly stated, otherwise ''",
+  "url": "Exact HTTPS official page URL from the list above (or deeper official link found on that page)",
+  "tier": "strong | good | stretch",
+  "match": 70-96 integer fit score for this student,
+  "fit": ["short reason 1", "short reason 2", "short reason 3"],
+  "watch": "Eligibility caveat or ''",
+  "minutes": 15-35 integer prep estimate,
+  "req": [
+    { "k": "name|email|school|course|gpa|bio|cv|transcript|id|skills|custom_key", "l": "Specific requirement (e.g. 'Minimum 2:1 / 3.5 GPA', 'CV or résumé', 'Academic transcript', 'Python or Java experience')", "t": "text|textarea|file" }
+  ]
+}
+Make sure every opportunity includes 3 to 5 clear, concrete requirements extracted from the page.`;
+}
+
+let scanInFlight = false;
+let scanStartedAt = 0;
+
+export function isScanRunning(): boolean {
+  // Auto-release stale lock if anything ever hung past 45s
+  if (scanInFlight && Date.now() - scanStartedAt > 45_000) {
+    scanInFlight = false;
+  }
+  return scanInFlight;
+}
+
+export async function runDiscoveryScan(
+  input: DiscoveryInput
+): Promise<{
+  items: ServerOpportunity[];
+  run: DiscoveryRunLog;
+}> {
+  if (isScanRunning()) {
+    const err = new Error(
+      'A discovery search is already running. Please wait a few seconds.'
+    ) as Error & { statusCode?: number; code?: string };
+    err.statusCode = 429;
+    err.code = 'SCAN_IN_PROGRESS';
+    throw err;
+  }
+
+  scanInFlight = true;
+  scanStartedAt = Date.now();
+  const startedAt = new Date().toISOString();
+  const categories =
+    input.kinds && input.kinds.length > 0
+      ? input.kinds
+      : [
+          'Scholarships',
+          'Internships',
+          'SIWES placements',
+          'Fellowships',
+          'Grants',
+          'Competitions',
+          'Hackathons',
+          'Graduate programmes',
+          'Entry-level jobs',
+          'Research opportunities',
+        ];
+
+  const store = readStore();
+  const runId = 'run_' + crypto.randomBytes(5).toString('hex');
+
+  try {
+    const ai = getGeminiClient();
+
+    // Pick a fast rotating batch of 6 official URLs so url_context completes in ~5-9s
+    const sourceBatch = selectSourceBatch({
+      categories,
+      destinations: input.dest,
+      customSources: input.sources,
+      runIndex: store.runs.filter((r) => r.status === 'ok').length,
+      batchSize: 6,
+    });
+
+    const prompt = buildFastUrlContextPrompt(input, categories, sourceBatch);
+
+    const interaction = await withRetry(
+      () =>
+        withTimeout(
+          ai.interactions.create({
+            model: GEMINI_MODEL,
+            input: prompt,
+            system_instruction:
+              'You are Vigil, a fast, accurate opportunity discovery engine. Extract real scholarships, internships, SIWES placements, fellowships, grants, competitions, hackathons, graduate programmes, entry-level jobs, and research opportunities directly from the provided official URLs, including clear concrete requirements. Always output ONLY a valid JSON array.',
+            tools: [{ type: 'url_context' }],
+            store: false,
+          }),
+          24_000,
+          'Live opportunity search'
+        ),
+      1,
+      500
+    );
+
+    const { text, citations } = extractTextAndCitations(interaction);
+    const parsed = safeParseJson<RawDiscoveredItem[] | { items?: RawDiscoveredItem[] }>(text);
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.items)
+        ? parsed.items
+        : [];
+
+    const now = Date.now();
+    const mapped: ServerOpportunity[] = [];
+    const allowedBatchUrls = sourceBatch.map((s) => s.url);
+
+    for (const raw of rawList) {
+      const title = String(raw?.title || '').trim();
+      const provider = String(raw?.provider || '').trim();
+      if (!title || !provider) continue;
+
+      const candidateUrl = sanitizeHttpUrl(raw.url);
+      const fallbackUrl =
+        candidateUrl ||
+        citations.find((c) => sanitizeHttpUrl(c.url))?.url ||
+        allowedBatchUrls.find((u) =>
+          extractHostname(u).includes(provider.toLowerCase().split(' ')[0] || '')
+        ) ||
+        allowedBatchUrls[0];
+
+      if (!fallbackUrl) continue;
+
+      const match = Math.max(0, Math.min(100, Math.round(Number(raw.match) || 78)));
+      const req = sanitizeRequirements(raw.req);
+
+      mapped.push({
+        id: 'opp_' + crypto.randomBytes(5).toString('hex'),
+        title: title.slice(0, 140),
+        provider: provider.slice(0, 120),
+        category: String(raw.category || categories[0] || 'Opportunities').slice(0, 60),
+        amount: String(raw.amount || 'See site').slice(0, 80),
+        deadline: normalizeDate(raw.deadline),
+        url: fallbackUrl,
+        tier: clampTier(raw.tier, match),
+        match,
+        fit: Array.isArray(raw.fit)
+          ? raw.fit.map((s) => String(s).trim()).filter(Boolean).slice(0, 3)
+          : ['Extracted from official source'],
+        watch: String(raw.watch || '').trim().slice(0, 220),
+        minutes: Math.max(5, Math.min(90, Math.round(Number(raw.minutes) || 20))),
+        req,
+        isOfficialSource: isOfficialSourceUrl(fallbackUrl, provider),
+        sourceVerified: true,
+        discoveredAt: new Date(now).toISOString(),
+        createdAt: now - mapped.length * 1000,
+      });
+    }
+
+    if (mapped.length === 0) {
+      throw new Error(
+        'No readable opportunities were returned from those sources. Try toggling more sources or searching again.'
+      );
+    }
+
+    const clientBaseline = [
+      ...input.existingUrls.map((u, idx) => ({
+        id: `c_url_${idx}`,
+        title: input.existingTitles[idx] || '',
+        provider: '',
+        url: u,
+      })),
+      ...input.existingTitles.map((t, idx) => ({
+        id: `c_title_${idx}`,
+        title: t,
+        provider: '',
+        url: input.existingUrls[idx] || `https://existing.local/${idx}`,
+      })),
+    ];
+
+    const { unique, duplicatesRemoved } = deduplicateOpportunities(mapped, clientBaseline);
+    const { unique: newForStore } = deduplicateOpportunities(unique, store.discovered);
+    const officialCount = unique.filter((i) => i.isOfficialSource).length;
+
+    const runLog: DiscoveryRunLog = {
+      id: runId,
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      trigger: input.trigger || 'manual',
+      status: 'ok',
+      foundCount: mapped.length,
+      newCount: unique.length,
+      duplicatesRemoved,
+      officialCount,
+      categoriesSearched: categories,
+    };
+
+    store.discovered = [...newForStore, ...store.discovered].slice(0, 250);
+    store.runs = [runLog, ...store.runs].slice(0, 30);
+    store.config.lastRunAt = runLog.finishedAt;
+    writeStore(store);
+
+    return { items: unique, run: runLog };
+  } catch (err) {
+    const runLog: DiscoveryRunLog = {
+      id: runId,
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      trigger: input.trigger || 'manual',
+      status: 'error',
+      foundCount: 0,
+      newCount: 0,
+      duplicatesRemoved: 0,
+      officialCount: 0,
+      categoriesSearched: categories,
+      error: err instanceof Error ? err.message : 'Discovery failed',
+    };
+    store.runs = [runLog, ...store.runs].slice(0, 30);
+    writeStore(store);
+    throw err;
+  } finally {
+    scanInFlight = false;
+  }
+}
+
+export interface ExtractedUrlOpportunity {
+  opportunity: ServerOpportunity;
+  fetchMethod: 'direct_html' | 'url_context';
+  robotsNote?: string;
+}
+
+export async function extractOpportunityFromUrl(
+  rawUrl: string,
+  profile: DiscoveryInput['profile'],
+  notes?: string
+): Promise<ExtractedUrlOpportunity> {
+  const ai = getGeminiClient();
+  const cleanUrl = sanitizeHttpUrl(rawUrl);
+  if (!cleanUrl) {
+    const err = new Error('Please provide a valid HTTP or HTTPS URL.') as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const fetched = await fetchPublicPageRespectful(cleanUrl);
+  const finalUrl = fetched.finalUrl || cleanUrl;
+  const host = extractHostname(finalUrl);
+
+  let rawText = '';
+  let fetchMethod: 'direct_html' | 'url_context' = 'direct_html';
+
+  if (fetched.ok && fetched.text) {
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: GEMINI_MODEL,
+        input: `Extract structured opportunity details and concrete requirements from this page.\nURL: ${finalUrl}\nTitle: ${fetched.title || ''}\nNotes: ${notes || ''}\nStudent: ${profile.course || ''}, ${profile.country || ''}\n\nText:\n${fetched.text}\n\nReturn ONLY a JSON object with keys: title, provider, category, amount, deadline (YYYY-MM-DD or ''), url, tier (strong|good|stretch), match (0-100), fit (up to 3 strings), watch, minutes (number), req (array of {k,l,t} where t is 'text'|'textarea'|'file').`,
+        system_instruction:
+          'Extract accurate details and requirements strictly from the text. Output valid JSON only.',
+        store: false,
+      }),
+      15_000,
+      'Page extraction'
+    );
+    rawText = extractTextAndCitations(interaction).text;
+  } else {
+    if (fetched.reason?.toLowerCase().includes('robots.txt')) {
+      const err = new Error(
+        'This site’s robots.txt restricts automated reading. You can still save the link manually or paste details into Notes.'
+      ) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 403;
+      err.code = 'ROBOTS_RESTRICTED';
+      throw err;
+    }
+
+    fetchMethod = 'url_context';
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: GEMINI_MODEL,
+        input: `Inspect ${finalUrl} and extract structured opportunity details and concrete requirements. Notes: ${notes || 'None'}. Student country: ${profile.country || ''}, course: ${profile.course || ''}. Return ONLY a JSON object with keys: title, provider, category, amount, deadline (YYYY-MM-DD or ''), url, tier (strong|good|stretch), match (0-100), fit (up to 3 strings), watch, minutes (number), req (array of {k,l,t} where t is 'text'|'textarea'|'file').`,
+        system_instruction:
+          'Extract accurate opportunity details and requirements strictly from the URL. Output valid JSON only.',
+        tools: [{ type: 'url_context' }],
+        store: false,
+      }),
+      18_000,
+      'Link extraction'
+    );
+    rawText = extractTextAndCitations(interaction).text;
+  }
+
+  const parsed = safeParseJson<RawDiscoveredItem>(rawText);
+  if (!parsed || (!parsed.title && !parsed.provider)) {
+    const err = new Error(
+      fetched.reason || 'Could not extract opportunity details from that link.'
+    ) as Error & { statusCode?: number };
+    err.statusCode = 422;
+    throw err;
+  }
+
+  const resolvedUrl = sanitizeHttpUrl(parsed.url) || finalUrl;
+  const provider = String(parsed.provider || host).trim();
+  const match = Math.max(0, Math.min(100, Math.round(Number(parsed.match) || 80)));
+
+  return {
+    opportunity: {
+      id: 'opp_' + crypto.randomBytes(5).toString('hex'),
+      title: String(parsed.title || fetched.title || `${host} Opportunity`).slice(0, 140),
+      provider: provider.slice(0, 120),
+      category: String(parsed.category || 'Opportunities').slice(0, 60),
+      amount: String(parsed.amount || 'See site').slice(0, 80),
+      deadline: normalizeDate(parsed.deadline),
+      url: resolvedUrl,
+      tier: clampTier(parsed.tier, match),
+      match,
+      fit: Array.isArray(parsed.fit)
+        ? parsed.fit.map((s) => String(s).trim()).filter(Boolean).slice(0, 3)
+        : [`Extracted from ${host}`],
+      watch: String(parsed.watch || '').trim().slice(0, 220),
+      minutes: Math.max(5, Math.min(90, Math.round(Number(parsed.minutes) || 20))),
+      req: sanitizeRequirements(parsed.req),
+      isOfficialSource: isOfficialSourceUrl(resolvedUrl, provider),
+      sourceVerified: true,
+      discoveredAt: new Date().toISOString(),
+      createdAt: Date.now(),
+    },
+    fetchMethod,
+    robotsNote: fetched.reason,
+  };
+}
+
+export interface PrepareApplicationInput {
+  opportunity: {
+    title: string;
+    provider: string;
+    category?: string;
+    amount?: string;
+    deadline?: string;
+    url?: string;
+    fit?: string[];
+    req?: Array<{ k: string; l: string; t: string }>;
+    ans?: Record<string, string>;
+  };
+  profile: Record<string, string | undefined>;
+  extra: Array<{ l: string; v: string }>;
+  essays: Array<{ title: string; body: string }>;
+  referees: Array<{ name: string; role: string; email: string; relation: string }>;
+  awards: Array<{ title: string; issuer: string; year: string; note: string }>;
+  docs: Array<{ l: string; n: string }>;
+}
+
+export async function generateTailoredApplicationPack(
+  input: PrepareApplicationInput
+): Promise<{
+  statement: string;
+  answers: Array<{ q: string; a: string }>;
+  checklist: string[];
+}> {
+  const ai = getGeminiClient();
+
+  const prompt = `Draft a tailored, authentic application pack for this student.
+
+Opportunity:
+- Title: ${input.opportunity.title}
+- Organization: ${input.opportunity.provider}
+- Category: ${input.opportunity.category || 'Opportunity'}
+- Value: ${input.opportunity.amount || 'See site'}
+- Deadline: ${input.opportunity.deadline || 'Check official page'}
+- Official URL: ${input.opportunity.url || ''}
+- Fit notes: ${(input.opportunity.fit || []).join('; ')}
+- Requirements: ${(input.opportunity.req || []).map((r) => r.l).join(', ')}
+- Student answers: ${JSON.stringify(input.opportunity.ans || {})}
+
+Student profile: ${JSON.stringify(input.profile)}
+Additional details: ${input.extra.map((e) => `${e.l}: ${e.v}`).join('; ') || 'None'}
+Saved essays: ${input.essays.map((e) => `[${e.title}] ${e.body}`).join('\n') || 'None'}
+Awards: ${input.awards.map((a) => `${a.title} (${a.issuer} ${a.year}): ${a.note}`).join('; ') || 'None'}
+Referees: ${input.referees.map((r) => `${r.name}, ${r.role} (${r.email})`).join('; ') || 'None'}
+Documents on file: ${input.docs.map((d) => `${d.l}: ${d.n}`).join('; ') || 'None'}
+
+Write a grounded 3-paragraph statement (200-280 words), 3-4 practical short-answer Q&As, and an attachment checklist. Do NOT fabricate facts.`;
+
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model: GEMINI_MODEL,
+      input: prompt,
+      system_instruction:
+        'You are Vigil, an expert scholarship, internship, SIWES, and career application writer. Never invent achievements or GPAs.',
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            statement: { type: 'string' },
+            answers: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  q: { type: 'string' },
+                  a: { type: 'string' },
+                },
+                required: ['q', 'a'],
+              },
+            },
+            checklist: {
+              type: 'array',
+              items: { type: 'string' },
+            },
+          },
+          required: ['statement', 'answers', 'checklist'],
+        },
+      },
+    }),
+    20_000,
+    'Application draft'
+  );
+
+  const parsed = safeParseJson<{
+    statement?: string;
+    answers?: Array<{ q: string; a: string }>;
+    checklist?: string[];
+  }>(interaction.output_text?.trim() || '');
+
+  if (!parsed || !parsed.statement) {
+    throw new Error('Could not generate a structured application draft. Please try again.');
+  }
+
+  return {
+    statement: parsed.statement.trim(),
+    answers: Array.isArray(parsed.answers)
+      ? parsed.answers.filter((a) => a?.q && a?.a).slice(0, 6)
+      : [],
+    checklist: Array.isArray(parsed.checklist)
+      ? parsed.checklist.map((s) => String(s).trim()).filter(Boolean).slice(0, 8)
+      : [],
+  };
+}

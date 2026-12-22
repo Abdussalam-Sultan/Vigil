@@ -1,0 +1,61 @@
+name: Vigil Scheduled Applications (Playwright)
+
+on:
+  schedule:
+    # Checks Vigil for due scheduled application runs every 30 minutes.
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: 'Optional specific Vigil job ID to run immediately'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  run-scheduled-playwright:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Playwright (without modifying app lockfile)
+        env:
+          VIGIL_API_URL: ${{ secrets.VIGIL_API_URL }}
+          VIGIL_AUTOMATION_SECRET: ${{ secrets.VIGIL_AUTOMATION_SECRET }}
+        run: |
+          if [ -z "$VIGIL_API_URL" ] || [ -z "$VIGIL_AUTOMATION_SECRET" ]; then
+            echo "Set VIGIL_API_URL and VIGIL_AUTOMATION_SECRET in GitHub Actions secrets to enable scheduled Playwright runs."
+            exit 0
+          fi
+          npm install --no-save playwright
+          npx playwright install chromium
+          npx playwright install-deps chromium
+
+      - name: Execute due scheduled runs
+        env:
+          VIGIL_API_URL: ${{ secrets.VIGIL_API_URL }}
+          VIGIL_AUTOMATION_SECRET: ${{ secrets.VIGIL_AUTOMATION_SECRET }}
+          JOB_ID: ${{ github.event.inputs.job_id }}
+        run: |
+          if [ -z "$VIGIL_API_URL" ] || [ -z "$VIGIL_AUTOMATION_SECRET" ]; then
+            exit 0
+          fi
+          node scripts/playwright-scheduled-runner.mjs --mode=cloud
+
+      - name: Upload review screenshots and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vigil-automation-reports-${{ github.run_id }}
+          path: automation-artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
