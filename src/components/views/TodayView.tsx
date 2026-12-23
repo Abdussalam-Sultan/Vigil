@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowRight,
   ArrowUpRight,
   Check,
   Circle,
+  Info,
   Loader2,
   Plus,
   RefreshCw,
@@ -20,6 +22,14 @@ import {
   missingRequirements,
   profileCompletion,
 } from '../../utils/vigil';
+import { CustomSelect } from '../ui/CustomSelect';
+
+const QUEUE_FIT_OPTIONS = [
+  { value: 0, label: 'Any fit' },
+  { value: 70, label: '70%+ fit' },
+  { value: 80, label: '80%+ fit' },
+  { value: 90, label: '90%+ fit' },
+];
 
 interface TodayViewProps {
   state: VigilState;
@@ -109,7 +119,7 @@ export function TodayView({
   });
 
   return (
-    <div className="anim-fade-up lg:grid lg:grid-cols-[minmax(0,1fr)_328px] lg:items-start lg:gap-[28px]">
+    <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_328px] lg:items-start lg:gap-[28px]">
       {/* Main Focus Column */}
       <div className="min-w-0">
         {/* Clean, airy typographic hero: date + icon actions above, full-width single-line greeting below */}
@@ -125,9 +135,9 @@ export function TodayView({
                 onClick={onOpenSearch}
                 aria-label="Search opportunities"
                 title="Search"
-                className="flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-full border border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] transition-colors hover:border-[var(--pr)]/50 hover:text-[var(--pr)] active:scale-[0.95]"
+                className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border border-[var(--bd)]/90 bg-[var(--s)] text-[var(--tx)] hover:border-[var(--pr)]/55 hover:text-[var(--pr)]"
               >
-                <Search className="h-[16px] w-[16px]" strokeWidth={2.1} />
+                <Search className="h-[17px] w-[17px]" strokeWidth={2} />
               </button>
 
               {allWaiting.length > 0 && (
@@ -145,17 +155,17 @@ export function TodayView({
                       ? `Filtered (${filteredWaiting.length})`
                       : 'Filter'
                   }
-                  className={`relative flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-full border transition-colors active:scale-[0.95] ${
+                  className={`vigil-press relative flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border ${
                     filtersOpen || hasActiveFilters
-                      ? 'border-[var(--pr)] bg-[var(--pl)]/70 text-[var(--pr)]'
-                      : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--pr)]/50 hover:text-[var(--pr)]'
+                      ? 'border-[var(--pr)] bg-[var(--pl)]/75 text-[var(--pr)]'
+                      : 'border-[var(--bd)]/90 bg-[var(--s)] text-[var(--tx)] hover:border-[var(--pr)]/55 hover:text-[var(--pr)]'
                   }`}
                 >
-                  <SlidersHorizontal className="h-[16px] w-[16px]" strokeWidth={2.1} />
+                  <SlidersHorizontal className="h-[17px] w-[17px]" strokeWidth={2} />
                   {hasActiveFilters && (
                     <span
                       aria-hidden="true"
-                      className="absolute top-[5px] right-[5px] h-[7px] w-[7px] rounded-full bg-[var(--pr)]"
+                      className="anim-pop absolute top-[5px] right-[5px] h-[7px] w-[7px] rounded-full bg-[var(--pr)]"
                     />
                   )}
                 </button>
@@ -166,9 +176,9 @@ export function TodayView({
                 onClick={onOpenAddUrl}
                 aria-label="Add opportunity from link"
                 title="Add link"
-                className="flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--pr)] text-[var(--pt)] transition-opacity hover:opacity-92 active:scale-[0.95] lg:hidden"
+                className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--pr)] text-[var(--pt)] hover:opacity-92 lg:hidden"
               >
-                <Plus className="h-[18px] w-[18px]" strokeWidth={2.3} />
+                <Plus className="h-[19px] w-[19px]" strokeWidth={2.25} />
               </button>
             </div>
           </div>
@@ -179,7 +189,7 @@ export function TodayView({
 
           {/* Active live search strip with Cancel */}
           {busy && (
-            <div className="mt-[12px] flex items-center justify-between gap-[10px] rounded-[14px] border border-[var(--bd)] bg-[var(--s)] px-[14px] py-[10px]">
+            <div className="vigil-card anim-panel-in mt-[12px] flex items-center justify-between gap-[10px] rounded-[14px] px-[14px] py-[10px]">
               <div className="flex min-w-0 items-center gap-[10px]">
                 <Loader2 className="h-[16px] w-[16px] shrink-0 animate-spin text-[var(--pr)]" />
                 <span className="truncate text-[13.5px] font-medium text-[var(--tx)]">
@@ -189,7 +199,7 @@ export function TodayView({
               <button
                 type="button"
                 onClick={onCancelScan}
-                className="min-h-[32px] cursor-pointer rounded-[9px] border-0 bg-[var(--s2)] px-[11px] text-[12.5px] font-semibold text-[var(--tx)] whitespace-nowrap shrink-0 transition-colors hover:text-[var(--rd)]"
+                className="vigil-press min-h-[34px] cursor-pointer rounded-[9px] border-0 bg-[var(--s2)] px-[12px] text-[12.5px] font-semibold text-[var(--tx)] whitespace-nowrap shrink-0 hover:text-[var(--rd)]"
               >
                 Cancel
               </button>
@@ -198,7 +208,7 @@ export function TodayView({
 
           {/* Collapsible Queue Filter Panel */}
           {filtersOpen && allWaiting.length > 0 && (
-            <div className="mt-[12px] rounded-[18px] border border-[var(--bd)] bg-[var(--s)] p-[14px] anim-fade-up">
+            <div className="vigil-card anim-panel-in mt-[12px] rounded-[14px] p-[14px]">
               <div className="mb-[10px] flex items-center justify-between gap-[8px]">
                 <span className="text-[12.5px] font-semibold text-[var(--tx)]">
                   Filter waiting queue
@@ -272,17 +282,14 @@ export function TodayView({
                     );
                   })}
 
-                  <select
-                    aria-label="Minimum fit score"
+                  <CustomSelect
                     value={minFitFilter}
-                    onChange={(e) => setMinFitFilter(Number(e.target.value))}
-                    className="min-h-[34px] cursor-pointer rounded-[9px] border border-[var(--bd)] bg-[var(--bg)] px-[9px] text-[12.5px] font-medium text-[var(--tx)] focus:border-[var(--pr)] focus:outline-none"
-                  >
-                    <option value={0}>Any fit</option>
-                    <option value={70}>70%+ fit</option>
-                    <option value={80}>80%+ fit</option>
-                    <option value={90}>90%+ fit</option>
-                  </select>
+                    onChange={setMinFitFilter}
+                    options={QUEUE_FIT_OPTIONS}
+                    ariaLabel="Minimum fit score"
+                    size="sm"
+                    className="w-[120px] shrink-0"
+                  />
                 </div>
               </div>
             </div>
@@ -291,7 +298,7 @@ export function TodayView({
 
         {/* Main Match Card / Empty / Filtered-Out State */}
         {allWaiting.length === 0 ? (
-          <div className="vigil-card rounded-[24px] border border-[var(--bd)]/70 px-[24px] py-[44px] text-center">
+          <div className="vigil-card anim-card-swap rounded-[16px] px-[24px] py-[44px] text-center">
             <h2 className="font-display mb-[6px] text-[22px] font-bold text-[var(--tx)]">
               {busy ? 'Looking for matches…' : 'You’re all caught up'}
             </h2>
@@ -329,7 +336,7 @@ export function TodayView({
             </div>
           </div>
         ) : !current ? (
-          <div className="vigil-card rounded-[24px] border border-[var(--bd)]/70 px-[24px] py-[40px] text-center">
+          <div className="vigil-card anim-card-swap rounded-[16px] px-[24px] py-[40px] text-center">
             <h2 className="font-display mb-[6px] text-[20px] font-bold text-[var(--tx)]">
               No waiting matches fit these filters
             </h2>
@@ -364,7 +371,7 @@ export function TodayView({
           <button
             type="button"
             onClick={onOpenProfile}
-            className="vigil-card mt-[14px] flex w-full cursor-pointer items-center gap-[14px] rounded-[20px] border border-[var(--bd)]/70 px-[16px] py-[14px] text-left transition-colors hover:border-[var(--pr)]/40 active:scale-[0.99] lg:hidden"
+            className="vigil-card vigil-press mt-[14px] flex w-full cursor-pointer items-center gap-[14px] rounded-[14px] px-[16px] py-[14px] text-left hover:border-[var(--bd-strong)] lg:hidden"
           >
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-[8px]">
@@ -396,7 +403,7 @@ export function TodayView({
 
       {/* Desktop Companion Rail */}
       <aside className="hidden lg:flex lg:flex-col lg:gap-[16px]">
-        <div className="vigil-card rounded-[22px] border border-[var(--bd)]/70 p-[20px]">
+        <div className="vigil-card rounded-[14px] p-[18px]">
           <div className="mb-[12px] flex items-baseline justify-between gap-[8px]">
             <h3 className="font-display text-[16px] font-bold text-[var(--tx)]">
               Up next
@@ -484,7 +491,7 @@ export function TodayView({
         </div>
 
         {/* Desktop Profile Context Card */}
-        <div className="vigil-card rounded-[22px] border border-[var(--bd)]/70 p-[20px]">
+        <div className="vigil-card rounded-[14px] p-[18px]">
           <div className="flex items-baseline justify-between gap-[8px]">
             <span className="text-[14.5px] font-semibold text-[var(--tx)]">
               Profile context
@@ -554,9 +561,22 @@ function MatchCard({
     item.isOfficialSource ? 'Official' : item.isCustom ? 'Added link' : '',
   ].filter(Boolean);
 
+  const matchScore = Math.max(0, Math.min(100, Number(item.match) || 0));
+
   return (
     <>
-      <article className="vigil-card anim-card-swap mb-[14px] rounded-[24px] border border-[var(--bd)]/70 p-[22px] sm:p-[28px]">
+      <article className="vigil-card anim-card-swap relative mb-[14px] overflow-hidden rounded-[16px] p-[22px] sm:p-[26px]">
+        {/* Subtle top accent hairline */}
+        <div
+          aria-hidden="true"
+          className="absolute top-0 right-0 left-0 h-[2px]"
+          style={{
+            background: isStretch
+              ? 'linear-gradient(90deg, var(--am), transparent 85%)'
+              : 'linear-gradient(90deg, var(--pr), var(--h2) 60%, transparent)',
+          }}
+        />
+
         {/* Unboxed Header Kicker + Match Score */}
         <div className="flex items-start justify-between gap-[14px]">
           <p
@@ -566,10 +586,24 @@ function MatchCard({
           >
             {kickerParts.join(' · ')}
           </p>
-          <div className="font-display tabular-nums shrink-0 text-[28px] font-bold leading-none text-[var(--tx)]">
-            {Number(item.match) || 0}
+          <div className="font-display tabular-nums shrink-0 text-[30px] font-bold leading-none text-[var(--tx)]">
+            {matchScore}
             <span className="ml-[2px] text-[13px] font-medium text-[var(--mu)]">% fit</span>
           </div>
+        </div>
+
+        {/* Crisp Animated Fit Meter */}
+        <div
+          aria-hidden="true"
+          className="mt-[10px] h-[3px] w-full overflow-hidden rounded-full bg-[var(--s2)]"
+        >
+          <div
+            className="anim-bar-fill h-full rounded-full"
+            style={{
+              width: `${matchScore}%`,
+              backgroundColor: isStretch ? 'var(--am)' : 'var(--pr)',
+            }}
+          />
         </div>
 
         {/* Title & Source */}
@@ -643,7 +677,8 @@ function MatchCard({
             {item.fit.slice(0, 3).map((reason, idx) => (
               <li
                 key={idx}
-                className="flex items-start gap-[10px] text-[14.5px] leading-[1.48] text-[var(--tx)]"
+                style={{ '--stagger': idx } as React.CSSProperties}
+                className="anim-stagger-item flex items-start gap-[10px] text-[14.5px] leading-[1.48] text-[var(--tx)]"
               >
                 <Check
                   aria-hidden="true"
@@ -659,13 +694,14 @@ function MatchCard({
         {/* Quiet Eligibility Note */}
         {item.watch && (
           <p
-            className="m-0 mb-[16px] rounded-[12px] px-[14px] py-[10px] text-[13.5px] leading-[1.45]"
+            className="m-0 mb-[16px] flex items-start gap-[8px] rounded-[12px] px-[13px] py-[10px] text-[13.5px] leading-[1.45]"
             style={{
               backgroundColor: 'var(--warn-bg)',
               color: 'var(--warn-tx)',
             }}
           >
-            Note: {item.watch}
+            <Info aria-hidden="true" className="mt-[2px] h-[15px] w-[15px] shrink-0 opacity-85" />
+            <span>{item.watch}</span>
           </p>
         )}
 
@@ -711,16 +747,20 @@ function MatchCard({
           <button
             type="button"
             onClick={() => onSkip(item)}
-            className="min-h-[50px] flex-1 cursor-pointer rounded-[13px] border border-[var(--bd)] bg-transparent px-[16px] py-[12px] text-[15px] font-semibold text-[var(--tx)] transition-colors hover:bg-[var(--s2)] active:scale-[0.98]"
+            className="vigil-press min-h-[50px] flex-1 cursor-pointer rounded-[13px] border border-[var(--bd)] bg-transparent px-[16px] py-[12px] text-[15px] font-semibold text-[var(--tx)] hover:bg-[var(--s2)]"
           >
             Skip
           </button>
           <button
             type="button"
             onClick={() => onApply(item)}
-            className="min-h-[50px] flex-[2] cursor-pointer rounded-[13px] border-0 bg-[var(--pr)] px-[16px] py-[12px] text-[15px] font-semibold text-[var(--pt)] transition-opacity hover:opacity-92 active:scale-[0.98]"
+            className="group vigil-press inline-flex min-h-[50px] flex-[2] cursor-pointer items-center justify-center gap-[6px] rounded-[13px] border-0 bg-[var(--pr)] px-[16px] py-[12px] text-[15px] font-semibold text-[var(--pt)] hover:opacity-92"
           >
-            Prepare application
+            <span>Prepare application</span>
+            <ArrowRight
+              aria-hidden="true"
+              className="h-[16px] w-[16px] transition-transform duration-150 group-hover:translate-x-[2px]"
+            />
           </button>
         </div>
       </article>

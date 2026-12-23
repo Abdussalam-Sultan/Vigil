@@ -111,16 +111,17 @@ export function QueueDrawer({
           </div>
         ) : (
           <div className="flex flex-col gap-[8px]">
-            {items.map((item) => {
+            {items.map((item, idx) => {
               const days = daysUntil(item.deadline);
               const isCurrent = item.id === activeId;
               return (
                 <div
                   key={item.id}
-                  className={`rounded-[18px] border-[1.5px] p-[14px] transition-colors duration-150 ${
+                  style={{ '--stagger': idx } as React.CSSProperties}
+                  className={`anim-stagger-item rounded-[18px] border p-[14px] transition-colors duration-150 ${
                     isCurrent
                       ? 'border-[var(--pr)] bg-[var(--pl)]/35'
-                      : 'border-[var(--bd)] bg-[var(--bg)]'
+                      : 'border-[var(--bd)]/80 bg-[var(--bg)]'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-[10px]">
@@ -151,7 +152,7 @@ export function QueueDrawer({
                           onSelectFront(item.id);
                           handleClose();
                         }}
-                        className="flex-1 cursor-pointer rounded-[12px] border-0 bg-[var(--pr)] px-[12px] py-[8px] text-[13px] font-semibold text-[var(--pt)] transition-all duration-150 hover:opacity-95 active:scale-[0.97]"
+                        className="vigil-press min-h-[42px] flex-1 cursor-pointer rounded-[12px] border-0 bg-[var(--pr)] px-[12px] py-[8px] text-[13px] font-semibold text-[var(--pt)] hover:opacity-92"
                       >
                         Review next
                       </button>
@@ -159,7 +160,7 @@ export function QueueDrawer({
                     <button
                       type="button"
                       onClick={() => onSkip(item)}
-                      className="cursor-pointer rounded-[12px] border-0 bg-[var(--s2)] px-[12px] py-[8px] text-[13px] font-semibold text-[var(--tx)] transition-all duration-150 hover:opacity-90 active:scale-[0.97]"
+                      className="vigil-press min-h-[42px] cursor-pointer rounded-[12px] border-0 bg-[var(--s2)] px-[14px] py-[8px] text-[13px] font-semibold text-[var(--tx)] hover:opacity-90"
                     >
                       Skip
                     </button>

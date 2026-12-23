@@ -115,9 +115,12 @@ export function AddUrlSheet({
       setAmount(opportunity.amount === 'See site' ? '' : opportunity.amount);
       setDeadline(opportunity.deadline || '');
       setExtractStatus(
-        fetchMethod === 'direct_html'
-          ? 'Details extracted from the public announcement.'
-          : 'Details extracted from the live announcement page.'
+        opportunity.formNotice ||
+          (opportunity.formScanStatus === 'js_challenge'
+            ? 'This site uses a browser security checkpoint. Save it now, then use Scan in browser (Playwright) or open the link directly.'
+            : fetchMethod === 'direct_html'
+              ? 'Details extracted from the public announcement.'
+              : 'Details extracted from the live announcement page.')
       );
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
@@ -319,7 +322,7 @@ export function AddUrlSheet({
               type="date"
               value={deadline}
               onChange={(e) => setDeadline(e.target.value)}
-              className="w-full rounded-[14px] border-[1.5px] border-transparent bg-[var(--bg)] px-[14px] py-[13px] text-[16px] text-[var(--tx)] transition-colors focus:border-[var(--pr)] focus:bg-[var(--s)] focus:outline-none"
+              className="vigil-input"
             />
           </div>
         </div>

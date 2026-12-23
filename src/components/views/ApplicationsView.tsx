@@ -1,8 +1,18 @@
-import { useMemo, useState } from 'react';
-import { ChevronRight, Plus, SlidersHorizontal, X } from 'lucide-react';
+import { useMemo, useState, type CSSProperties } from 'react';
+import {
+  AlertCircle,
+  Archive,
+  ArrowLeft,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  Inbox,
+  Plus,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import {
   APPLICATION_DEADLINE_FILTERS,
-  APPLICATION_FILTERS,
   APPLICATION_SORTS,
   STATUS_LABELS,
 } from '../../constants/vigil';
@@ -14,6 +24,7 @@ import type {
 } from '../../types/vigil';
 import { daysUntil } from '../../utils/vigil';
 import { ClearableInput } from '../ui/ClearableInput';
+import { CustomSelect } from '../ui/CustomSelect';
 
 interface ApplicationsViewProps {
   items: Opportunity[];
@@ -27,15 +38,55 @@ type DeadlineFilterKey = 'all' | 'soon' | 'open' | 'rolling' | 'closed';
 interface SectionDef {
   key: OpportunityStatus;
   title: string;
+  Icon: typeof AlertCircle;
+  tone: string;
   filter: (item: Opportunity) => boolean;
 }
 
 const SECTIONS: SectionDef[] = [
-  { key: 'need', title: 'Needs you', filter: (i) => i.st === 'need' },
-  { key: 'ready', title: 'Ready to submit', filter: (i) => i.st === 'ready' || i.st === 'busy' },
-  { key: 'done', title: 'Submitted', filter: (i) => i.st === 'done' },
-  { key: 'new', title: 'Waiting', filter: (i) => i.st === 'new' },
-  { key: 'skip', title: 'Skipped', filter: (i) => i.st === 'skip' },
+  {
+    key: 'need',
+    title: 'Needs you',
+    Icon: AlertCircle,
+    tone: 'text-[var(--am)]',
+    filter: (i) => i.st === 'need',
+  },
+  {
+    key: 'ready',
+    title: 'Ready to submit',
+    Icon: CheckCircle2,
+    tone: 'text-[var(--pr)]',
+    filter: (i) => i.st === 'ready' || i.st === 'busy',
+  },
+  {
+    key: 'done',
+    title: 'Submitted',
+    Icon: Archive,
+    tone: 'text-[var(--mu)]',
+    filter: (i) => i.st === 'done',
+  },
+  {
+    key: 'new',
+    title: 'Waiting',
+    Icon: Inbox,
+    tone: 'text-[var(--mu)]',
+    filter: (i) => i.st === 'new',
+  },
+  {
+    key: 'skip',
+    title: 'Skipped',
+    Icon: Clock,
+    tone: 'text-[var(--mu)]',
+    filter: (i) => i.st === 'skip',
+  },
+];
+
+const FIT_OPTIONS = [
+  { value: 0, label: 'Any score' },
+  { value: 65, label: '65%+ fit' },
+  { value: 75, label: '75%+ fit' },
+  { value: 85, label: '85%+ fit' },
+  { value: 90, label: '90%+ fit' },
 ];
 
 function normalizeCategory(raw?: string): string {
@@ -81,7 +132,6 @@ function matchesQuery(item: Opportunity, rawQuery: string): boolean {
 function compareDeadlines(a: Opportunity, b: Opportunity): number {
   const da = daysUntil(a.deadline);
   const db = daysUntil(b.deadline);
-  // Open upcoming (0) -> Rolling/check site (1) -> Closed (2)
   const rank = (d: number | null) => (d !== null && d >= 0 ? 0 : d === null ? 1 : 2);
   const ra = rank(da);
   const rb = rank(db);
@@ -97,8 +147,8 @@ export function ApplicationsView({
   onOpen,
   onOpenAddUrl,
 }: ApplicationsViewProps) {
+  const [activeSection, setActiveSection] = useState<OpportunityStatus | null>(null);
   const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | OpportunityStatus>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [deadlineFilter, setDeadlineFilter] = useState<DeadlineFilterKey>('all');
   const [minFit, setMinFit] = useState<number>(0);
@@ -123,7 +173,24 @@ export function ApplicationsView({
     return Array.from(seen).sort((a, b) => a.localeCompare(b));
   }, [items]);
 
-  // Base filtered list (excluding status) so status tab counts stay accurate for active search/category/deadline/fit
+  const categoryOptions = useMemo(
+    () => [
+      { value: 'all', label: 'All categories' },
+      ...categories.map((cat) => ({ value: cat, label: cat })),
+    ],
+    [categories]
+  );
+
+  const deadlineOptions = useMemo(
+    () => APPLICATION_DEADLINE_FILTERS.map((opt) => ({ value: opt.key, label: opt.label })),
+    []
+  );
+
+  const sortOptions = useMemo(
+    () => APPLICATION_SORTS.map((opt) => ({ value: opt.key, label: opt.label })),
+    []
+  );
+
   const baseMatched = useMemo(() => {
     return items.filter((item) => {
       if (!matchesQuery(item, query)) return false;
@@ -139,15 +206,6 @@ export function ApplicationsView({
     });
   }, [items, query, categoryFilter, deadlineFilter, minFit]);
 
-  const counts = useMemo(() => {
-    const map: Record<string, number> = { all: baseMatched.length };
-    baseMatched.forEach((item) => {
-      const key = item.st === 'busy' ? 'ready' : item.st;
-      map[key] = (map[key] || 0) + 1;
-    });
-    return map;
-  }, [baseMatched]);
-
   const sortList = (list: Opportunity[]) => {
     const copy = [...list];
     if (sortBy === 'match') {
@@ -162,375 +220,380 @@ export function ApplicationsView({
     return copy.sort(compareDeadlines);
   };
 
-  const filtered = useMemo(() => {
-    const byStatus =
-      statusFilter === 'all'
-        ? baseMatched
-        : baseMatched.filter((item) =>
-            statusFilter === 'ready'
-              ? item.st === 'ready' || item.st === 'busy'
-              : item.st === statusFilter
-          );
-    return sortList(byStatus);
-  }, [baseMatched, statusFilter, sortBy]);
-
   const activeAdvancedCount =
     (categoryFilter !== 'all' ? 1 : 0) +
     (deadlineFilter !== 'all' ? 1 : 0) +
     (minFit > 0 ? 1 : 0);
-  const isFiltered =
-    statusFilter !== 'all' || query.trim().length > 0 || activeAdvancedCount > 0;
+  const isFiltering = query.trim().length > 0 || activeAdvancedCount > 0;
 
   const clearAllFilters = () => {
     setQuery('');
-    setStatusFilter('all');
     setCategoryFilter('all');
     setDeadlineFilter('all');
     setMinFit(0);
   };
 
-  const populatedSections = useMemo(() => {
-    if (statusFilter !== 'all') {
-      const label =
-        APPLICATION_FILTERS.find((f) => f.key === statusFilter)?.label || 'Results';
-      return filtered.length > 0
-        ? [{ title: `${label} (${filtered.length})`, list: filtered }]
-        : [];
-    }
-    return SECTIONS.map((sec) => ({
-      title: sec.title,
-      list: sortList(baseMatched.filter(sec.filter)),
-    })).filter((sec) => sec.list.length > 0);
-  }, [baseMatched, filtered, statusFilter, sortBy]);
+  const sectionSummaries = useMemo(() => {
+    return SECTIONS.map((sec) => {
+      const list = sortList(baseMatched.filter(sec.filter));
+      const dueSoon = list.filter((item) => {
+        const d = daysUntil(item.deadline);
+        return d !== null && d >= 0 && d <= 14;
+      }).length;
+      return { ...sec, list, dueSoon };
+    }).filter((sec) => sec.list.length > 0);
+  }, [baseMatched, sortBy]);
 
-  return (
-    <div className="anim-fade-up">
-      <div className="mb-[18px] flex items-end justify-between gap-[12px]">
-        <div>
-          <h1 className="font-display mb-[4px] text-[28px] font-bold tracking-[-0.025em] sm:text-[32px]">
-            Applications
-          </h1>
-          <p className="m-0 text-[14.5px] text-[var(--mu)]">
-            Track drafts, deadlines, and automated portal runs.
-          </p>
+  const currentSectionDef = activeSection
+    ? SECTIONS.find((s) => s.key === activeSection) || null
+    : null;
+
+  const currentSectionItems = useMemo(() => {
+    if (!currentSectionDef) return [];
+    return sortList(baseMatched.filter(currentSectionDef.filter));
+  }, [baseMatched, currentSectionDef, sortBy]);
+
+  const renderToolbar = () => (
+    <div className="mb-[16px]">
+      <div className="flex items-center gap-[8px]">
+        <div className="min-w-0 flex-1">
+          <ClearableInput
+            value={query}
+            onChange={setQuery}
+            placeholder="Search applications…"
+            ariaLabel="Search applications"
+          />
         </div>
         <button
           type="button"
-          onClick={onOpenAddUrl}
-          className="inline-flex min-h-[42px] cursor-pointer items-center gap-[5px] rounded-[12px] border-0 bg-[var(--pr)] px-[14px] py-[9px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap shrink-0 transition-opacity hover:opacity-92 active:scale-[0.97] lg:hidden"
+          onClick={() => setShowMoreFilters((v) => !v)}
+          aria-expanded={showMoreFilters}
+          className={`vigil-press inline-flex min-h-[42px] cursor-pointer items-center gap-[6px] rounded-[10px] border px-[12px] text-[13.5px] font-medium whitespace-nowrap shrink-0 ${
+            showMoreFilters || activeAdvancedCount > 0
+              ? 'border-[var(--pr)] bg-[var(--pl)] text-[var(--pr)]'
+              : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--bd-strong)]'
+          }`}
         >
-          <Plus className="h-[16px] w-[16px]" strokeWidth={2.4} />
+          <SlidersHorizontal className="h-[15px] w-[15px]" />
+          <span className="hidden sm:inline">Filters</span>
+          {activeAdvancedCount > 0 && (
+            <span className="tabular-nums text-[12px]">({activeAdvancedCount})</span>
+          )}
+        </button>
+        <CustomSelect
+          value={sortBy}
+          onChange={setSortBy}
+          options={sortOptions}
+          ariaLabel="Sort applications"
+          align="right"
+          className="w-[144px] shrink-0 sm:w-[164px]"
+        />
+      </div>
+
+      {showMoreFilters && (
+        <div className="vigil-card anim-panel-in mt-[10px] rounded-[14px] p-[14px]">
+          <div className="mb-[12px] flex items-center justify-between gap-[8px]">
+            <span className="text-[12.5px] font-semibold text-[var(--tx)]">
+              Filters
+            </span>
+            <div className="flex items-center gap-[10px]">
+              {isFiltering && (
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--pr)] hover:underline"
+                >
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowMoreFilters(false)}
+                aria-label="Close filters"
+                className="flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+              >
+                <X className="h-[14px] w-[14px]" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-3">
+            <div>
+              <label className="mb-[5px] block text-[12px] font-medium text-[var(--mu)]">
+                Category
+              </label>
+              <CustomSelect
+                value={categoryFilter}
+                onChange={setCategoryFilter}
+                options={categoryOptions}
+                ariaLabel="Filter by category"
+                size="sm"
+              />
+            </div>
+
+            <div>
+              <label className="mb-[5px] block text-[12px] font-medium text-[var(--mu)]">
+                Deadline
+              </label>
+              <CustomSelect
+                value={deadlineFilter}
+                onChange={(val) => setDeadlineFilter(val as DeadlineFilterKey)}
+                options={deadlineOptions}
+                ariaLabel="Filter by deadline"
+                size="sm"
+              />
+            </div>
+
+            <div>
+              <label className="mb-[5px] block text-[12px] font-medium text-[var(--mu)]">
+                Minimum fit
+              </label>
+              <CustomSelect
+                value={minFit}
+                onChange={setMinFit}
+                options={FIT_OPTIONS}
+                ariaLabel="Filter by minimum fit score"
+                size="sm"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const renderItemList = (list: Opportunity[]) => (
+    <div className="vigil-card overflow-hidden rounded-[14px]">
+      {list.map((item, idx) => {
+        const days = daysUntil(item.deadline);
+        const isReady = item.st === 'ready';
+        const isNeed = item.st === 'need';
+        const isUrgent = days !== null && days >= 0 && days <= 14;
+        const isClosed = days !== null && days < 0;
+        const job = jobsByOppId.get(item.id);
+        const statusColor = isReady
+          ? 'text-[var(--pr)]'
+          : isNeed
+            ? 'text-[var(--am)]'
+            : 'text-[var(--mu)]';
+
+        return (
+          <button
+            key={item.id}
+            type="button"
+            style={{ '--stagger': idx } as CSSProperties}
+            onClick={() => onOpen(item)}
+            className={`group anim-stagger-item flex min-h-[68px] w-full cursor-pointer items-center gap-[12px] border-0 bg-transparent px-[16px] py-[13px] text-left transition-colors duration-150 hover:bg-[var(--s2)]/65 ${
+              idx < list.length - 1 ? 'border-b border-[var(--bd)]' : ''
+            }`}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-baseline justify-between gap-[10px]">
+                <h3 className="font-display truncate text-[15px] font-semibold text-[var(--tx)] transition-colors group-hover:text-[var(--pr)]">
+                  {item.title}
+                </h3>
+                {item.match ? (
+                  <span className="tabular-nums shrink-0 text-[12.5px] font-semibold text-[var(--pr)]">
+                    {Number(item.match)}%
+                  </span>
+                ) : null}
+              </div>
+              <p className="m-0 mt-[2px] truncate text-[13px] text-[var(--mu)]">
+                {item.provider}
+                {item.category ? ` · ${item.category}` : ''}
+                {days !== null && (
+                  <span
+                    className={`tabular-nums ${
+                      isUrgent ? 'font-medium text-[var(--rd)]' : isClosed ? 'opacity-65' : ''
+                    }`}
+                  >
+                    {' · '}
+                    {isClosed ? 'Closed' : `${days}d left`}
+                  </span>
+                )}
+              </p>
+              {job && (
+                <p
+                  className={`m-0 mt-[3px] text-[12px] font-medium ${
+                    job.status === 'action_needed' || job.status === 'error'
+                      ? 'text-[var(--warn-tx)]'
+                      : 'text-[var(--pr)]'
+                  }`}
+                >
+                  {job.status === 'ready_for_review'
+                    ? `Filled ${job.report?.filledCount || 0} — review`
+                    : job.status === 'action_needed'
+                      ? 'Needs login/check'
+                      : job.status === 'error'
+                        ? 'Run failed'
+                        : job.status === 'completed'
+                          ? 'Submitted'
+                          : job.status === 'running'
+                            ? 'Filling form…'
+                            : `Scheduled ${new Date(job.scheduledFor).toLocaleDateString([], {
+                                month: 'short',
+                                day: 'numeric',
+                              })}`}
+                </p>
+              )}
+              {!activeSection && !job && (
+                <p className={`m-0 mt-[3px] text-[12px] font-medium ${statusColor}`}>
+                  {STATUS_LABELS[item.st]}
+                </p>
+              )}
+            </div>
+            <ChevronRight className="h-[16px] w-[16px] shrink-0 text-[var(--mu)]/55 transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  // Drill-down section sub-page
+  if (currentSectionDef) {
+    return (
+      <div key={`section-${currentSectionDef.key}`} className="anim-subpage-in mx-auto max-w-[780px]">
+        <div className="mb-[14px]">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSection(null);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="vigil-press mb-[10px] inline-flex min-h-[34px] cursor-pointer items-center gap-[5px] border-0 bg-transparent p-0 text-[13.5px] font-medium text-[var(--mu)] hover:text-[var(--tx)]"
+          >
+            <ArrowLeft className="h-[15px] w-[15px]" />
+            <span>Applications</span>
+          </button>
+          <div className="flex items-baseline justify-between gap-[12px]">
+            <h1 className="font-display text-[26px] font-bold tracking-[-0.025em] text-[var(--tx)] sm:text-[28px]">
+              {currentSectionDef.title}
+            </h1>
+            <span className="tabular-nums text-[13.5px] font-medium text-[var(--mu)]">
+              {currentSectionItems.length}
+            </span>
+          </div>
+        </div>
+
+        {renderToolbar()}
+
+        {currentSectionItems.length === 0 ? (
+          <div className="vigil-card rounded-[14px] px-[22px] py-[38px] text-center">
+            <p className="m-0 mb-[14px] text-[14px] text-[var(--mu)]">
+              No matching items in {currentSectionDef.title}.
+            </p>
+            {isFiltering ? (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="vigil-press min-h-[40px] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)]"
+              >
+                Clear filters
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setActiveSection(null)}
+                className="vigil-press min-h-[40px] cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[16px] text-[13.5px] font-semibold text-[var(--tx)]"
+              >
+                Back
+              </button>
+            )}
+          </div>
+        ) : (
+          renderItemList(currentSectionItems)
+        )}
+      </div>
+    );
+  }
+
+  // Main Applications directory (sections collapsed into navigable rows)
+  return (
+    <div className="mx-auto max-w-[780px]">
+      <div className="mb-[18px] flex items-center justify-between gap-[12px]">
+        <h1 className="font-display text-[28px] font-bold tracking-[-0.025em] text-[var(--tx)] sm:text-[30px]">
+          Applications
+        </h1>
+        <button
+          type="button"
+          onClick={onOpenAddUrl}
+          className="vigil-press inline-flex min-h-[40px] cursor-pointer items-center gap-[5px] rounded-[10px] border-0 bg-[var(--pr)] px-[14px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap shrink-0 lg:hidden"
+        >
+          <Plus className="h-[15px] w-[15px]" strokeWidth={2.4} />
           Add link
         </button>
       </div>
 
-      {/* Accurate Search, Sort & Filter Toolbar */}
-      {items.length > 0 && (
-        <div className="mb-[18px]">
-          <div className="flex items-center gap-[8px]">
-            <div className="min-w-0 flex-1">
-              <ClearableInput
-                value={query}
-                onChange={setQuery}
-                placeholder="Search title, provider, category, or fit…"
-                ariaLabel="Search applications"
-                className="border-[var(--bd)] bg-[var(--s)] py-[10px] text-[14.5px]"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowMoreFilters((v) => !v)}
-              aria-expanded={showMoreFilters}
-              className={`inline-flex min-h-[44px] cursor-pointer items-center gap-[6px] rounded-[12px] border px-[12px] text-[13.5px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                showMoreFilters || activeAdvancedCount > 0
-                  ? 'border-[var(--pr)] bg-[var(--pl)]/55 text-[var(--pr)]'
-                  : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:bg-[var(--s2)]/70'
-              }`}
-            >
-              <SlidersHorizontal className="h-[15px] w-[15px]" />
-              <span className="hidden sm:inline">Filters</span>
-              {activeAdvancedCount > 0 && (
-                <span className="tabular-nums text-[12px]">({activeAdvancedCount})</span>
-              )}
-            </button>
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as ApplicationSort)}
-              aria-label="Sort applications"
-              className="min-h-[44px] max-w-[126px] cursor-pointer rounded-[12px] border border-[var(--bd)] bg-[var(--s)] px-[10px] py-[9px] text-[13.5px] font-medium text-[var(--tx)] focus:border-[var(--pr)] focus:outline-none sm:max-w-none sm:min-w-[156px] sm:px-[12px]"
-            >
-              {APPLICATION_SORTS.map((opt) => (
-                <option key={opt.key} value={opt.key}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Expandable Category, Deadline & Fit Filters */}
-          {showMoreFilters && (
-            <div className="mt-[10px] rounded-[18px] border border-[var(--bd)] bg-[var(--s)] p-[14px] anim-fade-up">
-              <div className="mb-[10px] flex items-center justify-between gap-[8px]">
-                <span className="text-[12.5px] font-semibold text-[var(--tx)]">
-                  Refine results
-                </span>
-                <div className="flex items-center gap-[10px]">
-                  {isFiltered && (
-                    <button
-                      type="button"
-                      onClick={clearAllFilters}
-                      className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-semibold text-[var(--pr)] hover:underline"
-                    >
-                      Reset all
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setShowMoreFilters(false)}
-                    aria-label="Close filters"
-                    className="flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--bg)] text-[var(--mu)] hover:text-[var(--tx)]"
-                  >
-                    <X className="h-[14px] w-[14px]" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-[10px] sm:grid-cols-3">
-                <div>
-                  <label className="mb-[4px] block text-[12px] font-medium text-[var(--mu)]">
-                    Category
-                  </label>
-                  <select
-                    value={categoryFilter}
-                    onChange={(e) => setCategoryFilter(e.target.value)}
-                    aria-label="Filter by category"
-                    className="min-h-[40px] w-full cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--bg)] px-[10px] text-[13.5px] text-[var(--tx)] focus:border-[var(--pr)] focus:outline-none"
-                  >
-                    <option value="all">All categories</option>
-                    {categories.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-[4px] block text-[12px] font-medium text-[var(--mu)]">
-                    Deadline
-                  </label>
-                  <select
-                    value={deadlineFilter}
-                    onChange={(e) => setDeadlineFilter(e.target.value as DeadlineFilterKey)}
-                    aria-label="Filter by deadline"
-                    className="min-h-[40px] w-full cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--bg)] px-[10px] text-[13.5px] text-[var(--tx)] focus:border-[var(--pr)] focus:outline-none"
-                  >
-                    {APPLICATION_DEADLINE_FILTERS.map((opt) => (
-                      <option key={opt.key} value={opt.key}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-[4px] block text-[12px] font-medium text-[var(--mu)]">
-                    Minimum fit
-                  </label>
-                  <select
-                    value={minFit}
-                    onChange={(e) => setMinFit(Number(e.target.value))}
-                    aria-label="Filter by minimum fit score"
-                    className="min-h-[40px] w-full cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--bg)] px-[10px] text-[13.5px] text-[var(--tx)] focus:border-[var(--pr)] focus:outline-none"
-                  >
-                    <option value={0}>Any score</option>
-                    <option value={65}>65%+ fit</option>
-                    <option value={75}>75%+ fit</option>
-                    <option value={85}>85%+ fit</option>
-                    <option value={90}>90%+ fit</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Status Segmented Filter Strip with Accurate Live Counts */}
-          <div className="mt-[10px] flex items-center justify-between gap-[10px]">
-            <div className="no-scrollbar -mx-[16px] flex flex-1 gap-[6px] overflow-x-auto px-[16px] pb-[2px] lg:mx-0 lg:px-0">
-              {APPLICATION_FILTERS.map((opt) => {
-                const count = counts[opt.key] || 0;
-                const active = statusFilter === opt.key;
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setStatusFilter(opt.key)}
-                    aria-pressed={active}
-                    className={`min-h-[36px] cursor-pointer whitespace-nowrap shrink-0 rounded-[10px] border px-[12px] py-[6px] text-[13px] font-semibold transition-colors ${
-                      active
-                        ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)]'
-                        : 'border-[var(--bd)] bg-[var(--s)] text-[var(--mu)] hover:text-[var(--tx)]'
-                    }`}
-                  >
-                    {opt.label}
-                    <span
-                      className={`tabular-nums ml-[5px] ${
-                        active ? 'text-[var(--pt)]/75' : 'text-[var(--mu)]/70'
-                      }`}
-                    >
-                      {count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {isFiltered && (
-              <button
-                type="button"
-                onClick={clearAllFilters}
-                className="hidden cursor-pointer whitespace-nowrap shrink-0 border-0 bg-transparent px-[4px] py-[6px] text-[13px] font-semibold text-[var(--pr)] hover:underline sm:inline-block"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+      {items.length > 0 && renderToolbar()}
 
       {items.length === 0 ? (
-        <div className="vigil-card rounded-[24px] border border-[var(--bd)]/70 px-[24px] py-[44px] text-center">
-          <h2 className="font-display mb-[6px] text-[19px] font-bold text-[var(--tx)]">
+        <div className="vigil-card rounded-[14px] px-[24px] py-[44px] text-center">
+          <h2 className="font-display mb-[6px] text-[18px] font-bold text-[var(--tx)]">
             No applications yet
           </h2>
           <p className="m-0 mb-[18px] text-[14px] text-[var(--mu)]">
-            Prepare a match on Today or paste any official scholarship link.
+            Prepare a match on Today or add an official link.
           </p>
           <button
             type="button"
             onClick={onOpenAddUrl}
-            className="min-h-[44px] cursor-pointer rounded-[12px] border border-[var(--bd)] bg-[var(--s)] px-[18px] py-[10px] text-[14px] font-semibold text-[var(--tx)] hover:bg-[var(--s2)]"
+            className="vigil-press min-h-[42px] cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[18px] text-[13.5px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
           >
-            Paste a link
+            Add link
           </button>
         </div>
-      ) : populatedSections.length === 0 ? (
-        <div className="vigil-card rounded-[24px] border border-[var(--bd)]/70 px-[22px] py-[38px] text-center">
-          <h2 className="font-display mb-[5px] text-[18px] font-bold text-[var(--tx)]">
-            No matching applications
-          </h2>
-          <p className="m-0 mb-[16px] text-[14px] text-[var(--mu)]">
-            Try clearing your search or widening one of your filters.
-          </p>
-          <button
-            type="button"
-            onClick={clearAllFilters}
-            className="min-h-[42px] cursor-pointer rounded-[11px] border-0 bg-[var(--pr)] px-[18px] py-[9px] text-[13.5px] font-semibold text-[var(--pt)]"
-          >
-            Clear all filters
-          </button>
-        </div>
+      ) : isFiltering ? (
+        baseMatched.length === 0 ? (
+          <div className="vigil-card rounded-[14px] px-[22px] py-[38px] text-center">
+            <p className="m-0 mb-[14px] text-[14px] text-[var(--mu)]">
+              No matching applications.
+            </p>
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="vigil-press min-h-[40px] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)]"
+            >
+              Clear filters
+            </button>
+          </div>
+        ) : (
+          renderItemList(sortList(baseMatched))
+        )
       ) : (
-        populatedSections.map((sec) => (
-          <section key={sec.title} className="mb-[22px]">
-            <div className="mx-[4px] mb-[8px] flex items-baseline justify-between gap-[8px]">
-              <h2 className="font-display text-[13.5px] font-semibold text-[var(--mu)]">
-                {sec.title}
-              </h2>
-              <span className="tabular-nums text-[12px] text-[var(--mu)]">
-                {sec.list.length} item{sec.list.length === 1 ? '' : 's'}
-              </span>
-            </div>
-            <div className="vigil-card overflow-hidden rounded-[20px] border border-[var(--bd)]/70 lg:grid lg:grid-cols-2 lg:gap-[12px] lg:overflow-visible lg:border-0 lg:bg-transparent lg:shadow-none">
-              {sec.list.map((item, idx) => {
-                const days = daysUntil(item.deadline);
-                const isReady = item.st === 'ready';
-                const isNeed = item.st === 'need';
-                const isUrgent = days !== null && days >= 0 && days <= 14;
-                const isClosed = days !== null && days < 0;
-                const job = jobsByOppId.get(item.id);
-                const statusColor = isReady
-                  ? 'text-[var(--pr)]'
-                  : isNeed
-                    ? 'text-[var(--warn-tx)]'
-                    : 'text-[var(--mu)]';
-
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onOpen(item)}
-                    className={`flex min-h-[72px] w-full cursor-pointer items-center gap-[12px] border-0 bg-transparent px-[18px] py-[14px] text-left transition-colors duration-150 hover:bg-[var(--bg)]/60 active:bg-[var(--bg)] lg:rounded-[18px] lg:border lg:border-[var(--bd)]/70 lg:bg-[var(--s)] lg:hover:border-[var(--pr)]/40 ${
-                      idx < sec.list.length - 1
-                        ? 'border-b border-[var(--bd)] lg:border-b'
-                        : ''
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-baseline justify-between gap-[8px]">
-                        <h3 className="font-display truncate text-[15.5px] font-bold text-[var(--tx)]">
-                          {item.title}
-                        </h3>
-                        {item.match ? (
-                          <span className="tabular-nums shrink-0 text-[13px] font-semibold text-[var(--pr)]">
-                            {Number(item.match)}%
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="m-0 mt-[3px] truncate text-[13px] text-[var(--mu)]">
-                        {item.provider}
-                        {item.category ? ` · ${item.category}` : ''}
-                        {days !== null && (
-                          <span
-                            className={`tabular-nums ${
-                              isUrgent
-                                ? 'font-medium text-[var(--rd)]'
-                                : isClosed
-                                  ? 'text-[var(--mu)]/70'
-                                  : ''
-                            }`}
-                          >
-                            {' · '}
-                            {isClosed ? 'Closed' : `${days}d left`}
-                          </span>
-                        )}
-                      </p>
-                      <p className="m-0 mt-[4px] text-[12px] font-semibold">
-                        <span className={statusColor}>{STATUS_LABELS[item.st]}</span>
-                        {job && (
-                          <span
-                            className={`font-medium ${
-                              job.status === 'action_needed' || job.status === 'error'
-                                ? 'text-[var(--warn-tx)]'
-                                : 'text-[var(--pr)]'
-                            }`}
-                          >
-                            {' · '}
-                            {job.status === 'ready_for_review'
-                              ? `Filled ${job.report?.filledCount || 0} — review`
-                              : job.status === 'action_needed'
-                                ? 'Needs login/check'
-                                : job.status === 'error'
-                                  ? 'Run failed — retry'
-                                  : job.status === 'completed'
-                                    ? 'Submitted'
-                                    : job.status === 'running'
-                                      ? 'Filling form…'
-                                      : `Run ${new Date(job.scheduledFor).toLocaleDateString([], {
-                                          month: 'short',
-                                          day: 'numeric',
-                                        })}`}
-                          </span>
-                        )}
-                      </p>
-                    </div>
-                    <ChevronRight className="h-[17px] w-[17px] shrink-0 text-[var(--mu)]/60" />
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        ))
+        <div className="vigil-card overflow-hidden rounded-[14px]">
+          {sectionSummaries.map(({ key, title, Icon, tone, list, dueSoon }, idx) => (
+            <button
+              key={key}
+              type="button"
+              style={{ '--stagger': idx } as CSSProperties}
+              onClick={() => {
+                setActiveSection(key);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`group anim-stagger-item flex min-h-[60px] w-full cursor-pointer items-center justify-between gap-[12px] border-0 bg-transparent px-[18px] py-[14px] text-left transition-colors duration-150 hover:bg-[var(--s2)]/65 ${
+                idx < sectionSummaries.length - 1 ? 'border-b border-[var(--bd)]' : ''
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-[12px]">
+                <Icon className={`h-[17px] w-[17px] shrink-0 ${tone}`} strokeWidth={2} />
+                <span className="font-display truncate text-[15.5px] font-semibold text-[var(--tx)] transition-colors group-hover:text-[var(--pr)]">
+                  {title}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-[10px]">
+                {dueSoon > 0 && (
+                  <span className="tabular-nums text-[12px] font-medium text-[var(--rd)]">
+                    {dueSoon} due soon
+                  </span>
+                )}
+                <span className="tabular-nums text-[13.5px] font-medium text-[var(--mu)]">
+                  {list.length}
+                </span>
+                <ChevronRight className="h-[16px] w-[16px] text-[var(--mu)]/55 transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
+              </div>
+            </button>
+          ))}
+        </div>
       )}
     </div>
   );

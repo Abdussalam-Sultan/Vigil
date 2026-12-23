@@ -17,9 +17,16 @@ import {
 import {
   extractOpportunityFromUrl,
   generateTailoredApplicationPack,
+  inspectOpportunityForm,
   isScanRunning,
   runDiscoveryScan,
 } from './server/discovery.ts';
+import {
+  deleteStoredDocument,
+  getStoredDocumentFile,
+  listStoredDocuments,
+  saveStoredDocument,
+} from './server/files.ts';
 import { formatGeminiError } from './server/gemini.ts';
 import { startDiscoveryScheduler } from './server/scheduler.ts';
 import { CURATED_OFFICIAL_SOURCES } from './server/sources.ts';
@@ -54,6 +61,8 @@ function getClientKey(req: Request, scope: string): string {
 async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
+  // Allow larger base64 payloads strictly on document uploads while keeping other routes lean
+  app.use('/api/documents', express.json({ limit: '12mb' }));
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -255,6 +264,69 @@ async function createServer() {
     }
   });
 
+  app.post('/api/opportunities/inspect-form', async (req: Request, res: Response) => {
+    if (!checkRateLimit(getClientKey(req, 'inspect-form'), 12, 60_000)) {
+      res.status(429).json({
+        error: 'Too many form checks in a short time. Please wait a minute.',
+        code: 'RATE_LIMIT',
+      });
+      return;
+    }
+
+    try {
+      const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      if (!url) {
+        res.status(400).json({ error: 'URL is required.' });
+        return;
+      }
+      const result = await inspectOpportunityForm(url);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Could not inspect that application form.',
+      });
+    }
+  });
+
+  // --- Uploaded Document Storage (for real Playwright file attachment) ---
+  app.get('/api/documents', (_req: Request, res: Response) => {
+    res.json({ documents: listStoredDocuments() });
+  });
+
+  app.post('/api/documents', (req: Request, res: Response) => {
+    if (!checkRateLimit(getClientKey(req, 'docs-upload'), 25, 60_000)) {
+      res.status(429).json({
+        error: 'Too many uploads in a short time. Please wait a minute.',
+        code: 'RATE_LIMIT',
+      });
+      return;
+    }
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const doc = saveStoredDocument({
+        key: typeof body.key === 'string' ? body.key : undefined,
+        label: typeof body.label === 'string' ? body.label : undefined,
+        filename: typeof body.filename === 'string' ? body.filename : undefined,
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+        contentBase64: typeof body.contentBase64 === 'string' ? body.contentBase64 : undefined,
+      });
+      res.status(201).json({ document: doc });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Could not save uploaded document.',
+      });
+    }
+  });
+
+  app.delete('/api/documents/:id', (req: Request, res: Response) => {
+    const ok = deleteStoredDocument(String(req.params.id || ''));
+    if (!ok) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
   app.post('/api/applications/prepare', async (req: Request, res: Response) => {
     if (!checkRateLimit(getClientKey(req, 'prepare'), 8, 60_000)) {
       res.status(429).json({
@@ -380,6 +452,26 @@ async function createServer() {
       return;
     }
     res.json({ ok: true, job: updated });
+  });
+
+  // Bearer-protected real file download for Playwright runner auto-upload
+  app.get('/api/automation/documents/:id', (req: Request, res: Response) => {
+    const auth = verifyAutomationBearer(req.headers.authorization);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.message });
+      return;
+    }
+    const found = getStoredDocumentFile(String(req.params.id || ''));
+    if (!found) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', found.meta.mimeType || 'application/octet-stream');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${found.meta.filename.replace(/"/g, '')}"`
+    );
+    res.sendFile(found.filePath);
   });
 
   if (!isProduction) {

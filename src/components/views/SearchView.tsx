@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
@@ -26,6 +26,7 @@ import type {
 } from '../../types/vigil';
 import { daysUntil, isSafeHttpsUrl } from '../../utils/vigil';
 import { ClearableInput } from '../ui/ClearableInput';
+import { CustomSelect } from '../ui/CustomSelect';
 
 interface SearchViewProps {
   state: VigilState;
@@ -104,35 +105,17 @@ export function SearchView({
   onSetMinMatch,
   onOpenItem,
   onOpenAddUrl,
-  onGoToToday,
   onOpenSources,
 }: SearchViewProps) {
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [libraryFiltersOpen, setLibraryFiltersOpen] = useState(false);
   const [localQuery, setLocalQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | OpportunityStatus>('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
 
   const enabledSourcesCount = state.sources.filter((s) => s.enabled).length;
-  const waitingCount = useMemo(
-    () => state.items.filter((i) => i.st === 'new').length,
-    [state.items]
-  );
-
-  const summaryText = useMemo(() => {
-    const kindsLabel =
-      state.kinds.length === 0
-        ? 'All types'
-        : state.kinds.length <= 2
-          ? state.kinds.join(', ')
-          : `${state.kinds.slice(0, 2).join(', ')} +${state.kinds.length - 2}`;
-    const parts = [
-      kindsLabel,
-      state.level || 'Any level',
-      state.dest.length > 0 ? state.dest.slice(0, 2).join(', ') : 'Anywhere',
-      `${state.minMatch}%+ fit`,
-    ];
-    return parts.join(' · ');
-  }, [state.kinds, state.level, state.dest, state.minMatch]);
+  const activeFilterCount =
+    state.kinds.length + (state.level ? 1 : 0) + state.dest.length;
 
   const categories = useMemo(() => {
     const seen = new Set<string>();
@@ -191,150 +174,154 @@ export function SearchView({
     setCategoryFilter('all');
   };
 
-  const recentRuns = runs.slice(0, 3);
-  const lastRun = recentRuns[0];
+  const lastRun = runs[0];
 
   return (
-    <div className="anim-fade-up">
-      {/* Page Header */}
-      <div className="mb-[20px] flex items-end justify-between gap-[12px]">
-        <div className="min-w-0">
-          <h1 className="font-display mb-[4px] text-[28px] font-bold tracking-[-0.025em] sm:text-[32px]">
-            Search
-          </h1>
-          <p className="m-0 text-[14.5px] text-[var(--mu)]">
-            Find new verified matches anytime, even with items waiting.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={onOpenAddUrl}
-          className="inline-flex min-h-[42px] cursor-pointer items-center gap-[5px] rounded-[12px] border-0 bg-[var(--pr)] px-[14px] py-[9px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap shrink-0 transition-opacity hover:opacity-92 active:scale-[0.97] lg:hidden"
-        >
-          <Plus className="h-[16px] w-[16px]" strokeWidth={2.4} />
-          <span>Add link</span>
-        </button>
-      </div>
-
-      {/* Section 1: Live Discovery from Official Sources */}
-      <section className="vigil-card mb-[24px] rounded-[24px] border border-[var(--bd)]/75 p-[20px] sm:p-[24px]">
-        <div className="mb-[14px] flex items-start justify-between gap-[12px]">
-          <div className="min-w-0">
-            <h2 className="font-display text-[18px] font-bold text-[var(--tx)] sm:text-[20px]">
-              Discover new matches
-            </h2>
-            <p className="m-0 mt-[3px] text-[13.5px] text-[var(--mu)]">
-              {enabledSourcesCount > 0
-                ? `Searches the open web plus ${enabledSourcesCount} saved source${enabledSourcesCount === 1 ? '' : 's'}, skipping duplicates.`
-                : 'Searches the open web for fresh opportunities and skips duplicates.'}
-            </p>
-          </div>
-          {waitingCount > 0 && (
+    <div className="mx-auto max-w-[780px]">
+      {/* Minimal Header */}
+      <div className="mb-[18px] flex items-center justify-between gap-[12px]">
+        <h1 className="font-display m-0 text-[28px] font-bold tracking-[-0.025em] sm:text-[32px]">
+          Search
+        </h1>
+        <div className="flex items-center gap-[8px]">
+          {lastRun?.status === 'error' && (
             <button
               type="button"
-              onClick={onGoToToday}
-              className="hidden cursor-pointer items-center gap-[4px] rounded-[10px] border border-[var(--bd)] bg-transparent px-[10px] py-[6px] text-[12.5px] font-semibold text-[var(--tx)] whitespace-nowrap shrink-0 transition-colors hover:bg-[var(--s2)]/70 sm:inline-flex"
+              onClick={onOpenSources}
+              className="vigil-press inline-flex min-h-[38px] cursor-pointer items-center gap-[5px] rounded-full border border-[var(--bd)] bg-transparent px-[12px] text-[12.5px] font-medium text-[var(--warn-tx)] whitespace-nowrap hover:bg-[var(--s2)]/60"
             >
-              <span className="tabular-nums">{waitingCount} in Today</span>
-              <ChevronRight className="h-[14px] w-[14px] text-[var(--mu)]" />
+              <AlertCircle className="h-[14px] w-[14px]" />
+              <span>Retry check</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={onOpenAddUrl}
+            aria-label="Add opportunity from link"
+            className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--pr)] text-[var(--pt)] shrink-0 hover:opacity-92 lg:hidden"
+          >
+            <Plus className="h-[18px] w-[18px]" strokeWidth={2.4} />
+          </button>
         </div>
+      </div>
 
-        {/* Keyword Input + Search / Cancel Action */}
+      {/* Primary Open-Web Search */}
+      <section className="vigil-card mb-[24px] rounded-[14px] p-[14px] sm:p-[16px]">
         <form
           onSubmit={(e) => {
             e.preventDefault();
             if (!busy) onRunScan();
           }}
-          className="flex flex-col gap-[10px] sm:flex-row"
+          className="flex items-center gap-[8px]"
         >
           <div className="relative min-w-0 flex-1">
             <Search
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 left-[14px] h-[16px] w-[16px] -translate-y-1/2 text-[var(--mu)]"
+              className="pointer-events-none absolute top-1/2 left-[12px] h-[16px] w-[16px] -translate-y-1/2 text-[var(--mu)]"
             />
             <input
               type="text"
               value={state.q}
               onChange={(e) => onUpdateQuery(e.target.value)}
-              placeholder="Optional focus (e.g. AI, renewable energy, fully funded)"
+              placeholder="Keywords (e.g. AI, fully funded, SIWES)"
               aria-label="Search focus keywords"
-              className="min-h-[48px] w-full rounded-[13px] border border-[var(--bd)] bg-[var(--bg)] py-[11px] pr-[38px] pl-[40px] text-[14.5px] text-[var(--tx)] placeholder:text-[var(--mu)]/75 focus:border-[var(--pr)] focus:bg-[var(--s)] focus:outline-none"
+              className="vigil-input pr-[36px] pl-[36px]"
             />
             {state.q && (
               <button
                 type="button"
                 onClick={() => onUpdateQuery('')}
                 aria-label="Clear focus keywords"
-                className="absolute top-1/2 right-[8px] flex h-[30px] w-[30px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+                className="absolute top-1/2 right-[6px] flex h-[30px] w-[30px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
               >
                 <X className="h-[14px] w-[14px]" />
               </button>
             )}
           </div>
 
-          {busy ? (
-            <button
-              type="button"
-              onClick={onCancelScan}
-              className="inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-[8px] rounded-[13px] border border-[var(--bd)] bg-[var(--s2)] px-[22px] text-[14.5px] font-semibold text-[var(--tx)] whitespace-nowrap shrink-0 transition-colors hover:border-[var(--rd)]/50 hover:text-[var(--rd)]"
-            >
-              <Loader2 className="h-[16px] w-[16px] animate-spin text-[var(--pr)]" />
-              <span>Cancel search</span>
-            </button>
-          ) : (
-            <button
-              type="submit"
-              className="inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-[7px] rounded-[13px] border-0 bg-[var(--pr)] px-[22px] text-[14.5px] font-semibold text-[var(--pt)] whitespace-nowrap shrink-0 transition-opacity hover:opacity-92 active:scale-[0.98]"
-            >
-              <Sparkles className="h-[15px] w-[15px]" />
-              <span>Find matches</span>
-            </button>
-          )}
-        </form>
-
-        {/* Live Progress Strip */}
-        {busy && (
-          <div className="mt-[12px] flex items-center gap-[10px] rounded-[12px] bg-[var(--pl)]/45 px-[14px] py-[10px] text-[13.5px] font-medium text-[var(--tx)]">
-            <Loader2 className="h-[15px] w-[15px] shrink-0 animate-spin text-[var(--pr)]" />
-            <span className="truncate">{scanMessage || 'Searching the web for fresh matches…'}</span>
-          </div>
-        )}
-
-        {/* Calm Filter Summary & Toggle */}
-        <div className="mt-[14px] flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[8px] border-t border-[var(--bd)]/80 pt-[14px]">
           <button
             type="button"
             onClick={() => setPrefsOpen((v) => !v)}
             aria-expanded={prefsOpen}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-[8px] border-0 bg-transparent p-0 text-left text-[13px] text-[var(--mu)] transition-colors hover:text-[var(--tx)]"
+            aria-label="Toggle search filters"
+            className={`vigil-press relative flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border ${
+              prefsOpen
+                ? 'border-[var(--pr)] bg-[var(--pl)] text-[var(--pr)]'
+                : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--bd-strong)]'
+            }`}
           >
-            <SlidersHorizontal className="h-[14px] w-[14px] shrink-0 text-[var(--pr)]" />
-            <span className="truncate">{summaryText}</span>
-            <ChevronDown
-              className={`h-[14px] w-[14px] shrink-0 transition-transform duration-150 ${
-                prefsOpen ? 'rotate-180' : ''
-              }`}
-            />
+            <SlidersHorizontal className="h-[16px] w-[16px]" />
+            {activeFilterCount > 0 && !prefsOpen && (
+              <span className="absolute top-[8px] right-[8px] h-[6px] w-[6px] rounded-full bg-[var(--pr)]" />
+            )}
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenSources}
-            className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-semibold text-[var(--pr)] whitespace-nowrap shrink-0 hover:underline"
-          >
-            Manage sources
-          </button>
-        </div>
+          {busy ? (
+            <button
+              type="button"
+              onClick={onCancelScan}
+              className="vigil-press inline-flex min-h-[42px] shrink-0 cursor-pointer items-center justify-center gap-[6px] rounded-[10px] border border-[var(--bd)] bg-[var(--s2)] px-[14px] text-[13.5px] font-semibold text-[var(--tx)] whitespace-nowrap hover:text-[var(--rd)]"
+            >
+              <Loader2 className="h-[14px] w-[14px] animate-spin text-[var(--pr)]" />
+              <span className="hidden sm:inline">Cancel</span>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="vigil-press inline-flex min-h-[42px] shrink-0 cursor-pointer items-center justify-center gap-[6px] rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-92"
+            >
+              <Sparkles className="h-[14px] w-[14px]" />
+              <span>Find</span>
+            </button>
+          )}
+        </form>
 
-        {/* Collapsible Discovery Preferences */}
+        {busy && (
+          <p className="m-0 mt-[10px] flex items-center gap-[8px] text-[13px] text-[var(--mu)]">
+            <Loader2 className="h-[14px] w-[14px] shrink-0 animate-spin text-[var(--pr)]" />
+            <span className="truncate">{scanMessage || 'Searching the web…'}</span>
+          </p>
+        )}
+
+        {!busy && lastRun && lastRun.status === 'ok' && (
+          <div className="mt-[10px] flex items-center justify-between gap-[8px] text-[12.5px] text-[var(--mu)]">
+            <span>
+              Last run {formatRelativeTime(lastRun.finishedAt)} · {lastRun.newCount} new
+              {enabledSourcesCount > 0 ? ` · ${enabledSourcesCount} sources` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={onOpenSources}
+              className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--pr)] hover:underline"
+            >
+              Sources
+            </button>
+          </div>
+        )}
+
+        {!busy && (!lastRun || lastRun.status === 'error') && (
+          <div className="mt-[10px] flex items-center justify-between gap-[8px] text-[12.5px] text-[var(--mu)]">
+            <span className="truncate">
+              {lastRun?.status === 'error'
+                ? lastRun.error || 'Last search had a hiccup.'
+                : 'Open-web search across live boards and feeds'}
+            </span>
+            <button
+              type="button"
+              onClick={onOpenSources}
+              className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--pr)] hover:underline"
+            >
+              Sources
+            </button>
+          </div>
+        )}
+
+        {/* Collapsible Preferences */}
         {prefsOpen && (
-          <div className="mt-[16px] flex flex-col gap-[16px] border-t border-[var(--bd)]/80 pt-[16px] anim-fade-up">
+          <div className="anim-panel-in mt-[16px] flex flex-col gap-[16px] border-t border-[var(--bd)]/80 pt-[16px]">
             <div>
               <div className="mb-[8px] text-[12.5px] font-semibold text-[var(--tx)]">
-                Opportunity types
+                Types
               </div>
               <div className="flex flex-wrap gap-[7px]">
                 {KINDS.map((kind) => {
@@ -362,7 +349,7 @@ export function SearchView({
             <div className="grid grid-cols-1 gap-[16px] sm:grid-cols-2">
               <div>
                 <div className="mb-[8px] text-[12.5px] font-semibold text-[var(--tx)]">
-                  Study level
+                  Level
                 </div>
                 <div className="flex flex-wrap gap-[7px]">
                   {LEVELS.map((lvl) => {
@@ -389,7 +376,7 @@ export function SearchView({
               <div>
                 <div className="mb-[8px] flex items-baseline justify-between gap-[8px]">
                   <span className="text-[12.5px] font-semibold text-[var(--tx)]">
-                    Minimum fit score
+                    Minimum fit
                   </span>
                   <span className="tabular-nums text-[13px] font-bold text-[var(--pr)]">
                     {state.minMatch}%+
@@ -405,16 +392,12 @@ export function SearchView({
                   aria-label="Minimum fit score"
                   className="mt-[6px] w-full accent-[var(--pr)]"
                 />
-                <div className="mt-[2px] flex justify-between text-[11.5px] text-[var(--mu)]">
-                  <span>Broad (50%)</span>
-                  <span>Strict (95%)</span>
-                </div>
               </div>
             </div>
 
             <div>
               <div className="mb-[8px] text-[12.5px] font-semibold text-[var(--tx)]">
-                Preferred locations
+                Locations
               </div>
               <div className="flex flex-wrap gap-[7px]">
                 {DESTINATIONS.map((dest) => {
@@ -439,165 +422,134 @@ export function SearchView({
             </div>
           </div>
         )}
-
-        {/* Recent Search Runs */}
-        {recentRuns.length > 0 && (
-          <div className="mt-[14px] border-t border-[var(--bd)]/80 pt-[12px]">
-            {lastRun?.status === 'error' ? (
-              <div className="flex items-start gap-[8px] text-[13px] text-[var(--warn-tx)]">
-                <AlertCircle className="mt-[2px] h-[14px] w-[14px] shrink-0" />
-                <span>
-                  Last check had a hiccup ({formatRelativeTime(lastRun.finishedAt)}):{' '}
-                  {lastRun.error || 'Could not reach one of the portals.'}
-                </span>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-x-[14px] gap-y-[4px] text-[12.5px] text-[var(--mu)]">
-                <span>
-                  Last run{' '}
-                  <strong className="font-semibold text-[var(--tx)]">
-                    {formatRelativeTime(lastRun.finishedAt)}
-                  </strong>
-                  :{' '}
-                  <span className="tabular-nums">
-                    {lastRun.newCount} new · {lastRun.officialCount} official
-                    {lastRun.duplicatesRemoved > 0
-                      ? ` · ${lastRun.duplicatesRemoved} duplicates skipped`
-                      : ''}
-                  </span>
-                </span>
-              </div>
-            )}
-          </div>
-        )}
       </section>
 
-      {/* Section 2: Search All Saved & Waiting Opportunities */}
+      {/* Saved Library */}
       <section>
-        <div className="mb-[12px] flex items-baseline justify-between gap-[10px]">
-          <h2 className="font-display text-[19px] font-bold text-[var(--tx)]">
-            Browse everything saved
+        <div className="mb-[10px] flex items-center justify-between gap-[10px]">
+          <h2 className="font-display m-0 text-[18px] font-bold text-[var(--tx)]">
+            Saved
           </h2>
-          <span className="tabular-nums text-[12.5px] text-[var(--mu)]">
-            {results.length} of {state.items.length}
-          </span>
-        </div>
-
-        <div className="mb-[12px] flex flex-col gap-[10px] sm:flex-row">
-          <div className="min-w-0 flex-1">
-            <ClearableInput
-              value={localQuery}
-              onChange={setLocalQuery}
-              placeholder="Filter by title, provider, country, amount, or deadline…"
-              ariaLabel="Search saved opportunities"
-              className="border-[var(--bd)] bg-[var(--s)] py-[10px] text-[14.5px]"
-            />
-          </div>
-
-          {categories.length > 1 && (
-            <select
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              aria-label="Filter by category"
-              className="min-h-[44px] cursor-pointer rounded-[12px] border border-[var(--bd)] bg-[var(--s)] px-[12px] text-[13.5px] font-medium text-[var(--tx)] focus:border-[var(--pr)] focus:outline-none sm:max-w-[200px]"
-            >
-              <option value="all">All categories</option>
-              {categories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-
-        {state.items.length > 0 && (
-          <div className="mb-[14px] flex items-center justify-between gap-[10px]">
-            <div className="no-scrollbar -mx-[16px] flex flex-1 gap-[6px] overflow-x-auto px-[16px] pb-[2px] lg:mx-0 lg:px-0">
-              {LOCAL_STATUS_FILTERS.map((opt) => {
-                const count = statusCounts[opt.key] || 0;
-                const active = statusFilter === opt.key;
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setStatusFilter(opt.key)}
-                    className={`min-h-[36px] cursor-pointer whitespace-nowrap shrink-0 rounded-[10px] border px-[12px] py-[6px] text-[13px] font-semibold transition-colors ${
-                      active
-                        ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)]'
-                        : 'border-[var(--bd)] bg-[var(--s)] text-[var(--mu)] hover:text-[var(--tx)]'
-                    }`}
-                  >
-                    {opt.label}
-                    <span
-                      className={`tabular-nums ml-[5px] ${
-                        active ? 'text-[var(--pt)]/75' : 'text-[var(--mu)]/70'
-                      }`}
-                    >
-                      {count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            {hasLocalFilter && (
+          <div className="flex items-center gap-[10px]">
+            <span className="tabular-nums text-[12.5px] text-[var(--mu)]">
+              {results.length}
+            </span>
+            {state.items.length > 0 && (
               <button
                 type="button"
-                onClick={clearLocalFilters}
-                className="hidden cursor-pointer whitespace-nowrap shrink-0 border-0 bg-transparent px-[4px] py-[6px] text-[13px] font-semibold text-[var(--pr)] hover:underline sm:inline-block"
+                onClick={() => setLibraryFiltersOpen((v) => !v)}
+                aria-expanded={libraryFiltersOpen}
+                className="inline-flex cursor-pointer items-center gap-[4px] border-0 bg-transparent p-0 text-[12.5px] font-semibold text-[var(--pr)]"
               >
-                Clear
+                <span>Filter</span>
+                <ChevronDown
+                  className={`h-[14px] w-[14px] transition-transform ${
+                    libraryFiltersOpen ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
             )}
+          </div>
+        </div>
+
+        {(libraryFiltersOpen || hasLocalFilter) && state.items.length > 0 && (
+          <div className="anim-panel-in mb-[12px] flex flex-col gap-[10px]">
+            <div className="flex flex-col gap-[8px] sm:flex-row">
+              <div className="min-w-0 flex-1">
+                <ClearableInput
+                  value={localQuery}
+                  onChange={setLocalQuery}
+                  placeholder="Filter saved items…"
+                  ariaLabel="Search saved opportunities"
+                />
+              </div>
+              {categories.length > 1 && (
+                <CustomSelect
+                  value={categoryFilter}
+                  onChange={setCategoryFilter}
+                  options={[
+                    { value: 'all', label: 'All categories' },
+                    ...categories.map((cat) => ({ value: cat, label: cat })),
+                  ]}
+                  ariaLabel="Filter by category"
+                  align="right"
+                  className="sm:w-[190px]"
+                />
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-[8px]">
+              <div className="no-scrollbar -mx-[16px] flex flex-1 gap-[6px] overflow-x-auto px-[16px] pb-[2px] lg:mx-0 lg:px-0">
+                {LOCAL_STATUS_FILTERS.map((opt) => {
+                  const count = statusCounts[opt.key] || 0;
+                  const active = statusFilter === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setStatusFilter(opt.key)}
+                      className={`min-h-[34px] cursor-pointer whitespace-nowrap shrink-0 rounded-[9px] border px-[11px] py-[5px] text-[12.5px] font-semibold transition-colors ${
+                        active
+                          ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)]'
+                          : 'border-[var(--bd)] bg-[var(--s)] text-[var(--mu)] hover:text-[var(--tx)]'
+                      }`}
+                    >
+                      {opt.label}
+                      <span
+                        className={`tabular-nums ml-[4px] ${
+                          active ? 'text-[var(--pt)]/75' : 'text-[var(--mu)]/70'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {hasLocalFilter && (
+                <button
+                  type="button"
+                  onClick={clearLocalFilters}
+                  className="cursor-pointer whitespace-nowrap shrink-0 border-0 bg-transparent px-[4px] py-[4px] text-[12.5px] font-semibold text-[var(--pr)] hover:underline"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
           </div>
         )}
 
         {state.items.length === 0 ? (
-          <div className="vigil-card rounded-[22px] border border-[var(--bd)]/70 px-[24px] py-[40px] text-center">
-            <h3 className="font-display mb-[6px] text-[18px] font-bold text-[var(--tx)]">
-              Nothing saved yet
-            </h3>
-            <p className="m-0 mx-auto max-w-[320px] text-[14px] leading-[1.55] text-[var(--mu)]">
-              Run a search above to discover fresh opportunities across the web, or paste any link directly.
+          <div className="rounded-[20px] border border-[var(--bd)]/60 bg-[var(--s)]/60 px-[22px] py-[36px] text-center">
+            <p className="m-0 text-[14.5px] text-[var(--mu)]">
+              Nothing saved yet. Run a search above or paste a link directly.
             </p>
-            <div className="mt-[18px] flex flex-wrap justify-center gap-[10px]">
-              {!busy && (
-                <button
-                  type="button"
-                  onClick={onRunScan}
-                  className="min-h-[44px] cursor-pointer rounded-[12px] border-0 bg-[var(--pr)] px-[18px] text-[14px] font-semibold text-[var(--pt)]"
-                >
-                  Find matches
-                </button>
-              )}
+            <div className="mt-[14px] flex justify-center gap-[10px]">
               <button
                 type="button"
                 onClick={onOpenAddUrl}
-                className="min-h-[44px] cursor-pointer rounded-[12px] border border-[var(--bd)] bg-[var(--s)] px-[18px] text-[14px] font-semibold text-[var(--tx)] hover:bg-[var(--s2)]"
+                className="min-h-[40px] cursor-pointer rounded-[11px] border border-[var(--bd)] bg-[var(--s)] px-[16px] text-[13.5px] font-semibold text-[var(--tx)]"
               >
                 Paste a link
               </button>
             </div>
           </div>
         ) : results.length === 0 ? (
-          <div className="vigil-card rounded-[22px] border border-[var(--bd)]/70 px-[24px] py-[36px] text-center">
-            <h3 className="font-display mb-[5px] text-[17.5px] font-bold text-[var(--tx)]">
-              No saved matches found
-            </h3>
-            <p className="m-0 mb-[16px] text-[14px] text-[var(--mu)]">
-              Try a different keyword, clear your filters, or run an open-web search above.
+          <div className="rounded-[20px] border border-[var(--bd)]/60 bg-[var(--s)]/60 px-[22px] py-[32px] text-center">
+            <p className="m-0 mb-[12px] text-[14px] text-[var(--mu)]">
+              No saved items match those filters.
             </p>
             <button
               type="button"
               onClick={clearLocalFilters}
-              className="min-h-[42px] cursor-pointer rounded-[11px] border-0 bg-[var(--pr)] px-[18px] text-[13.5px] font-semibold text-[var(--pt)]"
+              className="min-h-[38px] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-[13px] font-semibold text-[var(--pt)]"
             >
               Clear filters
             </button>
           </div>
         ) : (
-          <div className="vigil-card overflow-hidden rounded-[22px] border border-[var(--bd)]/70 lg:grid lg:grid-cols-2 lg:gap-[12px] lg:overflow-visible lg:border-0 lg:bg-transparent lg:shadow-none">
+          <div className="vigil-card divide-y divide-[var(--bd)] overflow-hidden rounded-[14px]">
             {results.map((item, idx) => {
               const d = daysUntil(item.deadline);
               const isUrgent = d !== null && d >= 0 && d <= 14;
@@ -605,49 +557,41 @@ export function SearchView({
               return (
                 <div
                   key={item.id}
-                  className={`flex items-center gap-[10px] px-[18px] py-[14px] transition-colors hover:bg-[var(--bg)]/60 lg:rounded-[18px] lg:border lg:border-[var(--bd)]/70 lg:bg-[var(--s)] lg:hover:border-[var(--pr)]/40 ${
-                    idx < results.length - 1 ? 'border-b border-[var(--bd)] lg:border-b' : ''
-                  }`}
+                  style={{ '--stagger': idx } as CSSProperties}
+                  className="group anim-stagger-item flex items-center gap-[8px] px-[16px] py-[13px] transition-colors hover:bg-[var(--bg)]/55"
                 >
                   <button
                     type="button"
                     onClick={() => onOpenItem(item)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-[10px] border-0 bg-transparent p-0 text-left"
+                    className="flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between gap-[10px] border-0 bg-transparent p-0 text-left"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-baseline justify-between gap-[8px]">
-                        <h3 className="font-display truncate text-[15.5px] font-bold text-[var(--tx)]">
+                      <div className="flex items-baseline justify-between gap-[10px]">
+                        <h3 className="font-display m-0 truncate text-[15px] font-bold text-[var(--tx)] transition-colors group-hover:text-[var(--pr)]">
                           {item.title}
                         </h3>
-                        <span className="tabular-nums shrink-0 text-[13px] font-semibold text-[var(--pr)]">
+                        <span className="tabular-nums shrink-0 text-[12.5px] font-semibold text-[var(--pr)]">
                           {Number(item.match) || 0}%
                         </span>
                       </div>
-                      <p className="m-0 mt-[3px] truncate text-[13px] text-[var(--mu)]">
+                      <p className="m-0 mt-[2px] truncate text-[13px] text-[var(--mu)]">
                         {item.provider}
-                        {item.amount ? ` · ${item.amount}` : ''}
-                      </p>
-                      <p className="m-0 mt-[4px] text-[12px] font-semibold text-[var(--mu)]">
+                        {' · '}
                         <span
                           className={
                             item.st === 'ready'
                               ? 'text-[var(--pr)]'
                               : item.st === 'need'
                                 ? 'text-[var(--warn-tx)]'
-                                : 'text-[var(--mu)]'
+                                : ''
                           }
                         >
                           {STATUS_LABELS[item.st]}
                         </span>
-                        {item.category ? ` · ${item.category}` : ''}
                         {d !== null && (
                           <span
                             className={`tabular-nums ${
-                              isUrgent
-                                ? 'text-[var(--rd)]'
-                                : isClosed
-                                  ? 'text-[var(--mu)]/70'
-                                  : ''
+                              isUrgent ? 'text-[var(--rd)]' : isClosed ? 'opacity-65' : ''
                             }`}
                           >
                             {' · '}
@@ -656,7 +600,7 @@ export function SearchView({
                         )}
                       </p>
                     </div>
-                    <ChevronRight className="h-[17px] w-[17px] shrink-0 text-[var(--mu)]/55" />
+                    <ChevronRight className="h-[16px] w-[16px] shrink-0 text-[var(--mu)]/45 transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
                   </button>
 
                   {isSafeHttpsUrl(item.url) && (
@@ -665,7 +609,7 @@ export function SearchView({
                       target="_blank"
                       rel="noopener noreferrer"
                       aria-label={`Open official page for ${item.title}`}
-                      className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[10px] border border-[var(--bd)] text-[var(--mu)] transition-colors hover:border-[var(--pr)] hover:text-[var(--pr)]"
+                      className="vigil-press flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-[10px] text-[var(--mu)] hover:bg-[var(--s2)]/70 hover:text-[var(--pr)]"
                     >
                       <ArrowUpRight className="h-[15px] w-[15px]" />
                     </a>

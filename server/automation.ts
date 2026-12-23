@@ -9,7 +9,7 @@ import {
   type AutomationMode,
 } from './store.ts';
 
-const ALLOWED_MODES = new Set<AutomationMode>(['fill_and_review', 'preflight_check']);
+const ALLOWED_MODES = new Set<AutomationMode>(['fill_and_review', 'preflight_check', 'scan_fields']);
 const ALLOWED_CALLBACK_STATUSES = new Set<AutomationJobStatus>([
   'ready_for_review',
   'action_needed',
@@ -220,8 +220,11 @@ export async function createScheduledJob(
         .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
         .slice(0, 20)
         .map((d) => ({
+          id: cleanString(d.id ?? d.serverId, 40) || undefined,
+          key: cleanString(d.key ?? d.k, 40) || undefined,
           label: cleanString(d.label ?? d.l, 100),
           filename: cleanString(d.filename ?? d.n, 160),
+          mimeType: cleanString(d.mimeType, 100) || undefined,
         }))
         .filter((d) => d.filename)
     : [];
@@ -353,18 +356,49 @@ export function recordJobCallback(
       ? (body.report as Record<string, unknown>)
       : {};
 
+  const parseFieldList = (raw: unknown) => {
+    if (!Array.isArray(raw)) return undefined;
+    const allowedTypes = new Set(['text', 'textarea', 'file', 'select']);
+    const list = raw
+      .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object'))
+      .slice(0, 40)
+      .map((f) => {
+        const rawT = cleanString(f.t ?? f.type, 16);
+        const t = (allowedTypes.has(rawT) ? rawT : 'text') as 'text' | 'textarea' | 'file' | 'select';
+        const opts = Array.isArray(f.options)
+          ? f.options.map((o) => cleanString(o, 80)).filter(Boolean).slice(0, 20)
+          : undefined;
+        return {
+          k: cleanString(f.k ?? f.key, 40) || 'field',
+          l: cleanString(f.l ?? f.label, 90),
+          t,
+          required: Boolean(f.required),
+          ...(opts && opts.length > 0 ? { options: opts } : {}),
+          ...(typeof f.step === 'number' ? { step: Math.max(1, Math.min(10, Math.round(f.step))) } : {}),
+        };
+      })
+      .filter((f) => f.l);
+    return list.length > 0 ? list : undefined;
+  };
+
   const report: AutomationJobReport = {
     checkedAt: new Date().toISOString(),
     finalUrl: sanitizeOptionalHttpsUrl(rawReport.finalUrl),
     pageTitle: cleanString(rawReport.pageTitle, 200) || undefined,
     followedApplyLink: Boolean(rawReport.followedApplyLink),
+    stepsVisited: Math.max(1, Math.min(10, Number(rawReport.stepsVisited) || 1)),
     filledCount: Math.max(0, Math.min(200, Number(rawReport.filledCount) || 0)),
     filledFields: Array.isArray(rawReport.filledFields)
       ? rawReport.filledFields.map((f) => cleanString(f, 160)).filter(Boolean).slice(0, 60)
       : [],
+    uploadedFiles: Array.isArray(rawReport.uploadedFiles)
+      ? rawReport.uploadedFiles.map((f) => cleanString(f, 160)).filter(Boolean).slice(0, 20)
+      : [],
     manualItems: Array.isArray(rawReport.manualItems)
       ? rawReport.manualItems.map((m) => cleanString(m, 200)).filter(Boolean).slice(0, 40)
       : [],
+    discoveredFields: parseFieldList(rawReport.discoveredFields),
+    missingRequiredFields: parseFieldList(rawReport.missingRequiredFields),
     requiresLogin: Boolean(rawReport.requiresLogin),
     hasCaptcha: Boolean(rawReport.hasCaptcha),
     portalOpen: rawReport.portalOpen !== false,

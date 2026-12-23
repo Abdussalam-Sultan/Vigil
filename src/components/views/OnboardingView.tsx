@@ -219,7 +219,7 @@ export function OnboardingView({
         type="time"
         value={state.time}
         onChange={(e) => onSetTime(e.target.value || '08:00')}
-        className="w-full rounded-[14px] border-[1.5px] border-transparent bg-[var(--bg)] px-[14px] py-[13px] text-[16px] text-[var(--tx)] transition-colors focus:border-[var(--pr)] focus:bg-[var(--s)] focus:outline-none"
+        className="vigil-input"
       />
 
       <label className="mt-[14px] mb-[5px] block text-[13px] font-medium text-[var(--mu)]">

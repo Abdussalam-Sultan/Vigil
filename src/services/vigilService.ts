@@ -17,6 +17,26 @@ export interface ExtractResponse {
   robotsNote?: string;
 }
 
+export interface FormInspectionResponse {
+  url: string;
+  finalUrl: string;
+  title?: string;
+  formScanStatus: 'verified_html' | 'external_form' | 'js_challenge' | 'needs_browser_scan';
+  notice: string;
+  fields: import('../types/vigil').RequirementField[];
+  applyLinks: string[];
+}
+
+export interface UploadedDocumentResponse {
+  id: string;
+  key: string;
+  label: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+}
+
 async function parseJsonOrThrow<T>(res: Response, fallbackMessage: string): Promise<T> {
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -251,7 +271,13 @@ export async function scheduleAutomationRun(
         statement: pack.statement,
         answers: pack.answers || [],
         checklist: pack.checklist || [],
-        documents: state.docs.map((d) => ({ label: d.l, filename: d.n })),
+        documents: state.docs.map((d) => ({
+          id: d.serverId,
+          key: d.k,
+          label: d.l,
+          filename: d.n,
+          mimeType: d.mimeType,
+        })),
       },
     }),
   });
@@ -294,4 +320,67 @@ export async function triggerScheduledRunNow(jobId: string): Promise<{
     method: 'POST',
   });
   return parseJsonOrThrow(res, 'Could not start automation run');
+}
+
+export async function inspectOpportunityFormUrl(
+  url: string,
+  signal?: AbortSignal
+): Promise<FormInspectionResponse> {
+  const res = await fetch('/api/opportunities/inspect-form', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({ url }),
+  });
+  return parseJsonOrThrow<FormInspectionResponse>(
+    res,
+    'Could not inspect the application form'
+  );
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function uploadDocumentFile(
+  key: string,
+  label: string,
+  file: File
+): Promise<UploadedDocumentResponse> {
+  if (file.size > 8 * 1024 * 1024) {
+    throw new Error(`${file.name} is larger than the 8 MB limit.`);
+  }
+  const contentBase64 = await fileToBase64(file);
+  const res = await fetch('/api/documents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      key,
+      label,
+      filename: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      contentBase64,
+    }),
+  });
+  const data = await parseJsonOrThrow<{ document: UploadedDocumentResponse }>(
+    res,
+    `Could not upload ${file.name}`
+  );
+  return data.document;
+}
+
+export async function deleteServerDocument(serverId: string): Promise<void> {
+  const res = await fetch(`/api/documents/${encodeURIComponent(serverId)}`, {
+    method: 'DELETE',
+  });
+  await parseJsonOrThrow(res, 'Could not remove stored document');
 }

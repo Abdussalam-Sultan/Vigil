@@ -19,13 +19,16 @@ import {
 import {
   cancelScheduledRun,
   completeScheduledRun,
+  deleteServerDocument,
   fetchAutomationStatus,
   fetchDiscoveryStatus,
   generateApplicationPack,
+  inspectOpportunityFormUrl,
   scanOpportunities,
   scheduleAutomationRun,
   syncDiscoveryConfig,
   triggerScheduledRunNow,
+  uploadDocumentFile,
 } from './services/vigilService';
 import type {
   AutomationMode,
@@ -218,6 +221,49 @@ export default function App() {
       try {
         const data = await fetchAutomationStatus();
         setAutomation(data);
+
+        // Merge any real discovered/missing form fields reported by Playwright into the matching opportunity
+        const jobsWithFields = (data.jobs || []).filter(
+          (j) =>
+            (j.report?.discoveredFields && j.report.discoveredFields.length > 0) ||
+            (j.report?.missingRequiredFields && j.report.missingRequiredFields.length > 0)
+        );
+        if (jobsWithFields.length > 0) {
+          setState((prev) => {
+            let changed = false;
+            const nextItems = prev.items.map((item) => {
+              const matchJob = jobsWithFields.find((j) => j.opportunityId === item.id);
+              if (!matchJob?.report) return item;
+              const incoming = [
+                ...(matchJob.report.discoveredFields || []),
+                ...(matchJob.report.missingRequiredFields || []),
+              ];
+              if (incoming.length === 0) return item;
+              const byKey = new Map<string, (typeof item.req)[number]>();
+              for (const f of incoming) {
+                if (f?.k && f?.l && !byKey.has(f.k)) {
+                  byKey.set(f.k, f);
+                }
+              }
+              const merged = Array.from(byKey.values());
+              const prevSig = JSON.stringify((item.req || []).map((r) => `${r.k}:${r.t}:${r.required ? 1 : 0}`));
+              const nextSig = JSON.stringify(merged.map((r) => `${r.k}:${r.t}:${r.required ? 1 : 0}`));
+              if (prevSig === nextSig && item.formScanStatus === 'verified_html') return item;
+              changed = true;
+              return {
+                ...item,
+                req: merged,
+                formScanStatus: 'verified_html' as const,
+                formNotice:
+                  matchJob.report.missingRequiredFields && matchJob.report.missingRequiredFields.length > 0
+                    ? `Playwright found ${merged.length} real field${merged.length === 1 ? '' : 's'} — ${matchJob.report.missingRequiredFields.length} required still need your answer.`
+                    : `Playwright verified ${merged.length} real form field${merged.length === 1 ? '' : 's'}.`,
+              };
+            });
+            return changed ? { ...prev, items: nextItems } : prev;
+          });
+        }
+
         for (const job of data.jobs || []) {
           if (
             (job.status === 'ready_for_review' ||
@@ -371,6 +417,72 @@ export default function App() {
       }
     },
     [pushNotification, refreshAutomationStatus, showToast]
+  );
+
+  const handleInspectForm = useCallback(
+    async (item: Opportunity) => {
+      if (!isSafeHttpsUrl(item.url)) {
+        showToast('Add a valid official portal URL first.');
+        return;
+      }
+      try {
+        const result = await inspectOpportunityFormUrl(item.url);
+        setState((prev) => ({
+          ...prev,
+          items: prev.items.map((x) => {
+            if (x.id !== item.id) return x;
+            return {
+              ...x,
+              req: result.fields.length > 0 ? result.fields : x.req,
+              formScanStatus: result.formScanStatus,
+              formNotice: result.notice,
+              applyLinks: result.applyLinks,
+            };
+          }),
+        }));
+        showToast(
+          result.fields.length > 0
+            ? `Found ${result.fields.length} real form field${result.fields.length === 1 ? '' : 's'}`
+            : result.formScanStatus === 'js_challenge'
+              ? 'Site requires a real browser check. Try Scan in browser.'
+              : 'No static HTML fields found — try Scan in browser.'
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not inspect the form right now.'
+        );
+      }
+    },
+    [showToast]
+  );
+
+  const handleScanFieldsWithPlaywright = useCallback(
+    async (item: Opportunity) => {
+      if (!isSafeHttpsUrl(item.url)) {
+        showToast('Add a valid official portal URL first.');
+        return;
+      }
+      try {
+        const job = await scheduleAutomationRun(
+          item,
+          stateRef.current,
+          new Date().toISOString(),
+          'scan_fields'
+        );
+        const dispatch = await triggerScheduledRunNow(job.id);
+        await refreshAutomationStatus(false);
+        showToast(
+          dispatch.dispatched
+            ? 'Playwright is scanning the live form. Exact fields will appear here shortly.'
+            : 'Queued form scan for the next GitHub Actions run.'
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not start browser form scan.'
+        );
+      }
+    },
+    [refreshAutomationStatus, showToast]
   );
 
   const handleCancelScan = useCallback(() => {
@@ -730,17 +842,40 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handlePrepare = (
+  const handlePrepare = async (
     item: Opportunity,
     answers: Record<string, { label: string; value: string }>,
     files: DocumentRecord[],
     extra: { label: string; value: string } | null,
-    saveToProfile: boolean
+    saveToProfile: boolean,
+    rawFiles?: Record<string, File>
   ) => {
+    // Persist any newly picked files on the server so Playwright can auto-attach them
+    const uploadedDocs: DocumentRecord[] = [];
+    for (const doc of files) {
+      const rawFile = rawFiles?.[doc.k];
+      if (rawFile) {
+        try {
+          const saved = await uploadDocumentFile(doc.k, doc.l, rawFile);
+          uploadedDocs.push({
+            ...doc,
+            serverId: saved.id,
+            mimeType: saved.mimeType,
+            sizeBytes: saved.sizeBytes,
+          });
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : `Could not upload ${rawFile.name}`);
+          uploadedDocs.push(doc);
+        }
+      } else {
+        uploadedDocs.push(doc);
+      }
+    }
+
     setState((prev) => {
       const nextProfile = { ...prev.p };
       const nextExtra = [...prev.extra];
-      const nextDocs = [...prev.docs, ...files];
+      const nextDocs = [...prev.docs, ...uploadedDocs];
       const nextItemAns = { ...(item.ans || {}) };
       let nextItemReq = [...(item.req || [])];
 
@@ -999,21 +1134,39 @@ export default function App() {
     });
   };
 
-  const handleAddDocuments = (label: string, files: FileList) => {
-    const additions: DocumentRecord[] = Array.from(files).map((file) => {
-      const displayLabel = label || 'Document';
-      const fallbackKey = 'doc_' + uid();
-      return {
-        id: uid(),
-        k: detectDocumentKey(displayLabel, fallbackKey),
-        l: displayLabel,
-        n: file.name,
-      };
-    });
-    setState((prev) => ({ ...prev, docs: [...prev.docs, ...additions] }));
-    showToast(
-      `Saved ${additions.length} file${additions.length > 1 ? 's' : ''}`
-    );
+  const handleAddDocuments = async (label: string, files: FileList) => {
+    const fileList = Array.from(files);
+    const additions: DocumentRecord[] = [];
+    let failedCount = 0;
+
+    for (const file of fileList) {
+      const displayLabel = label || file.name.replace(/\.[^.]+$/, '') || 'Document';
+      const key = detectDocumentKey(displayLabel, 'doc_' + uid());
+      try {
+        const saved = await uploadDocumentFile(key, displayLabel, file);
+        additions.push({
+          id: uid(),
+          k: saved.key,
+          l: saved.label,
+          n: saved.filename,
+          serverId: saved.id,
+          mimeType: saved.mimeType,
+          sizeBytes: saved.sizeBytes,
+        });
+      } catch (err) {
+        failedCount += 1;
+        showToast(err instanceof Error ? err.message : `Could not upload ${file.name}`);
+      }
+    }
+
+    if (additions.length > 0) {
+      setState((prev) => ({ ...prev, docs: [...prev.docs, ...additions] }));
+      showToast(
+        failedCount > 0
+          ? `Uploaded ${additions.length} file${additions.length > 1 ? 's' : ''} (${failedCount} skipped)`
+          : `Uploaded ${additions.length} file${additions.length > 1 ? 's' : ''} for auto-attach`
+      );
+    }
   };
 
   const handleDeleteDocument = (id: string) => {
@@ -1023,12 +1176,12 @@ export default function App() {
       ...prev,
       docs: prev.docs.filter((d) => d.id !== id),
     }));
-    showToast(`Removed ${removed.n}`, 'Undo', () => {
-      setState((prev) => ({
-        ...prev,
-        docs: [...prev.docs, removed],
-      }));
-    });
+    if (removed.serverId) {
+      void deleteServerDocument(removed.serverId).catch(() => {
+        // Non-blocking cleanup
+      });
+    }
+    showToast(`Removed ${removed.n}`);
   };
 
   const handleResetAll = () => {
@@ -1081,6 +1234,7 @@ export default function App() {
               onCancelScan={handleCancelScan}
             />
 
+            <div key={tab} className="anim-view-enter">
             {tab === 'today' && (
               <TodayView
                 state={state}
@@ -1206,6 +1360,7 @@ export default function App() {
                 onNotify={(msg) => showToast(msg)}
               />
             )}
+            </div>
 
             <BottomTabs
               activeTab={tab}
@@ -1236,11 +1391,21 @@ export default function App() {
           setState((prev) => ({ ...prev, autoRunWhenReady: enabled }))
         }
         onRunAutomationNow={(opp) => handleRunAutomationNow(opp, false)}
+        onInspectForm={handleInspectForm}
+        onScanFieldsWithPlaywright={handleScanFieldsWithPlaywright}
+        onReopenDetails={(id) =>
+          setState((prev) => ({
+            ...prev,
+            items: prev.items.map((i) => (i.id === id ? { ...i, st: 'need' } : i)),
+          }))
+        }
         onScheduleJob={handleScheduleJob}
         onCancelJob={handleCancelJob}
         onDispatchJob={handleDispatchJob}
         onClose={() => setSheetId(null)}
-        onPrepare={handlePrepare}
+        onPrepare={(item, answers, files, extra, saveToProfile, rawFiles) => {
+          void handlePrepare(item, answers, files, extra, saveToProfile, rawFiles);
+        }}
         onUpdateStatement={(id, value) =>
           setState((prev) => ({
             ...prev,

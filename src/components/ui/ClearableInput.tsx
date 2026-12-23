@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { X } from 'lucide-react';
 
 interface ClearableInputProps {
   value: string;
@@ -18,13 +19,13 @@ export function ClearableInput({
   value,
   onChange,
   type = 'text',
-  placeholder = ' ',
+  placeholder = '',
   multiline = false,
   id,
   name,
   autoComplete,
   ariaLabel,
-  minHeight = 110,
+  minHeight = 96,
   className = '',
 }: ClearableInputProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -39,8 +40,7 @@ export function ClearableInput({
     }
   };
 
-  const baseFieldClasses =
-    'w-full rounded-[14px] border-[1.5px] border-transparent bg-[var(--bg)] px-[14px] py-[13px] pr-[44px] text-[16px] text-[var(--tx)] placeholder:text-[var(--mu)]/70 transition-colors duration-150 focus:border-[var(--pr)] focus:bg-[var(--s)] focus:outline-none';
+  const baseFieldClasses = `vigil-input pr-[38px] ${className}`;
 
   return (
     <div className="relative">
@@ -54,7 +54,7 @@ export function ClearableInput({
           placeholder={placeholder}
           aria-label={ariaLabel}
           style={{ minHeight }}
-          className={`${baseFieldClasses} resize-y ${className}`}
+          className={`${baseFieldClasses} resize-y`}
         />
       ) : (
         <input
@@ -67,7 +67,7 @@ export function ClearableInput({
           placeholder={placeholder}
           autoComplete={autoComplete ?? (type === 'email' ? 'email' : undefined)}
           aria-label={ariaLabel}
-          className={`${baseFieldClasses} ${className}`}
+          className={baseFieldClasses}
         />
       )}
 
@@ -77,11 +77,11 @@ export function ClearableInput({
           tabIndex={-1}
           onClick={handleClear}
           aria-label="Clear"
-          className={`absolute right-[9px] flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--s2)] text-[15px] leading-none text-[var(--mu)] transition-all duration-150 hover:opacity-85 active:scale-90 ${
-            multiline ? 'top-[10px]' : 'top-1/2 -translate-y-1/2'
+          className={`absolute right-[7px] flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] transition-colors duration-150 hover:bg-[var(--s2)] hover:text-[var(--tx)] active:scale-90 ${
+            multiline ? 'top-[8px]' : 'top-1/2 -translate-y-1/2'
           }`}
         >
-          ×
+          <X className="h-[14px] w-[14px]" strokeWidth={2} />
         </button>
       )}
     </div>

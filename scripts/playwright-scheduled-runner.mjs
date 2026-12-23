@@ -25,6 +25,305 @@ import readline from 'node:readline';
 
 const ARTIFACT_DIR = path.resolve(process.cwd(), 'automation-artifacts');
 const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+const SAFE_DOC_ID_RE = /^doc_[a-z0-9]{6,32}$/i;
+const MAX_STEPS = 4;
+
+function isSafeNextLabel(rawText) {
+  const text = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!text || text.length > 42) return false;
+  if (
+    /\b(submit|apply|send|confirm|finish|complete|pay|checkout|purchase|delete|remove|cancel|back|prev|previous|log\s*in|sign\s*in|register|sign\s*up)\b/i.test(
+      text
+    )
+  ) {
+    return false;
+  }
+  return /^(next(\s+step|\s+page|\s*→|\s*›)?|continue|save\s*(&|and)\s*continue|proceed(\s+to\s+next)?)$/i.test(
+    text
+  );
+}
+
+function scoreDocumentMatch(doc, descriptor = '', accept = '') {
+  const hay = String(descriptor || '').toLowerCase();
+  const docKey = String(doc?.key || '').toLowerCase();
+  const docLabel = String(doc?.label || '').toLowerCase();
+  const docName = String(doc?.filename || '').toLowerCase();
+  const ext = path.extname(docName).toLowerCase();
+
+  // Respect explicit accept filter if provided
+  if (accept && accept.trim()) {
+    const tokens = accept
+      .toLowerCase()
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const mime = String(doc?.mimeType || '').toLowerCase();
+    const ok = tokens.some((tok) => {
+      if (tok === '*/*' || tok === ext) return true;
+      if (tok.endsWith('/*') && mime.startsWith(tok.slice(0, -1))) return true;
+      return mime && mime === tok;
+    });
+    if (!ok) return -1;
+  }
+
+  let score = 0;
+  const groups = [
+    { key: 'cv', re: /\b(cv|resume|résumé|curriculum\s*vitae)\b/i },
+    { key: 'transcript', re: /\b(transcript|academic\s*record|grade\s*sheet|statement\s*of\s*result|cgpa)\b/i },
+    { key: 'id', re: /\b(passport|national\s*id|government\s*id|identity|nin|driver'?s?\s*licen[cs]e)\b/i },
+    { key: 'letter', re: /\b(reference\s*letter|recommendation|cover\s*letter|motivation\s*letter|intro(duction)?\s*letter|siwes\s*letter)\b/i },
+    { key: 'certificate', re: /\b(certificate|degree|diploma|proof\s*of\s*enrollment|admission\s*letter)\b/i },
+    { key: 'photo', re: /\b(headshot|passport\s*photo|photograph|portrait|photo)\b/i },
+  ];
+
+  for (const g of groups) {
+    const inputMatches = g.re.test(hay);
+    const docMatches = docKey === g.key || g.re.test(`${docLabel} ${docName}`);
+    if (inputMatches && docMatches) score += 10;
+  }
+
+  // Fallback word overlap between doc label and input descriptor
+  const labelWords = docLabel
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3);
+  for (const word of labelWords) {
+    if (hay.includes(word)) score += 3;
+  }
+
+  return score;
+}
+
+function matchDocumentToInput(docs, descriptor, accept = '') {
+  if (!Array.isArray(docs) || docs.length === 0) return null;
+  let bestDoc = null;
+  let bestScore = 0;
+  for (const doc of docs) {
+    if (!doc?.localPath) continue;
+    const score = scoreDocumentMatch(doc, descriptor, accept);
+    if (score > bestScore) {
+      bestScore = score;
+      bestDoc = doc;
+    }
+  }
+  return bestScore > 0 ? bestDoc : null;
+}
+
+async function downloadJobDocuments(apiBase, secret, jobDocs, tempDir) {
+  const downloaded = [];
+  if (!Array.isArray(jobDocs) || jobDocs.length === 0) return downloaded;
+  fs.mkdirSync(tempDir, { recursive: true });
+  const resolvedBase = path.resolve(tempDir);
+
+  for (const doc of jobDocs) {
+    if (!doc?.id || !SAFE_DOC_ID_RE.test(String(doc.id))) continue;
+    try {
+      const res = await fetch(
+        `${apiBase}/api/automation/documents/${encodeURIComponent(String(doc.id))}`,
+        { headers: { Authorization: `Bearer ${secret}` } }
+      );
+      if (!res.ok) {
+        console.warn(`Could not download document ${doc.id}: HTTP ${res.status}`);
+        continue;
+      }
+      const rawFilename = path.basename(String(doc.filename || `${doc.id}.pdf`));
+      const safeFilename = rawFilename.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 96) || `${doc.id}.pdf`;
+      const dest = path.resolve(resolvedBase, `${doc.id}_${safeFilename}`);
+      if (!dest.startsWith(resolvedBase + path.sep)) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength === 0 || buf.byteLength > 8 * 1024 * 1024) continue;
+      fs.writeFileSync(dest, buf);
+      downloaded.push({
+        id: String(doc.id),
+        key: String(doc.key || ''),
+        label: String(doc.label || safeFilename),
+        filename: safeFilename,
+        mimeType: String(doc.mimeType || res.headers.get('content-type') || ''),
+        localPath: dest,
+      });
+    } catch (err) {
+      console.warn(`Document download error for ${doc.id}:`, err instanceof Error ? err.message : err);
+    }
+  }
+  return downloaded;
+}
+
+function cleanupTempDir(dirPath) {
+  try {
+    if (dirPath && fs.existsSync(dirPath)) {
+      fs.rmSync(dirPath, { recursive: true, force: true });
+    }
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
+async function extractVisibleFormFields(page, stepNumber = 1) {
+  return page.evaluate((step) => {
+    const isVisible = (el) => {
+      const rect = el.getBoundingClientRect();
+      const style = window.getComputedStyle(el);
+      if (style.visibility === 'hidden' || style.display === 'none') return false;
+      // Allow hidden file inputs if they have an associated label
+      if (el.tagName.toLowerCase() === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'file') {
+        return true;
+      }
+      return rect.width > 0 && rect.height > 0;
+    };
+
+    const getLabel = (el) => {
+      if (el.id) {
+        const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        if (lbl?.textContent) return lbl.textContent;
+      }
+      const parentLabel = el.closest('label');
+      if (parentLabel?.textContent) return parentLabel.textContent;
+      if (el.getAttribute('aria-label')) return el.getAttribute('aria-label');
+      if (el.getAttribute('placeholder')) return el.getAttribute('placeholder');
+      if (el.getAttribute('name')) return el.getAttribute('name').replace(/[_-]+/g, ' ');
+      return '';
+    };
+
+    const mapKey = (label, name, inputType) => {
+      const hay = `${label} ${name}`.toLowerCase();
+      if (/\b(referee|reference|recommender|advisor|supervisor|parent|guardian|emergency)\b/.test(hay)) {
+        if (/email/.test(hay)) return 'referee_email';
+        if (/phone|tel/.test(hay)) return 'referee_phone';
+        if (/role|title|position/.test(hay)) return 'referee_role';
+        if (/relation/.test(hay)) return 'referee_relation';
+        if (/name/.test(hay)) return 'referee_name';
+      }
+      if (inputType === 'file') {
+        if (/\b(cv|resume|résumé)\b/.test(hay)) return 'cv';
+        if (/transcript|grade|result/.test(hay)) return 'transcript';
+        if (/passport|national[\s_-]?id|\bid\b|identity/.test(hay)) return 'id';
+        if (/letter|recommend/.test(hay)) return 'letter';
+      }
+      if (/\blinkedin\b/.test(hay)) return 'linkedin';
+      if (/\bgithub\b/.test(hay)) return 'github';
+      if (/\b(portfolio|website|homepage)\b/.test(hay)) return 'portfolio';
+      if (/\be-?mail\b/.test(hay)) return 'email';
+      if (/\b(phone|mobile|whatsapp|telephone|tel)\b/.test(hay)) return 'phone';
+      if (/\b(first[\s_-]?name|given[\s_-]?name)\b/.test(hay)) return 'first_name';
+      if (/\b(last[\s_-]?name|surname|family[\s_-]?name)\b/.test(hay)) return 'last_name';
+      if (/\b(full[\s_-]?name|your[\s_-]?name|applicant[\s_-]?name)\b/.test(hay)) return 'name';
+      if (/\b(nationality|citizenship)\b/.test(hay)) return 'nationality';
+      if (/\b(city|town|state)\b/.test(hay)) return 'city';
+      if (/\b(country|residence)\b/.test(hay)) return 'country';
+      if (/\b(university|institution|school|college)\b/.test(hay)) return 'school';
+      if (/\b(course|major|program|degree|department|field[\s_-]?of[\s_-]?study)\b/.test(hay)) return 'course';
+      if (/\b(gpa|cgpa|grade|classification)\b/.test(hay)) return 'gpa';
+      if (/\b(graduation|grad[\s_-]?year)\b/.test(hay)) return 'gradYear';
+      if (/\b(language)\b/.test(hay)) return 'languages';
+      if (/\b(skill)\b/.test(hay)) return 'skills';
+      if (/\b(statement|motivation|cover[\s_-]?letter|essay|why)\b/.test(hay)) return 'statement';
+      if (/\b(bio|about[\s_-]?you|background)\b/.test(hay)) return 'bio';
+      return (label || name)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 32) || 'field';
+    };
+
+    const fields = [];
+    const seen = new Set();
+    for (const el of Array.from(document.querySelectorAll('input, textarea, select'))) {
+      if (el.disabled || !isVisible(el)) continue;
+      const tag = el.tagName.toLowerCase();
+      const inputType = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : tag;
+      const role = (el.getAttribute('role') || '').toLowerCase();
+      if (['hidden', 'submit', 'button', 'reset', 'image', 'password', 'search', 'checkbox', 'radio'].includes(inputType) || role === 'searchbox') {
+        continue;
+      }
+      if (el.closest('form[role="search"]')) continue;
+      const rawLabel = getLabel(el).replace(/\s+/g, ' ').trim();
+      const name = el.getAttribute('name') || '';
+      if (!rawLabel && !name) continue;
+      if (/\b(site[\s_-]?search|search[\s_-]?query|newsletter|cookie|csrf|honeypot|captcha|password)\b/i.test(`${rawLabel} ${name}`)) {
+        continue;
+      }
+      const label = (rawLabel || name).replace(/\*+$/, '').trim().slice(0, 80);
+      const key = mapKey(label, name, inputType);
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const required = Boolean(el.required || el.getAttribute('aria-required') === 'true' || rawLabel.includes('*'));
+      const currentVal = inputType === 'file' ? (el.files?.length ? 'attached' : '') : String(el.value || '').trim();
+      let fieldType = 'text';
+      let options;
+      if (inputType === 'file') fieldType = 'file';
+      else if (tag === 'textarea') fieldType = 'textarea';
+      else if (tag === 'select') {
+        fieldType = 'select';
+        const opts = Array.from(el.options)
+          .map((o) => String(o.text || '').trim())
+          .filter((o) => o && !/^(select|choose|please select|--)/i.test(o))
+          .slice(0, 15);
+        if (opts.length > 0) options = opts;
+      }
+
+      fields.push({
+        k: key,
+        l: label,
+        t: fieldType,
+        required,
+        filled: currentVal.length > 0,
+        step,
+        ...(options ? { options } : {}),
+      });
+      if (fields.length >= 25) break;
+    }
+    return fields;
+  }, stepNumber);
+}
+
+async function uploadMatchingFiles(page, localDocs) {
+  const uploaded = [];
+  const unmatched = [];
+  const fileInputs = page.locator('input[type="file"]');
+  const count = await fileInputs.count();
+  if (count === 0) return { uploaded, unmatched };
+
+  for (let i = 0; i < count; i += 1) {
+    const loc = fileInputs.nth(i);
+    const meta = await loc.evaluate((el) => {
+      const parts = [];
+      if (el.id) {
+        const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        if (lbl?.textContent) parts.push(lbl.textContent);
+      }
+      const parentLabel = el.closest('label');
+      if (parentLabel?.textContent) parts.push(parentLabel.textContent);
+      const container = el.closest('div, section, fieldset');
+      if (container && (container.textContent || '').length < 180) {
+        parts.push(container.textContent || '');
+      }
+      if (el.getAttribute('aria-label')) parts.push(el.getAttribute('aria-label'));
+      if (el.getAttribute('name')) parts.push(el.getAttribute('name'));
+      if (el.id) parts.push(el.id);
+      return {
+        descriptor: parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 200),
+        accept: el.getAttribute('accept') || '',
+        disabled: Boolean(el.disabled),
+        alreadyHasFile: Boolean(el.files && el.files.length > 0),
+      };
+    });
+
+    if (meta.disabled || meta.alreadyHasFile) continue;
+    const match = matchDocumentToInput(localDocs, meta.descriptor, meta.accept);
+    if (!match) {
+      unmatched.push(`Upload needed: ${meta.descriptor.slice(0, 60) || 'Attachment'}`);
+      continue;
+    }
+    try {
+      await loc.setInputFiles(match.localPath);
+      uploaded.push(`${match.label} (${match.filename})`);
+    } catch (err) {
+      console.warn(`File attach failed for ${match.filename}:`, err instanceof Error ? err.message : err);
+      unmatched.push(`Upload manually: ${match.label}`);
+    }
+  }
+  return { uploaded, unmatched };
+}
 
 function parseArgs(argv) {
   const args = {};
@@ -270,6 +569,8 @@ async function detectPortalGates(page) {
     const hasCaptchaText =
       bodyText.includes('verify you are human') ||
       bodyText.includes('checking your browser') ||
+      bodyText.includes('verifying your browser') ||
+      bodyText.includes('vercel security checkpoint') ||
       bodyText.includes('attention required');
 
     const hasExplicitLoginHeading = Array.from(document.querySelectorAll('h1, h2, form button'))
@@ -294,7 +595,7 @@ async function detectPortalGates(page) {
   });
 }
 
-async function findApplyLink(page) {
+async function findApplyTrigger(page) {
   return page.evaluate(() => {
     const isVisible = (el) => {
       const rect = el.getBoundingClientRect();
@@ -302,41 +603,69 @@ async function findApplyLink(page) {
       return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
     };
 
-    const candidates = Array.from(document.querySelectorAll('a[href]')).filter(isVisible);
+    const candidates = Array.from(document.querySelectorAll('a[href], button, [role="button"]')).filter(isVisible);
     let best = null;
     let bestScore = 0;
 
-    for (const a of candidates) {
-      const rawHref = a.getAttribute('href') || '';
-      if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('mailto:') || rawHref.startsWith('tel:') || rawHref.startsWith('javascript:')) {
-        continue;
-      }
-      let href = '';
-      try {
-        href = new URL(rawHref, window.location.href).toString();
-      } catch {
-        continue;
-      }
-      if (href === window.location.href) continue;
-
-      const text = (a.innerText || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    for (const el of candidates) {
+      const tag = el.tagName.toLowerCase();
+      const text = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
       if (!text || text.length > 60) continue;
+
+      let href = '';
+      if (tag === 'a') {
+        const rawHref = el.getAttribute('href') || '';
+        if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('mailto:') || rawHref.startsWith('tel:') || rawHref.startsWith('javascript:')) {
+          continue;
+        }
+        try {
+          href = new URL(rawHref, window.location.href).toString();
+        } catch {
+          continue;
+        }
+        if (href === window.location.href) continue;
+      }
 
       let score = 0;
       if (/^apply(\s+now|\s+here|\s+online|\s+today)?$/i.test(text)) score = 10;
-      else if (/\b(start|begin|submit|open|go to)\s+(your\s+)?application\b/i.test(text)) score = 9;
+      else if (/\b(start|begin|open|go to)\s+(your\s+)?application\b/i.test(text)) score = 9;
       else if (/\bapplication\s+form\b/i.test(text)) score = 8;
       else if (/\bapply\s+now\b/i.test(text)) score = 8;
-      else if (/\bapply\b/i.test(text) && /\/(apply|application|form|register)/i.test(href)) score = 7;
+      else if (tag === 'a' && /\bapply\b/i.test(text) && /\/(apply|application|form|register)/i.test(href)) score = 7;
 
       if (score > bestScore) {
         bestScore = score;
-        best = href;
+        best = {
+          kind: tag === 'a' ? 'link' : 'button',
+          href: href || undefined,
+          text,
+        };
       }
     }
 
     return best;
   });
+}
+
+async function findSafeNextButton(page) {
+  const buttons = page.locator('button, input[type="button"], [role="button"], a[role="button"]');
+  const count = await buttons.count();
+  for (let i = 0; i < count; i += 1) {
+    const loc = buttons.nth(i);
+    try {
+      if (!(await loc.isVisible())) continue;
+      if (await loc.isDisabled()) continue;
+      const text = await loc.evaluate((el) =>
+        (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()
+      );
+      if (isSafeNextLabel(text)) {
+        return { locator: loc, label: text };
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 async function fillVisibleFields(page, rules) {
@@ -383,18 +712,14 @@ async function fillVisibleFields(page, rules) {
         const type = (el.getAttribute('type') || '').toLowerCase();
         const role = (el.getAttribute('role') || '').toLowerCase();
 
-        // Never touch passwords, hidden controls, checkboxes, radios, file uploads, search bars, or submit buttons
+        // Skip non-fillable controls (file inputs are handled separately via setInputFiles)
         if (['password', 'hidden', 'submit', 'button', 'reset', 'checkbox', 'radio', 'file', 'search'].includes(type) || role === 'searchbox') {
-          if (type === 'file') {
-            skipped.push(`File upload: ${getDescriptor(el) || 'Attachment'}`);
-          }
           continue;
         }
         if ((el.value || '').trim().length > 0) continue;
 
         const desc = getDescriptor(el);
         if (!desc) continue;
-        // Skip site-wide search boxes
         if (/\b(site[\s_-]?search|search[\s_-]?box|search[\s_-]?query)\b/i.test(desc) || el.closest('form[role="search"]')) {
           continue;
         }
@@ -483,6 +808,21 @@ async function loadPlaywright() {
   }
 }
 
+function mergeDiscoveredFields(existing, nextFields) {
+  const map = new Map(existing.map((f) => [f.k, f]));
+  for (const field of nextFields) {
+    map.set(field.k, {
+      k: field.k,
+      l: field.l,
+      t: field.t,
+      required: Boolean(field.required),
+      step: field.step || 1,
+      ...(field.options ? { options: field.options } : {}),
+    });
+  }
+  return Array.from(map.values()).slice(0, 30);
+}
+
 async function runCloudMode() {
   const apiBase = validateApiBaseUrl(process.env.VIGIL_API_URL);
   const secret = (process.env.VIGIL_AUTOMATION_SECRET || '').trim();
@@ -529,7 +869,11 @@ async function runCloudMode() {
         await postCallback(apiBase, secret, job.id, 'error', {
           filledCount: 0,
           filledFields: [],
+          uploadedFiles: [],
           manualItems: [],
+          discoveredFields: [],
+          missingRequiredFields: [],
+          stepsVisited: 0,
           requiresLogin: false,
           hasCaptcha: false,
           portalOpen: false,
@@ -540,7 +884,8 @@ async function runCloudMode() {
         continue;
       }
 
-      console.log(`Running job ${safeId}: ${job.title} -> ${targetUrl}`);
+      const tempDocsDir = safeArtifactPath(`tmp_${safeId}`);
+      console.log(`Running job ${safeId} (${job.mode}): ${job.title} -> ${targetUrl}`);
       const context = await browser.newContext({
         viewport: { width: 1280, height: 800 },
         userAgent:
@@ -549,77 +894,175 @@ async function runCloudMode() {
       const page = await context.newPage();
 
       try {
+        const localDocs =
+          job.mode === 'fill_and_review'
+            ? await downloadJobDocuments(apiBase, secret, job.payload?.documents || [], tempDocsDir)
+            : [];
+
         await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
-        await page.waitForTimeout(1800);
+        await page.waitForTimeout(2200);
 
         let gates = await detectPortalGates(page);
         let filled = [];
+        let uploadedFiles = [];
         let skipped = [];
+        let discoveredFields = [];
+        let missingRequiredFields = [];
         let followedApplyLink = false;
+        let stepsVisited = 1;
 
-        if (job.mode === 'fill_and_review' && !gates.hasCaptcha && !gates.requiresLogin && !gates.portalClosed) {
-          const rules = buildFieldRules(job.payload || {});
-          const result = await fillVisibleFields(page, rules);
-          filled = result.filled;
-          skipped = result.skipped;
+        if (!gates.hasCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+          // Follow an obvious Apply link or button (up to 2 hops) if the current page has no form fields
+          for (let hop = 0; hop < 2; hop += 1) {
+            const currentFields = await extractVisibleFormFields(page, 1);
+            if (currentFields.length > 0) break;
+            const trigger = await findApplyTrigger(page);
+            if (!trigger) break;
 
-          // If the landing page is just an overview with no empty inputs, follow one obvious Apply link
-          if (filled.length === 0) {
-            const candidateApplyUrl = await findApplyLink(page);
-            const safeApplyUrl = candidateApplyUrl ? await validatePublicUrl(candidateApplyUrl) : null;
-            if (safeApplyUrl && safeApplyUrl !== page.url()) {
+            if (trigger.kind === 'link' && trigger.href) {
+              const safeApplyUrl = await validatePublicUrl(trigger.href);
+              if (!safeApplyUrl || safeApplyUrl === page.url()) break;
               console.log(`Following Apply link: ${safeApplyUrl}`);
               try {
                 await page.goto(safeApplyUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
-                await page.waitForTimeout(1600);
+                await page.waitForTimeout(1800);
                 followedApplyLink = true;
-                gates = await detectPortalGates(page);
-                if (!gates.hasCaptcha && !gates.requiresLogin && !gates.portalClosed) {
-                  const secondPass = await fillVisibleFields(page, rules);
-                  filled = secondPass.filled;
-                  skipped = Array.from(new Set([...skipped, ...secondPass.skipped]));
-                }
               } catch (navErr) {
-                console.warn('Could not open secondary Apply link:', navErr instanceof Error ? navErr.message : navErr);
+                console.warn('Could not open Apply link:', navErr instanceof Error ? navErr.message : navErr);
+                break;
               }
+            } else {
+              console.log(`Clicking Apply button: ${trigger.text}`);
+              try {
+                await page.getByRole('button', { name: trigger.text, exact: true }).first().click({ timeout: 5000 });
+                await page.waitForTimeout(1800);
+                followedApplyLink = true;
+              } catch {
+                break;
+              }
+            }
+
+            gates = await detectPortalGates(page);
+            if (gates.hasCaptcha || gates.requiresLogin || gates.portalClosed) break;
+          }
+        }
+
+        if (job.mode === 'scan_fields' && !gates.hasCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+          const stepFields = await extractVisibleFormFields(page, 1);
+          discoveredFields = mergeDiscoveredFields(discoveredFields, stepFields);
+          missingRequiredFields = stepFields
+            .filter((f) => f.required && !f.filled)
+            .map(({ k, l, t, required, options, step }) => ({ k, l, t, required, step, ...(options ? { options } : {}) }));
+        } else if (job.mode === 'fill_and_review' && !gates.hasCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+          const rules = buildFieldRules(job.payload || {});
+
+          for (let step = 1; step <= MAX_STEPS; step += 1) {
+            stepsVisited = step;
+            const textRes = await fillVisibleFields(page, rules);
+            filled = Array.from(new Set([...filled, ...textRes.filled]));
+            skipped = Array.from(new Set([...skipped, ...textRes.skipped]));
+
+            const fileRes = await uploadMatchingFiles(page, localDocs);
+            uploadedFiles = Array.from(new Set([...uploadedFiles, ...fileRes.uploaded]));
+            skipped = Array.from(new Set([...skipped, ...fileRes.unmatched]));
+
+            const snapshotFields = await extractVisibleFormFields(page, step);
+            discoveredFields = mergeDiscoveredFields(discoveredFields, snapshotFields);
+
+            const stepMissing = snapshotFields
+              .filter((f) => f.required && !f.filled)
+              .map(({ k, l, t, required, options, step: s }) => ({
+                k,
+                l,
+                t,
+                required,
+                step: s,
+                ...(options ? { options } : {}),
+              }));
+            missingRequiredFields = mergeDiscoveredFields(missingRequiredFields, stepMissing);
+
+            // Advance to next step ONLY if we filled/uploaded something, no required field is blocking us, and a safe Next/Continue button exists
+            if (
+              step < MAX_STEPS &&
+              stepMissing.length === 0 &&
+              (textRes.filled.length > 0 || fileRes.uploaded.length > 0)
+            ) {
+              const nextBtn = await findSafeNextButton(page);
+              if (!nextBtn) break;
+              console.log(`Advancing safely via "${nextBtn.label}" (step ${step} -> ${step + 1})`);
+              const prevUrl = page.url();
+              try {
+                await nextBtn.locator.click({ timeout: 5000 });
+                await page.waitForTimeout(2000);
+                gates = await detectPortalGates(page);
+                if (gates.hasCaptcha || gates.requiresLogin || gates.portalClosed) break;
+                const afterFields = await extractVisibleFormFields(page, step + 1);
+                if (page.url() === prevUrl && JSON.stringify(afterFields.map((f) => f.k)) === JSON.stringify(snapshotFields.map((f) => f.k))) {
+                  break;
+                }
+              } catch {
+                break;
+              }
+            } else {
+              break;
             }
           }
         }
 
         const checklist = (job.payload?.checklist || []).map((c) => `Attach: ${c}`);
-        const manualItems = [...skipped, ...checklist];
+        const manualItems = [...skipped, ...(uploadedFiles.length > 0 ? [] : checklist)];
         const screenshotPath = safeArtifactPath(`${safeId}.png`);
         await page.screenshot({ path: screenshotPath, fullPage: true });
 
         const needsUserAction =
-          gates.requiresLogin || gates.hasCaptcha || gates.portalClosed || (job.mode === 'fill_and_review' && filled.length === 0);
+          gates.requiresLogin ||
+          gates.hasCaptcha ||
+          gates.portalClosed ||
+          missingRequiredFields.length > 0 ||
+          (job.mode === 'fill_and_review' && filled.length === 0 && uploadedFiles.length === 0);
 
         let summary = '';
         if (gates.portalClosed) {
           summary = 'Portal appears closed or no longer accepting applications.';
         } else if (gates.hasCaptcha) {
-          summary = 'Verification check (CAPTCHA) detected. Open the official link to continue manually.';
+          summary = 'Browser security check / CAPTCHA blocked automatic reading. Open the official link on your device to continue.';
         } else if (gates.requiresLogin) {
           summary = followedApplyLink
             ? 'Followed the Apply link and reached a sign-in page. Log in on your device to finish and submit.'
             : 'Portal requires account sign-in first. Open the link on your phone/laptop to log in and finish.';
         } else if (job.mode === 'preflight_check') {
           summary = 'Pre-flight check passed: portal is live and open for applications.';
-        } else if (filled.length > 0) {
-          summary = `${
-            followedApplyLink ? 'Opened the application form, f' : 'F'
-          }illed ${filled.length} matching field${filled.length === 1 ? '' : 's'} and saved a review screenshot. Paused before Submit.`;
+        } else if (job.mode === 'scan_fields') {
+          summary =
+            discoveredFields.length > 0
+              ? `Scanned the live form and found ${discoveredFields.length} real field${discoveredFields.length === 1 ? '' : 's'}. Review and fill missing answers in Vigil.`
+              : 'Opened the portal, though no visible form inputs appeared yet.';
+        } else if (filled.length > 0 || uploadedFiles.length > 0) {
+          const uploadNote =
+            uploadedFiles.length > 0
+              ? ` and attached ${uploadedFiles.length} file${uploadedFiles.length === 1 ? '' : 's'}`
+              : '';
+          const stepNote = stepsVisited > 1 ? ` across ${stepsVisited} steps` : '';
+          const missingNote =
+            missingRequiredFields.length > 0
+              ? ` ${missingRequiredFields.length} required field${missingRequiredFields.length === 1 ? '' : 's'} still need your answer.`
+              : '';
+          summary = `Filled ${filled.length} field${filled.length === 1 ? '' : 's'}${uploadNote}${stepNote}. Paused before Submit.${missingNote}`;
         } else {
-          summary = 'Portal is open, though no empty matching fields appeared on the landing step.';
+          summary = 'Portal is open, though no empty matching fields appeared on the first step.';
         }
 
         const report = {
           finalUrl: (await validatePublicUrl(page.url())) || targetUrl,
           pageTitle: gates.pageTitle,
           followedApplyLink,
+          stepsVisited,
           filledCount: filled.length,
           filledFields: filled,
+          uploadedFiles,
           manualItems,
+          discoveredFields,
+          missingRequiredFields,
           requiresLogin: gates.requiresLogin,
           hasCaptcha: gates.hasCaptcha,
           portalOpen: !gates.portalClosed,
@@ -643,7 +1086,11 @@ async function runCloudMode() {
         await postCallback(apiBase, secret, job.id, 'error', {
           filledCount: 0,
           filledFields: [],
+          uploadedFiles: [],
           manualItems: [],
+          discoveredFields: [],
+          missingRequiredFields: [],
+          stepsVisited: 0,
           requiresLogin: false,
           hasCaptcha: false,
           portalOpen: false,
@@ -652,6 +1099,7 @@ async function runCloudMode() {
           artifactRunUrl: runUrl,
         });
       } finally {
+        cleanupTempDir(tempDocsDir);
         await context.close();
       }
     }
@@ -679,10 +1127,11 @@ async function runLocalPackMode(packArg) {
 
   const playwright = await loadPlaywright();
   const rules = buildFieldRules(pack);
+  const localDocs = (pack.documents || []).filter((d) => d?.localPath && fs.existsSync(d.localPath));
 
   console.log(`\nOpening official page: ${targetUrl}`);
   console.log(`Opportunity: ${pack.title || 'Application'}`);
-  console.log(`Loaded ${rules.length} reusable field rules.\n`);
+  console.log(`Loaded ${rules.length} reusable field rules and ${localDocs.length} local file(s).\n`);
 
   const browser = await playwright.chromium.launch({ headless: false });
   const context = await browser.newContext({ viewport: null });
@@ -703,11 +1152,16 @@ async function runLocalPackMode(packArg) {
       if (answer === 'q' || answer === 'quit' || answer === 'exit') break;
 
       const { filled, skipped } = await fillVisibleFields(page, rules);
+      const { uploaded, unmatched } = await uploadMatchingFiles(page, localDocs);
       console.log(`\nFilled ${filled.length} field(s) (highlighted in teal):`);
       for (const f of filled) console.log(`  + ${f}`);
-      if (skipped.length > 0 || (pack.checklist || []).length > 0) {
+      if (uploaded.length > 0) {
+        console.log(`\nAttached ${uploaded.length} file(s):`);
+        for (const u of uploaded) console.log(`  + ${u}`);
+      }
+      if (skipped.length > 0 || unmatched.length > 0 || (pack.checklist || []).length > 0) {
         console.log('\nManual items to double-check / attach yourself:');
-        for (const s of skipped) console.log(`  - ${s}`);
+        for (const s of [...skipped, ...unmatched]) console.log(`  - ${s}`);
         for (const c of pack.checklist || []) console.log(`  - Attachment: ${c}`);
       }
       console.log('\nReview everything carefully. Vigil never clicks Submit automatically.');
@@ -717,6 +1171,8 @@ async function runLocalPackMode(packArg) {
     await browser.close();
   }
 }
+
+export { isSafeNextLabel, matchDocumentToInput, scoreDocumentMatch };
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -734,7 +1190,13 @@ async function main() {
   process.exit(1);
 }
 
-main().catch((err) => {
-  console.error('Playwright runner error:', err);
-  process.exit(1);
-});
+const isDirectRun =
+  process.argv[1] &&
+  path.resolve(process.argv[1]).endsWith('playwright-scheduled-runner.mjs');
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error('Playwright runner error:', err);
+    process.exit(1);
+  });
+}

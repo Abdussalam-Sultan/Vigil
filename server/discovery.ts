@@ -571,6 +571,121 @@ export async function runDiscoveryScan(
   }
 }
 
+export interface FormInspectionResult {
+  url: string;
+  finalUrl: string;
+  title?: string;
+  formScanStatus: 'verified_html' | 'external_form' | 'js_challenge' | 'needs_browser_scan';
+  notice: string;
+  fields: Array<{
+    k: string;
+    l: string;
+    t: 'text' | 'textarea' | 'file' | 'select';
+    required?: boolean;
+    options?: string[];
+  }>;
+  applyLinks: string[];
+}
+
+export async function inspectOpportunityForm(rawUrl: string): Promise<FormInspectionResult> {
+  const cleanUrl = sanitizeHttpUrl(rawUrl);
+  if (!cleanUrl) {
+    const err = new Error('Please provide a valid HTTP or HTTPS URL.') as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const fetched = await fetchPublicPageRespectful(cleanUrl);
+  const finalUrl = fetched.finalUrl || cleanUrl;
+
+  if (fetched.isJsChallenge) {
+    return {
+      url: cleanUrl,
+      finalUrl,
+      title: fetched.title,
+      formScanStatus: 'js_challenge',
+      notice:
+        fetched.reason ||
+        'This site uses a browser security checkpoint (JavaScript verification) that blocks direct HTTP reading. Use Scan in browser (Playwright) or open the portal directly.',
+      fields: [],
+      applyLinks: [],
+    };
+  }
+
+  const directFields = (fetched.formFields || []).map((f) => ({
+    k: f.k,
+    l: f.l,
+    t: f.t,
+    ...(f.required ? { required: true } : {}),
+    ...(f.options && f.options.length > 0 ? { options: f.options } : {}),
+  }));
+
+  if (directFields.length > 0) {
+    return {
+      url: cleanUrl,
+      finalUrl,
+      title: fetched.title,
+      formScanStatus: 'verified_html',
+      notice: `Found ${directFields.length} real form field${directFields.length === 1 ? '' : 's'} on this page.`,
+      fields: directFields,
+      applyLinks: fetched.applyLinks || [],
+    };
+  }
+
+  const applyLinks = fetched.applyLinks || [];
+  if (applyLinks.length > 0) {
+    const firstApplyUrl = sanitizeHttpUrl(applyLinks[0]);
+    if (firstApplyUrl && firstApplyUrl !== finalUrl) {
+      const hop = await fetchPublicPageRespectful(firstApplyUrl);
+      if (hop.isJsChallenge) {
+        return {
+          url: cleanUrl,
+          finalUrl: hop.finalUrl || firstApplyUrl,
+          title: hop.title || fetched.title,
+          formScanStatus: 'js_challenge',
+          notice:
+            hop.reason ||
+            'The linked application form uses a browser verification check. Use Scan in browser (Playwright) or open the form directly.',
+          fields: [],
+          applyLinks,
+        };
+      }
+      const hopFields = (hop.formFields || []).map((f) => ({
+        k: f.k,
+        l: f.l,
+        t: f.t,
+        ...(f.required ? { required: true } : {}),
+        ...(f.options && f.options.length > 0 ? { options: f.options } : {}),
+      }));
+      if (hopFields.length > 0) {
+        return {
+          url: cleanUrl,
+          finalUrl: hop.finalUrl || firstApplyUrl,
+          title: hop.title || fetched.title,
+          formScanStatus: 'external_form',
+          notice: `Followed the Apply link and found ${hopFields.length} real form field${hopFields.length === 1 ? '' : 's'}.`,
+          fields: hopFields,
+          applyLinks,
+        };
+      }
+    }
+  }
+
+  return {
+    url: cleanUrl,
+    finalUrl,
+    title: fetched.title,
+    formScanStatus: 'needs_browser_scan',
+    notice:
+      fetched.reason ||
+      'No static HTML form fields were found on this page — it may load its form dynamically with JavaScript or behind a sign-in step. Try Scan in browser (Playwright) or open the official link.',
+    fields: [],
+    applyLinks,
+  };
+}
+
 export interface ExtractedUrlOpportunity {
   opportunity: ServerOpportunity;
   fetchMethod: 'direct_html' | 'url_context';
@@ -593,8 +708,51 @@ export async function extractOpportunityFromUrl(
   }
 
   const fetched = await fetchPublicPageRespectful(cleanUrl);
-  const finalUrl = fetched.finalUrl || cleanUrl;
+  let finalUrl = fetched.finalUrl || cleanUrl;
   const host = extractHostname(finalUrl);
+
+  let realFields = (fetched.formFields || []).map((f) => ({
+    k: f.k,
+    l: f.l,
+    t: f.t,
+    ...(f.required ? { required: true } : {}),
+    ...(f.options && f.options.length > 0 ? { options: f.options } : {}),
+  }));
+  const applyLinks = fetched.applyLinks || [];
+  let formScanStatus: ServerOpportunity['formScanStatus'] = fetched.isJsChallenge
+    ? 'js_challenge'
+    : realFields.length > 0
+      ? 'verified_html'
+      : 'needs_browser_scan';
+  let formNotice = fetched.isJsChallenge
+    ? fetched.reason ||
+      'This site uses a browser security checkpoint (JavaScript check) that blocks direct field reading. Use Scan in browser (Playwright) or open the link directly.'
+    : '';
+
+  if (!fetched.isJsChallenge && realFields.length === 0 && applyLinks.length > 0) {
+    const firstApplyUrl = sanitizeHttpUrl(applyLinks[0]);
+    if (firstApplyUrl && firstApplyUrl !== finalUrl) {
+      const hop = await fetchPublicPageRespectful(firstApplyUrl);
+      if (hop.isJsChallenge) {
+        formScanStatus = 'js_challenge';
+        formNotice =
+          hop.reason ||
+          'The linked application form uses a browser verification check. Use Scan in browser (Playwright) or open it directly.';
+      } else if (hop.formFields && hop.formFields.length > 0) {
+        realFields = hop.formFields.map((f) => ({
+          k: f.k,
+          l: f.l,
+          t: f.t,
+          ...(f.required ? { required: true } : {}),
+          ...(f.options && f.options.length > 0 ? { options: f.options } : {}),
+        }));
+        formScanStatus = 'external_form';
+        formNotice = `Found ${realFields.length} real field${realFields.length === 1 ? '' : 's'} on the linked application form.`;
+      }
+    }
+  } else if (realFields.length > 0) {
+    formNotice = `Found ${realFields.length} real form field${realFields.length === 1 ? '' : 's'} on this page.`;
+  }
 
   let rawText = '';
   let fetchMethod: 'direct_html' | 'url_context' = 'direct_html';
@@ -603,9 +761,9 @@ export async function extractOpportunityFromUrl(
     const interaction = await withTimeout(
       ai.interactions.create({
         model: GEMINI_MODEL,
-        input: `Extract structured opportunity details and concrete requirements from this page.\nURL: ${finalUrl}\nTitle: ${fetched.title || ''}\nNotes: ${notes || ''}\nStudent: ${profile.course || ''}, ${profile.country || ''}\n\nText:\n${fetched.text}\n\nReturn ONLY a JSON object with keys: title, provider, category, amount, deadline (YYYY-MM-DD or ''), url, tier (strong|good|stretch), match (0-100), fit (up to 3 strings), watch, minutes (number), req (array of {k,l,t} where t is 'text'|'textarea'|'file').`,
+        input: `Extract structured opportunity details and concrete requirements from this page.\nURL: ${finalUrl}\nTitle: ${fetched.title || ''}\nNotes: ${notes || ''}\nStudent: ${profile.course || ''}, ${profile.country || ''}\n\nText:\n${fetched.text}\n\nReturn ONLY a JSON object with keys: title, provider, category, amount, deadline (YYYY-MM-DD or ''), url, tier (strong|good|stretch), match (0-100), fit (up to 3 strings), watch, minutes (number), req (array of {k,l,t} where t is 'text'|'textarea'|'file' — ONLY include requirements explicitly stated on the page, or [] if unclear).`,
         system_instruction:
-          'Extract accurate details and requirements strictly from the text. Output valid JSON only.',
+          'Extract accurate details and requirements strictly from the text. Never invent generic form fields. Output valid JSON only.',
         store: false,
       }),
       15_000,
@@ -623,12 +781,50 @@ export async function extractOpportunityFromUrl(
     }
 
     fetchMethod = 'url_context';
+    // If blocked by a JS security checkpoint, keep the response honest and do not invent fake fields
+    if (fetched.isJsChallenge) {
+      const hostName = host.replace(/^www\./, '');
+      const slugTitle = finalUrl
+        .split('/')
+        .filter(Boolean)
+        .slice(-1)[0]
+        ?.replace(/[-_]+/g, ' ')
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+      return {
+        opportunity: {
+          id: 'opp_' + crypto.randomBytes(5).toString('hex'),
+          title: (slugTitle ? `${slugTitle} Application` : `${hostName} Application`).slice(0, 140),
+          provider: hostName.slice(0, 120),
+          category: 'Opportunities',
+          amount: 'See site',
+          deadline: '',
+          url: finalUrl,
+          tier: 'good',
+          match: 75,
+          fit: [`Saved from ${hostName}`],
+          watch:
+            'Site uses a browser security checkpoint (e.g. Vercel/Cloudflare). Run Scan in browser or open directly to load exact fields.',
+          minutes: 20,
+          req: [],
+          formScanStatus: 'js_challenge',
+          formNotice,
+          applyLinks: [],
+          isOfficialSource: isOfficialSourceUrl(finalUrl, hostName),
+          sourceVerified: false,
+          discoveredAt: new Date().toISOString(),
+          createdAt: Date.now(),
+        },
+        fetchMethod: 'direct_html',
+        robotsNote: fetched.reason,
+      };
+    }
+
     const interaction = await withTimeout(
       ai.interactions.create({
         model: GEMINI_MODEL,
-        input: `Inspect ${finalUrl} and extract structured opportunity details and concrete requirements. Notes: ${notes || 'None'}. Student country: ${profile.country || ''}, course: ${profile.course || ''}. Return ONLY a JSON object with keys: title, provider, category, amount, deadline (YYYY-MM-DD or ''), url, tier (strong|good|stretch), match (0-100), fit (up to 3 strings), watch, minutes (number), req (array of {k,l,t} where t is 'text'|'textarea'|'file').`,
+        input: `Inspect ${finalUrl} and extract structured opportunity details and concrete requirements. Notes: ${notes || 'None'}. Student country: ${profile.country || ''}, course: ${profile.course || ''}. Return ONLY a JSON object with keys: title, provider, category, amount, deadline (YYYY-MM-DD or ''), url, tier (strong|good|stretch), match (0-100), fit (up to 3 strings), watch, minutes (number), req (array of {k,l,t} where t is 'text'|'textarea'|'file' — ONLY include explicitly stated requirements, or [] if inaccessible).`,
         system_instruction:
-          'Extract accurate opportunity details and requirements strictly from the URL. Output valid JSON only.',
+          'Extract accurate opportunity details and requirements strictly from the URL. Never invent generic fields. Output valid JSON only.',
         tools: [{ type: 'url_context' }],
         store: false,
       }),
@@ -648,8 +844,22 @@ export async function extractOpportunityFromUrl(
   }
 
   const resolvedUrl = sanitizeHttpUrl(parsed.url) || finalUrl;
+  finalUrl = resolvedUrl;
   const provider = String(parsed.provider || host).trim();
   const match = Math.max(0, Math.min(100, Math.round(Number(parsed.match) || 80)));
+
+  // Use real extracted HTML form fields whenever found; otherwise only keep explicit page reqs (no fake defaults)
+  const resolvedReq =
+    realFields.length > 0
+      ? realFields
+      : Array.isArray(parsed.req) && parsed.req.length > 0
+        ? sanitizeRequirements(parsed.req)
+        : [];
+
+  if (!formNotice && resolvedReq.length === 0) {
+    formNotice =
+      'No form fields were exposed in static HTML. Use Scan in browser (Playwright) or open the portal to inspect the live form.';
+  }
 
   return {
     opportunity: {
@@ -667,7 +877,10 @@ export async function extractOpportunityFromUrl(
         : [`Extracted from ${host}`],
       watch: String(parsed.watch || '').trim().slice(0, 220),
       minutes: Math.max(5, Math.min(90, Math.round(Number(parsed.minutes) || 20))),
-      req: sanitizeRequirements(parsed.req),
+      req: resolvedReq,
+      formScanStatus,
+      formNotice,
+      applyLinks,
       isOfficialSource: isOfficialSourceUrl(resolvedUrl, provider),
       sourceVerified: true,
       discoveredAt: new Date().toISOString(),

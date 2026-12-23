@@ -4,8 +4,10 @@ import {
   CalendarClock,
   Check,
   Download,
+  Loader2,
   Play,
   RotateCcw,
+  ScanSearch,
   Trash2,
   X,
 } from 'lucide-react';
@@ -19,6 +21,7 @@ import type {
 } from '../../types/vigil';
 import { daysUntil, isSafeHttpsUrl, missingRequirements, uid } from '../../utils/vigil';
 import { ClearableInput } from '../ui/ClearableInput';
+import { CustomSelect } from '../ui/CustomSelect';
 import { CopyButton } from '../ui/CopyButton';
 
 type SheetTab = 'draft' | 'details' | 'schedule';
@@ -31,6 +34,9 @@ interface ApplicationSheetProps {
   autoRunWhenReady: boolean;
   onToggleAutoRun: (enabled: boolean) => void;
   onRunAutomationNow: (item: Opportunity) => Promise<void>;
+  onInspectForm: (item: Opportunity) => Promise<void>;
+  onScanFieldsWithPlaywright: (item: Opportunity) => Promise<void>;
+  onReopenDetails: (id: string) => void;
   onScheduleJob: (item: Opportunity, scheduledForIso: string, mode: AutomationMode) => Promise<void>;
   onCancelJob: (jobId: string) => Promise<void>;
   onDispatchJob: (jobId: string) => Promise<void>;
@@ -40,7 +46,8 @@ interface ApplicationSheetProps {
     answers: Record<string, { label: string; value: string }>,
     files: DocumentRecord[],
     extra: { label: string; value: string } | null,
-    saveToProfile: boolean
+    saveToProfile: boolean,
+    rawFiles?: Record<string, File>
   ) => void;
   onUpdateStatement: (id: string, value: string) => void;
   onRegenerate: (id: string) => void;
@@ -111,6 +118,9 @@ export function ApplicationSheet({
   autoRunWhenReady,
   onToggleAutoRun,
   onRunAutomationNow,
+  onInspectForm,
+  onScanFieldsWithPlaywright,
+  onReopenDetails,
   onScheduleJob,
   onCancelJob,
   onDispatchJob,
@@ -134,6 +144,7 @@ export function ApplicationSheet({
   const [scheduleInput, setScheduleInput] = useState('');
   const [scheduleMode, setScheduleMode] = useState<AutomationMode>('fill_and_review');
   const [scheduleBusy, setScheduleBusy] = useState(false);
+  const [inspectBusy, setInspectBusy] = useState(false);
 
   useEffect(() => {
     setAnswers({});
@@ -234,7 +245,7 @@ export function ApplicationSheet({
     const ev = extraValue.trim();
     const extra = el && ev ? { label: el, value: ev } : null;
 
-    onPrepare(item, collectedAnswers, collectedFiles, extra, saveToProfile);
+    onPrepare(item, collectedAnswers, collectedFiles, extra, saveToProfile, files);
   };
 
   const handleDownloadPack = () => {
@@ -331,10 +342,79 @@ export function ApplicationSheet({
     if (item.st === 'need' || item.st === 'new') {
       return (
         <div>
+          {/* Live real-form inspection bar */}
+          {isSafeHttpsUrl(item.url) && (
+            <div className="mb-[14px] rounded-[14px] bg-[var(--bg)] px-[13px] py-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                <span className="min-w-0 flex-1 text-[12.5px] leading-[1.4] text-[var(--mu)]">
+                  {item.formNotice ||
+                    (item.req.length > 0
+                      ? 'Check the live form to pull its exact fields before drafting.'
+                      : 'No static form fields detected yet. Scan the portal to grab the exact questions.')}
+                </span>
+                <div className="flex shrink-0 items-center gap-[6px]">
+                  <button
+                    type="button"
+                    disabled={inspectBusy}
+                    onClick={async () => {
+                      setInspectBusy(true);
+                      try {
+                        await onInspectForm(item);
+                      } finally {
+                        setInspectBusy(false);
+                      }
+                    }}
+                    className="inline-flex min-h-[34px] cursor-pointer items-center gap-[5px] rounded-[9px] border border-[var(--bd)] bg-[var(--s)] px-[10px] text-[12px] font-semibold text-[var(--tx)] disabled:opacity-50"
+                  >
+                    {inspectBusy ? (
+                      <Loader2 className="h-[13px] w-[13px] animate-spin text-[var(--pr)]" />
+                    ) : (
+                      <ScanSearch className="h-[13px] w-[13px] text-[var(--pr)]" />
+                    )}
+                    Scan form
+                  </button>
+                  {(item.formScanStatus === 'js_challenge' ||
+                    item.formScanStatus === 'needs_browser_scan' ||
+                    item.req.length === 0) && (
+                    <button
+                      type="button"
+                      disabled={scheduleBusy}
+                      onClick={async () => {
+                        setScheduleBusy(true);
+                        try {
+                          await onScanFieldsWithPlaywright(item);
+                        } finally {
+                          setScheduleBusy(false);
+                        }
+                      }}
+                      className="inline-flex min-h-[34px] cursor-pointer items-center gap-[5px] rounded-[9px] border-0 bg-[var(--pl)] px-[10px] text-[12px] font-semibold text-[var(--pr)] disabled:opacity-50"
+                    >
+                      <Play className="h-[12px] w-[12px]" />
+                      In browser
+                    </button>
+                  )}
+                </div>
+              </div>
+              {item.formScanStatus === 'js_challenge' && (
+                <a
+                  href={item.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-[8px] inline-flex items-center gap-[4px] text-[12px] font-semibold text-[var(--pr)] no-underline hover:underline"
+                >
+                  Open portal directly
+                  <ArrowUpRight className="h-[13px] w-[13px]" />
+                </a>
+              )}
+            </div>
+          )}
+
           <p className="mt-0 mb-[16px] text-[14.5px] leading-[1.5] text-[var(--mu)]">
             {missing.length > 0
-              ? `Add ${missing.length} quick detail${missing.length === 1 ? '' : 's'} so Vigil can draft your application.`
-              : 'You already have everything needed to generate a draft.'}
+              ? `Add ${missing.length} detail${missing.length === 1 ? '' : 's'} so Vigil can prepare and auto-fill this application.`
+              : item.req.length > 0
+                ? 'You already have everything needed to generate a draft.'
+                : 'Scan the form above or add your own prompts below before drafting.'}
           </p>
 
           <div className="flex flex-col gap-[14px]">
@@ -342,17 +422,33 @@ export function ApplicationSheet({
               <div key={req.k}>
                 <label className="mb-[5px] block text-[13px] font-medium text-[var(--mu)]">
                   {req.l}
+                  {req.required && (
+                    <span className="ml-[3px] text-[var(--rd)]" aria-label="required">
+                      *
+                    </span>
+                  )}
                 </label>
                 {req.t === 'file' ? (
                   <input
                     type="file"
+                    accept=".pdf,.doc,.docx,.txt,.png,.jpg,.jpeg"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (file) {
                         setFiles((prev) => ({ ...prev, [req.k]: file }));
                       }
                     }}
-                    className="w-full rounded-[14px] border-[1.5px] border-transparent bg-[var(--bg)] px-[14px] py-[11px] text-[15px] text-[var(--tx)] focus:border-[var(--pr)] focus:bg-[var(--s)] focus:outline-none"
+                    className="vigil-input"
+                  />
+                ) : req.t === 'select' && req.options && req.options.length > 0 ? (
+                  <CustomSelect
+                    value={answers[req.k] || ''}
+                    onChange={(val) =>
+                      setAnswers((prev) => ({ ...prev, [req.k]: String(val) }))
+                    }
+                    placeholder="Choose an option…"
+                    ariaLabel={req.l}
+                    options={req.options.map((opt) => ({ value: opt, label: opt }))}
                   />
                 ) : (
                   <ClearableInput
@@ -734,6 +830,49 @@ export function ApplicationSheet({
                 </div>
               )}
 
+              {(scheduledJob.report?.uploadedFiles || []).length > 0 && (
+                <div className="mt-[10px] border-t border-[var(--bd)] pt-[10px]">
+                  <div className="mb-[5px] text-[11.5px] font-semibold text-[var(--pr)]">
+                    Files attached ({scheduledJob.report!.uploadedFiles!.length})
+                  </div>
+                  <div className="flex flex-wrap gap-[5px]">
+                    {scheduledJob.report!.uploadedFiles!.map((fileLabel, idx) => (
+                      <span
+                        key={`${fileLabel}-${idx}`}
+                        className="inline-flex items-center gap-[4px] rounded-[8px] bg-[var(--pl)] px-[8px] py-[3px] text-[12px] font-medium text-[var(--pr)]"
+                      >
+                        <Check className="h-[11px] w-[11px]" strokeWidth={2.8} />
+                        {fileLabel}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(scheduledJob.report?.missingRequiredFields || []).length > 0 && (
+                <div className="mt-[10px] border-t border-[var(--bd)] pt-[10px]">
+                  <div className="mb-[5px] flex items-center justify-between gap-[8px]">
+                    <span className="text-[11.5px] font-semibold text-[var(--warn-tx)]">
+                      Required fields still missing ({scheduledJob.report!.missingRequiredFields!.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onReopenDetails(item.id)}
+                      className="cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold text-[var(--pr)] hover:underline"
+                    >
+                      Answer them
+                    </button>
+                  </div>
+                  <ul className="m-0 flex list-none flex-col gap-[3px] p-0 text-[12.5px] text-[var(--mu)]">
+                    {scheduledJob.report!.missingRequiredFields!.slice(0, 6).map((f) => (
+                      <li key={f.k} className="[overflow-wrap:anywhere]">
+                        • {f.l}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               {(scheduledJob.report?.manualItems || []).length > 0 && (
                 <div className="mt-[10px] border-t border-[var(--bd)] pt-[10px]">
                   <div className="mb-[4px] text-[11.5px] font-semibold text-[var(--mu)]">
@@ -843,18 +982,19 @@ export function ApplicationSheet({
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-[4px] rounded-[12px] bg-[var(--bg)] p-[4px]">
+          <div className="grid grid-cols-3 gap-[4px] rounded-[12px] bg-[var(--bg)] p-[4px]">
             {(
               [
                 ['fill_and_review', 'Fill & pause'],
-                ['preflight_check', 'Pre-flight check'],
+                ['scan_fields', 'Scan fields'],
+                ['preflight_check', 'Check live'],
               ] as const
             ).map(([modeKey, label]) => (
               <button
                 key={modeKey}
                 type="button"
                 onClick={() => setScheduleMode(modeKey)}
-                className={`min-h-[40px] cursor-pointer rounded-[9px] border-0 px-[8px] py-[6px] text-[13px] font-semibold transition-all ${
+                className={`min-h-[40px] cursor-pointer rounded-[9px] border-0 px-[6px] py-[6px] text-[12.5px] font-semibold whitespace-nowrap transition-all ${
                   scheduleMode === modeKey
                     ? 'bg-[var(--s)] text-[var(--pr)] shadow-sm'
                     : 'bg-transparent text-[var(--mu)]'

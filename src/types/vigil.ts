@@ -2,7 +2,7 @@ export type OpportunityStatus = 'new' | 'need' | 'busy' | 'ready' | 'done' | 'sk
 
 export type OpportunityTier = 'strong' | 'good' | 'stretch';
 
-export type RequirementFieldType = 'text' | 'textarea' | 'file';
+export type RequirementFieldType = 'text' | 'textarea' | 'file' | 'select';
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 
@@ -42,6 +42,9 @@ export interface DocumentRecord {
   k: string;
   l: string;
   n: string;
+  serverId?: string;
+  mimeType?: string;
+  sizeBytes?: number;
 }
 
 export interface ExtraDetail {
@@ -88,6 +91,9 @@ export interface RequirementField {
   k: string;
   l: string;
   t: RequirementFieldType;
+  required?: boolean;
+  options?: string[];
+  step?: number;
 }
 
 export interface ApplicationAnswer {
@@ -125,6 +131,9 @@ export interface Opportunity {
   isOfficialSource?: boolean;
   sourceVerified?: boolean;
   discoveredAt?: string;
+  formScanStatus?: 'verified_html' | 'external_form' | 'js_challenge' | 'needs_browser_scan';
+  formNotice?: string;
+  applyLinks?: string[];
 }
 
 export interface DiscoveryRunLog {
@@ -191,7 +200,7 @@ export interface VigilState {
   autoRunWhenReady?: boolean;
 }
 
-export type AutomationMode = 'fill_and_review' | 'preflight_check';
+export type AutomationMode = 'fill_and_review' | 'preflight_check' | 'scan_fields';
 
 export type AutomationJobStatus =
   | 'scheduled'
@@ -207,9 +216,13 @@ export interface AutomationJobReport {
   finalUrl?: string;
   pageTitle?: string;
   followedApplyLink?: boolean;
+  stepsVisited?: number;
   filledCount: number;
   filledFields: string[];
+  uploadedFiles?: string[];
   manualItems: string[];
+  discoveredFields?: RequirementField[];
+  missingRequiredFields?: RequirementField[];
   requiresLogin: boolean;
   hasCaptcha: boolean;
   portalOpen: boolean;

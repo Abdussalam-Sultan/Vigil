@@ -56,14 +56,37 @@ export interface ServerOpportunity {
   fit: string[];
   watch: string;
   minutes: number;
-  req: Array<{ k: string; l: string; t: 'text' | 'textarea' | 'file' }>;
+  req: DiscoveredFormField[];
+  formScanStatus?: 'verified_html' | 'external_form' | 'js_challenge' | 'needs_browser_scan';
+  formNotice?: string;
+  applyLinks?: string[];
   isOfficialSource: boolean;
   sourceVerified: boolean;
   discoveredAt: string;
   createdAt: number;
 }
 
-export type AutomationMode = 'fill_and_review' | 'preflight_check';
+export interface StoredDocumentRecord {
+  id: string;
+  key: string;
+  label: string;
+  filename: string;
+  storedName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+}
+
+export interface DiscoveredFormField {
+  k: string;
+  l: string;
+  t: 'text' | 'textarea' | 'file' | 'select';
+  required?: boolean;
+  options?: string[];
+  step?: number;
+}
+
+export type AutomationMode = 'fill_and_review' | 'preflight_check' | 'scan_fields';
 
 export type AutomationJobStatus =
   | 'scheduled'
@@ -79,9 +102,13 @@ export interface AutomationJobReport {
   finalUrl?: string;
   pageTitle?: string;
   followedApplyLink?: boolean;
+  stepsVisited?: number;
   filledCount: number;
   filledFields: string[];
+  uploadedFiles?: string[];
   manualItems: string[];
+  discoveredFields?: DiscoveredFormField[];
+  missingRequiredFields?: DiscoveredFormField[];
   requiresLogin: boolean;
   hasCaptcha: boolean;
   portalOpen: boolean;
@@ -112,7 +139,13 @@ export interface AutomationJob {
     statement: string;
     answers: Array<{ q: string; a: string }>;
     checklist: string[];
-    documents: Array<{ label: string; filename: string }>;
+    documents: Array<{
+      id?: string;
+      key?: string;
+      label: string;
+      filename: string;
+      mimeType?: string;
+    }>;
   };
   report?: AutomationJobReport;
 }
@@ -122,6 +155,7 @@ export interface PersistedDiscoveryStore {
   discovered: ServerOpportunity[];
   runs: DiscoveryRunLog[];
   automationJobs: AutomationJob[];
+  documents: StoredDocumentRecord[];
 }
 
 const DEFAULT_STORE: PersistedDiscoveryStore = {
@@ -150,6 +184,7 @@ const DEFAULT_STORE: PersistedDiscoveryStore = {
   discovered: [],
   runs: [],
   automationJobs: [],
+  documents: [],
 };
 
 function assertConfined(target: string): void {
@@ -174,6 +209,9 @@ export function readStore(): PersistedDiscoveryStore {
       automationJobs: Array.isArray(parsed.automationJobs)
         ? parsed.automationJobs.slice(0, 100)
         : [],
+      documents: Array.isArray(parsed.documents)
+        ? parsed.documents.slice(0, 40)
+        : [],
     };
   } catch {
     return structuredClone(DEFAULT_STORE);
@@ -196,6 +234,7 @@ export function writeStore(store: PersistedDiscoveryStore): void {
           discovered: store.discovered.slice(0, 250),
           runs: store.runs.slice(0, 30),
           automationJobs: store.automationJobs.slice(0, 100),
+          documents: (store.documents || []).slice(0, 40),
         },
         null,
         2
