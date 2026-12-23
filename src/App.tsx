@@ -18,16 +18,23 @@ import {
 } from './constants/vigil';
 import {
   cancelScheduledRun,
+  clearServerNotifications,
   completeScheduledRun,
   deleteServerDocument,
   fetchAutomationStatus,
   fetchDiscoveryStatus,
+  fetchServerNotifications,
   generateApplicationPack,
   inspectOpportunityFormUrl,
+  isWebPushSupported,
+  markServerNotificationsRead,
   scanOpportunities,
   scheduleAutomationRun,
+  sendTestPushNotification,
+  subscribeBrowserPush,
   syncDiscoveryConfig,
   triggerScheduledRunNow,
+  unsubscribeBrowserPush,
   uploadDocumentFile,
 } from './services/vigilService';
 import type {
@@ -38,6 +45,7 @@ import type {
   DiscoverySource,
   DocumentRecord,
   EssaySnippet,
+  NotificationDeliveryStatus,
   OnboardingStep,
   Opportunity,
   RefereeRecord,
@@ -68,12 +76,14 @@ export default function App() {
   const [scanMessage, setScanMessage] = useState<string>(SCAN_MESSAGES[0]);
   const [runs, setRuns] = useState<DiscoveryRunLog[]>([]);
   const [automation, setAutomation] = useState<AutomationStatusResponse | null>(null);
+  const [notificationDelivery, setNotificationDelivery] =
+    useState<NotificationDeliveryStatus | null>(null);
   const [sheetId, setSheetId] = useState<string | null>(null);
   const [addUrlOpen, setAddUrlOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
-  const notifiedJobReportsRef = useRef<Set<string>>(new Set());
+  const seenServerNotificationIdsRef = useRef<Set<string>>(new Set());
   const scanAbortRef = useRef<AbortController | null>(null);
   const generateAbortRefs = useRef<Map<string, AbortController>>(new Map());
   const stateRef = useRef(state);
@@ -103,6 +113,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [
     state.done,
+    state.autoSearch,
     state.cadence,
     state.time,
     state.minMatch,
@@ -111,10 +122,18 @@ export default function App() {
     state.dest,
     state.q,
     state.sources,
+    state.p.name,
     state.p.country,
+    state.p.city,
+    state.p.nationality,
     state.p.school,
     state.p.course,
     state.p.gpa,
+    state.p.gradYear,
+    state.p.skills,
+    state.p.interests,
+    state.p.careerGoals,
+    state.p.bio,
   ]);
 
   // Load server discovery status, run history, and any opportunities found automatically in background
@@ -158,15 +177,23 @@ export default function App() {
       unreadCount > 0 ? `(${unreadCount}) Vigil` : 'Vigil: scholarship agent';
   }, [unreadCount]);
 
-  // Mark inbox items read when entering Inbox tab
+  // Mark inbox items read when entering Inbox tab (and sync to server)
   useEffect(() => {
     if (tab === 'inbox' && unreadCount > 0) {
+      const serverIdsToRead = state.inbox
+        .filter((n) => !n.r && n.serverId)
+        .map((n) => n.serverId as string);
       setState((prev) => ({
         ...prev,
         inbox: prev.inbox.map((n) => (n.r ? n : { ...n, r: 1 })),
       }));
+      if (serverIdsToRead.length > 0) {
+        void markServerNotificationsRead(serverIdsToRead).catch(() => {
+          // Non-blocking sync
+        });
+      }
     }
-  }, [tab, unreadCount]);
+  }, [tab, unreadCount, state.inbox]);
 
   const showToast = useCallback(
     (message: string, actionLabel?: string, onAction?: () => void) => {
@@ -217,7 +244,7 @@ export default function App() {
   );
 
   const refreshAutomationStatus = useCallback(
-    async (notifyNew = false) => {
+    async (_notifyNew = false) => {
       try {
         const data = await fetchAutomationStatus();
         setAutomation(data);
@@ -263,43 +290,112 @@ export default function App() {
             return changed ? { ...prev, items: nextItems } : prev;
           });
         }
-
-        for (const job of data.jobs || []) {
-          if (
-            (job.status === 'ready_for_review' ||
-              job.status === 'action_needed' ||
-              job.status === 'error') &&
-            job.report?.checkedAt
-          ) {
-            const key = `${job.id}:${job.report.checkedAt}`;
-            if (!notifiedJobReportsRef.current.has(key)) {
-              notifiedJobReportsRef.current.add(key);
-              if (notifyNew) {
-                const heading =
-                  job.status === 'ready_for_review'
-                    ? 'Application ready to review'
-                    : job.status === 'action_needed'
-                      ? 'Scheduled run needs you'
-                      : 'Scheduled run failed';
-                pushNotification(
-                  heading,
-                  `${job.title}: ${job.report.summary}`,
-                  job.opportunityId
-                );
-              }
-            }
-          }
-        }
       } catch {
         // Ignore transient status fetch issues
       }
     },
-    [pushNotification]
+    []
+  );
+
+  const refreshServerNotifications = useCallback(
+    async (notifyToasts = false) => {
+      try {
+        const data = await fetchServerNotifications();
+        setNotificationDelivery(data.delivery);
+        const incoming = data.notifications || [];
+        if (incoming.length === 0) return;
+
+        const freshEntries: Array<{
+          serverId: string;
+          level: 'info' | 'success' | 'action' | 'error';
+          t: string;
+          b: string;
+          at: string;
+          r: 0 | 1;
+          id?: string;
+        }> = [];
+        for (const n of incoming) {
+          if (seenServerNotificationIdsRef.current.has(n.id)) continue;
+          seenServerNotificationIdsRef.current.add(n.id);
+          freshEntries.push({
+            serverId: n.id,
+            level: n.level,
+            t: n.title,
+            b: n.body,
+            id: n.opportunityId,
+            at: new Date(n.createdAt).toLocaleString(),
+            r: n.read ? 1 : 0,
+          });
+        }
+        if (freshEntries.length === 0) return;
+
+        setState((prev) => {
+          const existingServerIds = new Set(
+            prev.inbox.map((item) => item.serverId).filter(Boolean)
+          );
+          const unique = freshEntries.filter(
+            (item) => !existingServerIds.has(item.serverId)
+          );
+          if (unique.length === 0) return prev;
+          return {
+            ...prev,
+            inbox: [...unique, ...prev.inbox].slice(0, 60),
+          };
+        });
+
+        const latestUnread = freshEntries.find((e) => !e.r);
+        if (notifyToasts && latestUnread) {
+          showToast(latestUnread.t);
+          try {
+            if (
+              stateRef.current.notif &&
+              typeof Notification !== 'undefined' &&
+              Notification.permission === 'granted'
+            ) {
+              new Notification(latestUnread.t, { body: latestUnread.b });
+            }
+          } catch {
+            // Ignore restricted environments
+          }
+        }
+      } catch {
+        // Ignore transient errors
+      }
+    },
+    [showToast]
   );
 
   useEffect(() => {
     void refreshAutomationStatus(false);
-  }, [refreshAutomationStatus]);
+    void refreshServerNotifications(false);
+    if (
+      stateRef.current.notif &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted' &&
+      isWebPushSupported()
+    ) {
+      void subscribeBrowserPush()
+        .then((delivery) => {
+          if (delivery) setNotificationDelivery(delivery);
+        })
+        .catch(() => {
+          // Non-blocking push re-sync
+        });
+    }
+  }, [refreshAutomationStatus, refreshServerNotifications]);
+
+  // Immediately catch up on background activity when the user re-opens or refocuses the app
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && stateRef.current.done) {
+        void refreshDiscoveryStatus(true);
+        void refreshAutomationStatus(true);
+        void refreshServerNotifications(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [refreshAutomationStatus, refreshDiscoveryStatus, refreshServerNotifications]);
 
   // Poll faster (every 10s) while any Playwright job is actively running so mobile updates land promptly
   const hasRunningJob = Boolean(
@@ -309,9 +405,10 @@ export default function App() {
     if (!hasRunningJob) return;
     const interval = window.setInterval(() => {
       void refreshAutomationStatus(true);
+      void refreshServerNotifications(true);
     }, 10_000);
     return () => window.clearInterval(interval);
-  }, [hasRunningJob, refreshAutomationStatus]);
+  }, [hasRunningJob, refreshAutomationStatus, refreshServerNotifications]);
 
   const handleScheduleJob = useCallback(
     async (item: Opportunity, scheduledForIso: string, mode: AutomationMode) => {
@@ -713,14 +810,20 @@ export default function App() {
         }
       }
 
-      // Periodically sync any newly discovered opportunities and finished automation runs
+      // Periodically sync any newly discovered opportunities, finished runs, and background alerts
       void refreshDiscoveryStatus(true);
       void refreshAutomationStatus(true);
+      void refreshServerNotifications(true);
     };
 
     const interval = window.setInterval(tick, 60_000);
     return () => window.clearInterval(interval);
-  }, [pushNotification, refreshAutomationStatus, refreshDiscoveryStatus]);
+  }, [
+    pushNotification,
+    refreshAutomationStatus,
+    refreshDiscoveryStatus,
+    refreshServerNotifications,
+  ]);
 
   const handleSelectTab = (next: TabKey) => {
     setTab(next);
@@ -738,16 +841,56 @@ export default function App() {
   };
 
   const handleToggleNotif = async () => {
+    if (stateRef.current.notif) {
+      try {
+        const delivery = await unsubscribeBrowserPush();
+        if (delivery) setNotificationDelivery(delivery);
+      } catch {
+        // Non-blocking unsubscribe
+      }
+      setState((prev) => ({ ...prev, notif: false }));
+      showToast('Browser push turned off');
+      return;
+    }
+
     try {
       const permission = await Notification.requestPermission();
       const granted = permission === 'granted';
       setState((prev) => ({ ...prev, notif: granted }));
       if (!granted) {
         showToast('Browser alerts are blocked here. In-app alerts still work.');
+        return;
+      }
+      if (isWebPushSupported()) {
+        try {
+          const delivery = await subscribeBrowserPush();
+          if (delivery) setNotificationDelivery(delivery);
+          showToast('Push notifications enabled');
+        } catch {
+          showToast('Browser alerts enabled (in-app fallback active)');
+        }
+      } else {
+        showToast('In-app alerts are on.');
       }
     } catch {
       setState((prev) => ({ ...prev, notif: !prev.notif }));
       showToast('In-app alerts are on.');
+    }
+  };
+
+  const handleTestPush = async () => {
+    try {
+      const result = await sendTestPushNotification();
+      setNotificationDelivery(result.delivery);
+      showToast(
+        result.sent > 0
+          ? 'Test push sent to your device'
+          : 'No active push device found. Toggle Notifications off and back on.'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Could not send test push notification.'
+      );
     }
   };
 
@@ -909,7 +1052,14 @@ export default function App() {
         extra: nextExtra,
         docs: nextDocs,
         items: prev.items.map((x) =>
-          x.id === item.id ? { ...x, ans: nextItemAns, req: nextItemReq } : x
+          x.id === item.id
+            ? {
+                ...x,
+                ans: { ...(x.ans || {}), ...nextItemAns },
+                req: nextItemReq,
+                docChoices: x.docChoices,
+              }
+            : x
         ),
       };
     });
@@ -998,6 +1148,53 @@ export default function App() {
         extra: [...prev.extra, removed],
       }));
     });
+  };
+
+  // Profile alternate values (variants) & per-application pickers
+  const handleAddVariant = (key: string, label: string, value: string) => {
+    setState((prev) => ({
+      ...prev,
+      variants: [
+        ...(prev.variants || []),
+        { id: uid(), key, label, value },
+      ],
+    }));
+    showToast(`Saved ${label}`);
+  };
+
+  const handleDeleteVariant = (id: string) => {
+    const removed = (state.variants || []).find((v) => v.id === id);
+    if (!removed) return;
+    setState((prev) => ({
+      ...prev,
+      variants: (prev.variants || []).filter((v) => v.id !== id),
+    }));
+    showToast(`Removed ${removed.label}`, 'Undo', () => {
+      setState((prev) => ({
+        ...prev,
+        variants: [...(prev.variants || []), removed],
+      }));
+    });
+  };
+
+  const handleSelectFieldChoice = (id: string, key: string, value: string) => {
+    setState((prev) => ({
+      ...prev,
+      items: prev.items.map((i) =>
+        i.id === id ? { ...i, ans: { ...(i.ans || {}), [key]: value } } : i
+      ),
+    }));
+  };
+
+  const handleSelectDocChoice = (id: string, reqKey: string, docId: string) => {
+    setState((prev) => ({
+      ...prev,
+      items: prev.items.map((i) =>
+        i.id === id
+          ? { ...i, docChoices: { ...(i.docChoices || {}), [reqKey]: docId } }
+          : i
+      ),
+    }));
   };
 
   // Vault handlers
@@ -1288,7 +1485,12 @@ export default function App() {
                 onOpenItem={(id) =>
                   handleOpenItem(state.items.find((i) => i.id === id))
                 }
-                onClearInbox={() => setState((prev) => ({ ...prev, inbox: [] }))}
+                onClearInbox={() => {
+                  setState((prev) => ({ ...prev, inbox: [] }));
+                  void clearServerNotifications().catch(() => {
+                    // Non-blocking sync
+                  });
+                }}
               />
             )}
 
@@ -1297,10 +1499,16 @@ export default function App() {
                 state={state}
                 runs={runs}
                 automation={automation}
+                autoSearch={state.autoSearch !== false}
+                onToggleAutoSearch={(enabled) =>
+                  setState((prev) => ({ ...prev, autoSearch: enabled }))
+                }
                 autoRunWhenReady={state.autoRunWhenReady !== false}
                 onToggleAutoRun={(enabled) =>
                   setState((prev) => ({ ...prev, autoRunWhenReady: enabled }))
                 }
+                onAddVariant={handleAddVariant}
+                onDeleteVariant={handleDeleteVariant}
                 onDispatchJob={handleDispatchJob}
                 onCancelJob={handleCancelJob}
                 onOpenOpportunity={(oppId) =>
@@ -1360,6 +1568,8 @@ export default function App() {
                 onNotify={(msg) => showToast(msg)}
                 unreadCount={unreadCount}
                 onOpenInbox={() => handleSelectTab('inbox')}
+                notificationDelivery={notificationDelivery}
+                onSendTestPush={handleTestPush}
               />
             )}
             </div>
@@ -1426,6 +1636,8 @@ export default function App() {
         onMarkSubmitted={handleMarkSubmitted}
         onRestore={handleRestore}
         onRemove={handleRemoveItem}
+        onSelectFieldChoice={handleSelectFieldChoice}
+        onSelectDocChoice={handleSelectDocChoice}
         onNotify={(msg) => showToast(msg)}
       />
 

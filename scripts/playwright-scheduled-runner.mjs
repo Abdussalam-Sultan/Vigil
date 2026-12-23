@@ -247,6 +247,8 @@ async function extractVisibleFormFields(page, stepNumber = 1) {
       seen.add(key);
 
       const required = Boolean(el.required || el.getAttribute('aria-required') === 'true' || rawLabel.includes('*'));
+      const inputMode = (el.getAttribute('inputmode') || '').toLowerCase();
+      const hay = `${label} ${name}`.toLowerCase();
       const currentVal = inputType === 'file' ? (el.files?.length ? 'attached' : '') : String(el.value || '').trim();
       let fieldType = 'text';
       let options;
@@ -257,9 +259,16 @@ async function extractVisibleFormFields(page, stepNumber = 1) {
         const opts = Array.from(el.options)
           .map((o) => String(o.text || '').trim())
           .filter((o) => o && !/^(select|choose|please select|--)/i.test(o))
-          .slice(0, 15);
+          .slice(0, 25);
         if (opts.length > 0) options = opts;
-      }
+      } else if (inputType === 'url' || inputMode === 'url') fieldType = 'url';
+      else if (inputType === 'email' || inputMode === 'email') fieldType = 'email';
+      else if (inputType === 'tel' || inputMode === 'tel') fieldType = 'tel';
+      else if (inputType === 'number' || inputMode === 'numeric' || inputMode === 'decimal') fieldType = 'number';
+      else if (inputType === 'date') fieldType = 'date';
+      else if (/\b(url|link|website|portfolio|linkedin|github|homepage|cv\s*link|resume\s*link)\b/.test(hay) && !/\b(username|handle|id)\b/.test(hay)) fieldType = 'url';
+      else if (/\be-?mail\b/.test(hay)) fieldType = 'email';
+      else if (/\b(phone|mobile|whatsapp|telephone)\b/.test(hay)) fieldType = 'tel';
 
       fields.push({
         k: key,

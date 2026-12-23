@@ -35,6 +35,9 @@ export const DESTINATIONS = [
 ] as const;
 
 export const CADENCE_OPTIONS: { key: SearchCadence; label: string }[] = [
+  { key: 'hourly', label: 'Continuous (hourly)' },
+  { key: 'every_3h', label: 'Every 3 hours' },
+  { key: 'every_6h', label: 'Every 6 hours' },
   { key: 'daily', label: 'Daily' },
   { key: 'weekdays', label: 'Weekdays' },
   { key: 'weekly', label: 'Weekly' },
@@ -125,6 +128,7 @@ export interface ProfileFieldDef {
   multiline?: boolean;
   placeholder?: string;
   half?: boolean;
+  allowMultiple?: boolean;
 }
 
 export interface ProfileSectionDef {
@@ -141,8 +145,8 @@ export const PROFILE_SECTIONS: ProfileSectionDef[] = [
     description: 'Used across contact forms and regional eligibility checks.',
     fields: [
       { key: 'name', label: 'Full name', placeholder: 'As on your academic records' },
-      { key: 'email', label: 'Email', type: 'email', placeholder: 'you@university.edu', half: true },
-      { key: 'phone', label: 'Phone', type: 'tel', placeholder: '+234 800 000 0000', half: true },
+      { key: 'email', label: 'Email', type: 'email', placeholder: 'you@university.edu', half: true, allowMultiple: true },
+      { key: 'phone', label: 'Phone', type: 'tel', placeholder: '+234 800 000 0000', half: true, allowMultiple: true },
       { key: 'country', label: 'Country of residence', placeholder: 'e.g. Nigeria', half: true },
       { key: 'city', label: 'City or state', placeholder: 'e.g. Lagos', half: true },
       { key: 'nationality', label: 'Nationality', placeholder: 'e.g. Nigerian', half: true },
@@ -154,8 +158,8 @@ export const PROFILE_SECTIONS: ProfileSectionDef[] = [
     title: 'Academics',
     description: 'Helps Vigil match degree levels, GPA cutoffs, and graduation windows.',
     fields: [
-      { key: 'school', label: 'University or school', placeholder: 'e.g. University of Lagos' },
-      { key: 'course', label: 'Course and current year', placeholder: 'e.g. Computer Engineering, 300 Level', half: true },
+      { key: 'school', label: 'University or school', placeholder: 'e.g. University of Lagos', allowMultiple: true },
+      { key: 'course', label: 'Course and current year', placeholder: 'e.g. Computer Engineering, 300 Level', half: true, allowMultiple: true },
       { key: 'gradYear', label: 'Expected graduation year', placeholder: 'e.g. 2027', half: true },
       { key: 'gpa', label: 'GPA or class of degree', placeholder: 'e.g. 4.4 / 5.0 or First Class', half: true },
       { key: 'testScores', label: 'Test scores (optional)', placeholder: 'e.g. IELTS 7.5, GRE 320', half: true },
@@ -166,9 +170,9 @@ export const PROFILE_SECTIONS: ProfileSectionDef[] = [
     title: 'Links & portfolio',
     description: 'Auto-filled into internship, hackathon, and scholarship portals.',
     fields: [
-      { key: 'linkedin', label: 'LinkedIn URL', type: 'url', placeholder: 'https://linkedin.com/in/yourname' },
-      { key: 'github', label: 'GitHub URL', type: 'url', placeholder: 'https://github.com/yourname', half: true },
-      { key: 'portfolio', label: 'Portfolio or website', type: 'url', placeholder: 'https://yourname.dev', half: true },
+      { key: 'linkedin', label: 'LinkedIn URL', type: 'url', placeholder: 'https://linkedin.com/in/yourname', allowMultiple: true },
+      { key: 'github', label: 'GitHub URL', type: 'url', placeholder: 'https://github.com/yourname', half: true, allowMultiple: true },
+      { key: 'portfolio', label: 'Portfolio or website', type: 'url', placeholder: 'https://yourname.dev', half: true, allowMultiple: true },
     ],
   },
   {
@@ -176,13 +180,13 @@ export const PROFILE_SECTIONS: ProfileSectionDef[] = [
     title: 'Background, skills & goals',
     description: 'Gives Vigil real context so recommendations and essay drafts sound like you.',
     fields: [
-      { key: 'skills', label: 'Key skills', placeholder: 'e.g. Python, React, circuit design, data analysis' },
+      { key: 'skills', label: 'Key skills', placeholder: 'e.g. Python, React, circuit design, data analysis', allowMultiple: true },
       { key: 'interests', label: 'Research or career interests', placeholder: 'e.g. renewable energy, AI safety, fintech', half: true },
       { key: 'availability', label: 'Availability / work status', placeholder: 'e.g. SIWES Jul–Dec 2027, remote OK', half: true },
       { key: 'financialNeed', label: 'Funding preference', placeholder: 'e.g. Fully funded, stipend, tuition waiver' },
       { key: 'experience', label: 'Projects, leadership & work experience', multiline: true, placeholder: 'Briefly list internships, club leadership, volunteering, or standout projects.' },
       { key: 'careerGoals', label: 'Post-graduation goals', multiline: true, placeholder: 'Where do you want this degree, grant, or role to take you in 2–5 years?' },
-      { key: 'bio', label: 'About you', multiline: true, placeholder: 'Your story, strengths, or background in a few sentences.' },
+      { key: 'bio', label: 'About you', multiline: true, placeholder: 'Your story, strengths, or background in a few sentences.', allowMultiple: true },
     ],
   },
 ];
@@ -237,11 +241,13 @@ export const INITIAL_STATE: VigilState = {
   p: {},
   docs: [],
   extra: [],
+  variants: [],
   essays: [],
   referees: [],
   awards: [],
   sources: DEFAULT_SOURCES,
   cadence: 'daily',
+  autoSearch: true,
   minMatch: 70,
   kinds: ['Scholarships'],
   level: 'Undergraduate',

@@ -175,11 +175,9 @@ export function AddUrlSheet({
             : [`Added directly from ${host}`, 'Saved with your current profile for drafting'],
           watch: '',
           minutes: 15,
-          req: [
-            { k: 'name', l: 'Full name', t: 'text' },
-            { k: 'email', l: 'Email', t: 'text' },
-            { k: 'bio', l: 'About you', t: 'textarea' },
-          ],
+          req: [],
+          formScanStatus: 'needs_browser_scan',
+          formNotice: 'Saved without scanning yet. Tap Scan form to pull the exact fields.',
           ans: notes.trim() ? { custom_notes: notes.trim() } : {},
           createdAt: Date.now(),
           isCustom: true,
@@ -238,6 +236,7 @@ export function AddUrlSheet({
         <div className="flex flex-col gap-[8px] sm:flex-row">
           <div className="min-w-0 flex-1">
             <ClearableInput
+              type="url"
               value={url}
               onChange={(v) => {
                 setUrl(v);

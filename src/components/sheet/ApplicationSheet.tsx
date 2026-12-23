@@ -17,12 +17,40 @@ import type {
   AutomationMode,
   DocumentRecord,
   Opportunity,
+  RequirementField,
   VigilState,
 } from '../../types/vigil';
-import { daysUntil, isSafeHttpsUrl, missingRequirements, uid } from '../../utils/vigil';
+import {
+  daysUntil,
+  getFieldChoices,
+  getMatchingDocs,
+  isSafeHttpsUrl,
+  missingRequirements,
+  resolveProfileForItem,
+  uid,
+} from '../../utils/vigil';
 import { ClearableInput } from '../ui/ClearableInput';
 import { CustomSelect } from '../ui/CustomSelect';
 import { CopyButton } from '../ui/CopyButton';
+
+function getFieldPlaceholder(req: RequirementField): string {
+  const hay = `${req.k} ${req.l}`.toLowerCase();
+  if (req.t === 'url') {
+    if (hay.includes('github')) return 'https://github.com/username';
+    if (hay.includes('linkedin')) return 'https://linkedin.com/in/username';
+    if (hay.includes('portfolio') || hay.includes('website')) return 'https://yoursite.com';
+    return 'https://…';
+  }
+  if (req.t === 'email') return 'name@example.com';
+  if (req.t === 'tel') return '+234 800 000 0000';
+  if (req.t === 'number') {
+    if (hay.includes('year')) return 'e.g. 2027';
+    return '';
+  }
+  if (hay.includes('github')) return 'e.g. username or profile handle';
+  if (hay.includes('student') && hay.includes('id')) return 'e.g. 2021/123456';
+  return '';
+}
 
 type SheetTab = 'draft' | 'details' | 'schedule';
 
@@ -55,6 +83,8 @@ interface ApplicationSheetProps {
   onMarkSubmitted: (id: string) => void;
   onRestore: (id: string) => void;
   onRemove: (id: string) => void;
+  onSelectFieldChoice: (id: string, key: string, value: string) => void;
+  onSelectDocChoice: (id: string, reqKey: string, docId: string) => void;
   onNotify: (message: string) => void;
 }
 
@@ -132,6 +162,8 @@ export function ApplicationSheet({
   onMarkSubmitted,
   onRestore,
   onRemove,
+  onSelectFieldChoice,
+  onSelectDocChoice,
   onNotify,
 }: ApplicationSheetProps) {
   const [closing, setClosing] = useState(false);
@@ -145,6 +177,7 @@ export function ApplicationSheet({
   const [scheduleMode, setScheduleMode] = useState<AutomationMode>('fill_and_review');
   const [scheduleBusy, setScheduleBusy] = useState(false);
   const [inspectBusy, setInspectBusy] = useState(false);
+  const [customEntryKeys, setCustomEntryKeys] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setAnswers({});
@@ -154,6 +187,7 @@ export function ApplicationSheet({
     setSaveToProfile(true);
     setClosing(false);
     setScheduleBusy(false);
+    setCustomEntryKeys({});
     setActiveTab('draft');
   }, [item?.id]);
 
@@ -201,16 +235,115 @@ export function ApplicationSheet({
   const missing = missingRequirements(state, item);
   const isReadyOrDone = item.st === 'ready' || item.st === 'done';
   const pack = item.pack || { statement: '', answers: [], checklist: [] };
+  const resolvedProfile = resolveProfileForItem(state, item);
 
+  // Build list of fields/docs where user has 2+ saved options to choose from for THIS application
+  const candidateKeys = Array.from(
+    new Set([
+      ...item.req.filter((r) => r.t !== 'file').map((r) => r.k),
+      'email',
+      'phone',
+      'school',
+      'course',
+      'linkedin',
+      'github',
+      'portfolio',
+      'skills',
+      'bio',
+    ])
+  );
+  const multiOptionFields = candidateKeys
+    .map((key) => {
+      const choices = getFieldChoices(state, key);
+      if (choices.length < 2) return null;
+      const reqLabel = item.req.find((r) => r.k === key)?.l;
+      const profileLabel = PROFILE_FIELDS.find((f) => f.key === key)?.label;
+      return {
+        key,
+        label: reqLabel || profileLabel || key,
+        choices,
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+  const multiDocReqs = item.req
+    .filter((r) => r.t === 'file')
+    .map((req) => {
+      const docs = getMatchingDocs(state, req.k, req.l);
+      if (docs.length < 2) return null;
+      return { req, docs };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+  const renderVariantPickers = () => {
+    if (multiOptionFields.length === 0 && multiDocReqs.length === 0) return null;
+    return (
+      <div className="mb-[14px] rounded-[14px] bg-[var(--bg)] p-[13px]">
+        <div className="mb-[10px] text-[12px] font-semibold text-[var(--mu)]">
+          Use for this application
+        </div>
+        <div className="flex flex-col gap-[10px]">
+          {multiOptionFields.map(({ key, label, choices }) => {
+            const activeVal = item.ans?.[key]?.trim() || choices[0].value;
+            const matchedValue = choices.some((c) => c.value === activeVal)
+              ? activeVal
+              : choices[0].value;
+            return (
+              <div key={key}>
+                <label className="mb-[4px] block text-[12px] font-medium text-[var(--mu)]">
+                  {label}
+                </label>
+                <CustomSelect
+                  value={matchedValue}
+                  onChange={(val) => onSelectFieldChoice(item.id, key, String(val))}
+                  ariaLabel={`Choose ${label} for this application`}
+                  options={choices.map((c) => ({
+                    value: c.value,
+                    label: `${c.label} · ${c.value}`,
+                  }))}
+                />
+              </div>
+            );
+          })}
+          {multiDocReqs.map(({ req, docs }) => {
+            const activeDocId = item.docChoices?.[req.k] || docs[0].id;
+            const matchedDocId = docs.some((d) => d.id === activeDocId)
+              ? activeDocId
+              : docs[0].id;
+            return (
+              <div key={`doc-${req.k}`}>
+                <label className="mb-[4px] block text-[12px] font-medium text-[var(--mu)]">
+                  {req.l}
+                </label>
+                <CustomSelect
+                  value={matchedDocId}
+                  onChange={(val) => onSelectDocChoice(item.id, req.k, String(val))}
+                  ariaLabel={`Choose ${req.l} file for this application`}
+                  options={docs.map((d) => ({
+                    value: d.id,
+                    label: `${d.l} (${d.n})`,
+                  }))}
+                />
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const profileKeySet = new Set(PROFILE_FIELDS.map((f) => f.key));
   const details: [string, string][] = [
     ...PROFILE_FIELDS.map(
-      (f): [string, string] => [f.label, state.p[f.key] || '']
+      (f): [string, string] => [f.label, resolvedProfile[f.key] || '']
     ),
     ...state.extra.map((x): [string, string] => [x.l, x.v]),
-    ...Object.entries(item.ans || {}).map(([k, v]): [string, string] => [
-      item.req.find((r) => r.k === k)?.l || k,
-      v,
-    ]),
+    ...Object.entries(item.ans || {})
+      .filter(([k]) => !profileKeySet.has(k))
+      .map(([k, v]): [string, string] => [
+        item.req.find((r) => r.k === k)?.l || k,
+        v,
+      ]),
   ].filter((pair) => Boolean(pair[1]));
 
   const allCopyText = [
@@ -418,50 +551,168 @@ export function ApplicationSheet({
           </p>
 
           <div className="flex flex-col gap-[14px]">
-            {missing.map((req) => (
-              <div key={req.k}>
-                <label className="mb-[5px] block text-[13px] font-medium text-[var(--mu)]">
-                  {req.l}
-                  {req.required && (
-                    <span className="ml-[3px] text-[var(--rd)]" aria-label="required">
-                      *
+            {missing.map((req) => {
+              const selectedFile = files[req.k];
+              const savedMatchingDocs =
+                req.t === 'file' ? getMatchingDocs(state, req.k, req.l) : [];
+              const savedFieldChoices =
+                req.t !== 'file' ? getFieldChoices(state, req.k) : [];
+              const useCustomEntry = Boolean(customEntryKeys[req.k]);
+              const existingInputType =
+                req.t === 'url' ||
+                req.t === 'email' ||
+                req.t === 'tel' ||
+                req.t === 'number' ||
+                req.t === 'date'
+                  ? req.t
+                  : 'text';
+              return (
+                <div key={req.k}>
+                  <label className="mb-[5px] flex items-center justify-between gap-[8px] text-[13px] font-medium text-[var(--mu)]">
+                    <span className="min-w-0 truncate">
+                      {req.l}
+                      {req.required && (
+                        <span className="ml-[3px] text-[var(--rd)]" aria-label="required">
+                          *
+                        </span>
+                      )}
                     </span>
-                  )}
-                </label>
-                {req.t === 'file' ? (
-                  <input
-                    type="file"
-                    accept=".pdf,.doc,.docx,.txt,.png,.jpg,.jpeg"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) {
-                        setFiles((prev) => ({ ...prev, [req.k]: file }));
+                    {req.t === 'file' && (
+                      <span className="shrink-0 text-[11.5px] font-normal text-[var(--mu)]">
+                        File upload
+                      </span>
+                    )}
+                    {req.t === 'url' && (
+                      <span className="shrink-0 text-[11.5px] font-normal text-[var(--mu)]">
+                        Link
+                      </span>
+                    )}
+                  </label>
+                  {req.t === 'file' ? (
+                    <div className="flex flex-col gap-[8px]">
+                      {savedMatchingDocs.length > 0 && (
+                        <CustomSelect
+                          value={
+                            useCustomEntry
+                              ? '__upload__'
+                              : item.docChoices?.[req.k] || savedMatchingDocs[0].id
+                          }
+                          onChange={(val) => {
+                            const str = String(val);
+                            if (str === '__upload__') {
+                              setCustomEntryKeys((prev) => ({ ...prev, [req.k]: true }));
+                            } else {
+                              setCustomEntryKeys((prev) => ({ ...prev, [req.k]: false }));
+                              onSelectDocChoice(item.id, req.k, str);
+                            }
+                          }}
+                          ariaLabel={`Choose saved file for ${req.l}`}
+                          options={[
+                            ...savedMatchingDocs.map((d) => ({
+                              value: d.id,
+                              label: `${d.l} (${d.n})`,
+                            })),
+                            { value: '__upload__', label: 'Upload new file…' },
+                          ]}
+                        />
+                      )}
+                      {(savedMatchingDocs.length === 0 || useCustomEntry) && (
+                        <div>
+                          <input
+                            type="file"
+                            accept=".pdf,.doc,.docx,.txt,.png,.jpg,.jpeg"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) {
+                                setFiles((prev) => ({ ...prev, [req.k]: file }));
+                              }
+                            }}
+                            className="vigil-input file:mr-[10px] file:cursor-pointer file:rounded-[7px] file:border-0 file:bg-[var(--s2)] file:px-[10px] file:py-[4px] file:text-[12.5px] file:font-semibold file:text-[var(--tx)]"
+                          />
+                          {selectedFile && (
+                            <div className="mt-[5px] flex items-center justify-between gap-[8px] text-[12px] text-[var(--pr)]">
+                              <span className="truncate font-medium">{selectedFile.name}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFiles((prev) => {
+                                    const next = { ...prev };
+                                    delete next[req.k];
+                                    return next;
+                                  })
+                                }
+                                className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[12px] text-[var(--mu)] hover:text-[var(--rd)]"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : req.t === 'select' && req.options && req.options.length > 0 ? (
+                    <CustomSelect
+                      value={answers[req.k] || ''}
+                      onChange={(val) =>
+                        setAnswers((prev) => ({ ...prev, [req.k]: String(val) }))
                       }
-                    }}
-                    className="vigil-input"
-                  />
-                ) : req.t === 'select' && req.options && req.options.length > 0 ? (
-                  <CustomSelect
-                    value={answers[req.k] || ''}
-                    onChange={(val) =>
-                      setAnswers((prev) => ({ ...prev, [req.k]: String(val) }))
-                    }
-                    placeholder="Choose an option…"
-                    ariaLabel={req.l}
-                    options={req.options.map((opt) => ({ value: opt, label: opt }))}
-                  />
-                ) : (
-                  <ClearableInput
-                    multiline={req.t === 'textarea'}
-                    value={answers[req.k] || ''}
-                    onChange={(val) =>
-                      setAnswers((prev) => ({ ...prev, [req.k]: val }))
-                    }
-                  />
-                )}
-              </div>
-            ))}
+                      placeholder="Choose an option…"
+                      ariaLabel={req.l}
+                      options={req.options.map((opt) => ({ value: opt, label: opt }))}
+                    />
+                  ) : savedFieldChoices.length > 0 ? (
+                    <div className="flex flex-col gap-[8px]">
+                      <CustomSelect
+                        value={useCustomEntry ? '__custom__' : answers[req.k] || savedFieldChoices[0].value}
+                        onChange={(val) => {
+                          const str = String(val);
+                          if (str === '__custom__') {
+                            setCustomEntryKeys((prev) => ({ ...prev, [req.k]: true }));
+                          } else {
+                            setCustomEntryKeys((prev) => ({ ...prev, [req.k]: false }));
+                            setAnswers((prev) => ({ ...prev, [req.k]: str }));
+                          }
+                        }}
+                        ariaLabel={`Choose saved value for ${req.l}`}
+                        options={[
+                          ...savedFieldChoices.map((c) => ({
+                            value: c.value,
+                            label: `${c.label} · ${c.value}`,
+                          })),
+                          { value: '__custom__', label: 'Enter another value…' },
+                        ]}
+                      />
+                      {useCustomEntry && (
+                        <ClearableInput
+                          type={existingInputType}
+                          multiline={req.t === 'textarea'}
+                          placeholder={getFieldPlaceholder(req)}
+                          ariaLabel={req.l}
+                          value={answers[req.k] || ''}
+                          onChange={(val) =>
+                            setAnswers((prev) => ({ ...prev, [req.k]: val }))
+                          }
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <ClearableInput
+                      type={existingInputType}
+                      multiline={req.t === 'textarea'}
+                      placeholder={getFieldPlaceholder(req)}
+                      ariaLabel={req.l}
+                      value={answers[req.k] || ''}
+                      onChange={(val) =>
+                        setAnswers((prev) => ({ ...prev, [req.k]: val }))
+                      }
+                    />
+                  )}
+                </div>
+              );
+            })}
           </div>
+
+          <div className="mt-[14px]">{renderVariantPickers()}</div>
 
           <details className="mt-[14px]">
             <summary className="cursor-pointer py-[8px] text-[14px] font-semibold text-[var(--pr)]">
@@ -560,12 +811,21 @@ export function ApplicationSheet({
                     <p className="m-0 mt-[2px] text-[12.5px] leading-[1.4] text-[var(--mu)]">
                       {scheduledJob?.report?.summary ||
                         (hasActiveJob
-                          ? 'We’ll notify your Inbox as soon as the status updates.'
-                          : 'Opens the official form, fills your matching answers, saves a screenshot, and stops before Submit.')}
+                          ? 'We’ll alert you as soon as this finishes or needs help.'
+                          : 'Opens the official form, fills matching answers, saves a screenshot, and pauses before Submit.')}
                     </p>
                   </div>
                 </div>
                 <div className="mt-[10px] flex flex-wrap gap-[8px]">
+                  {(scheduledJob?.report?.missingRequiredFields || []).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onReopenDetails(item.id)}
+                      className="inline-flex min-h-[38px] cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[11px] border-0 bg-[var(--warn-bg)] px-[13px] py-[7px] text-[13px] font-semibold text-[var(--warn-tx)]"
+                    >
+                      Answer {scheduledJob!.report!.missingRequiredFields!.length} missing
+                    </button>
+                  )}
                   {(!hasActiveJob ||
                     scheduledJob?.status === 'error' ||
                     scheduledJob?.status === 'action_needed') && (
@@ -580,7 +840,7 @@ export function ApplicationSheet({
                           setScheduleBusy(false);
                         }
                       }}
-                      className="inline-flex min-h-[38px] cursor-pointer items-center gap-[6px] rounded-[11px] border-0 bg-[var(--pr)] px-[13px] py-[7px] text-[13px] font-semibold text-[var(--pt)] disabled:opacity-50"
+                      className="inline-flex min-h-[38px] cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[11px] border-0 bg-[var(--pr)] px-[13px] py-[7px] text-[13px] font-semibold text-[var(--pt)] disabled:opacity-50"
                     >
                       <Play className="h-[13px] w-[13px]" />
                       {scheduledJob?.status === 'error'
@@ -592,9 +852,9 @@ export function ApplicationSheet({
                     <button
                       type="button"
                       onClick={() => setActiveTab('schedule')}
-                      className="min-h-[38px] cursor-pointer rounded-[11px] border-0 bg-[var(--s2)] px-[12px] py-[7px] text-[13px] font-semibold text-[var(--tx)]"
+                      className="min-h-[38px] cursor-pointer whitespace-nowrap rounded-[11px] border-0 bg-[var(--s2)] px-[12px] py-[7px] text-[13px] font-semibold text-[var(--tx)]"
                     >
-                      View status report
+                      View report
                     </button>
                   )}
                   {scheduledJob?.report?.artifactRunUrl &&
@@ -603,7 +863,7 @@ export function ApplicationSheet({
                         href={scheduledJob.report.artifactRunUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex min-h-[38px] items-center rounded-[11px] bg-[var(--pl)] px-[12px] py-[7px] text-[13px] font-semibold text-[var(--pr)] no-underline"
+                        className="inline-flex min-h-[38px] items-center whitespace-nowrap rounded-[11px] bg-[var(--pl)] px-[12px] py-[7px] text-[13px] font-semibold text-[var(--pr)] no-underline"
                       >
                         Screenshot
                       </a>
@@ -622,7 +882,7 @@ export function ApplicationSheet({
                             setScheduleBusy(false);
                           }
                         }}
-                        className="min-h-[38px] cursor-pointer rounded-[11px] border-0 bg-transparent px-[10px] py-[7px] text-[13px] font-medium text-[var(--mu)] hover:text-[var(--rd)] disabled:opacity-50"
+                        className="min-h-[38px] cursor-pointer whitespace-nowrap rounded-[11px] border-0 bg-transparent px-[10px] py-[7px] text-[13px] font-medium text-[var(--mu)] hover:text-[var(--rd)] disabled:opacity-50"
                       >
                         Cancel
                       </button>
@@ -699,6 +959,7 @@ export function ApplicationSheet({
       if (activeTab === 'details') {
         return (
           <div className="flex flex-col gap-[8px]">
+            {renderVariantPickers()}
             <p className="m-0 mb-[4px] text-[13.5px] text-[var(--mu)]">
               Tap Copy beside any field to paste into the portal.
             </p>
@@ -1047,7 +1308,7 @@ export function ApplicationSheet({
     return (
       <div className="py-[12px]">
         <p className="m-0 text-[15px] text-[var(--mu)]">
-          You skipped this opportunity. Move it back to Today whenever you’d like to apply.
+          You skipped this opportunity. Move it back to Matches whenever you’d like to apply.
         </p>
       </div>
     );
@@ -1105,7 +1366,7 @@ export function ApplicationSheet({
             onClick={() => onRestore(item.id)}
             className="min-h-[48px] flex-1 cursor-pointer rounded-[14px] border-0 bg-[var(--pr)] px-[14px] text-[15px] font-semibold text-[var(--pt)]"
           >
-            Move back to Today
+            Move back to Matches
           </button>
         </div>
       );
@@ -1204,22 +1465,31 @@ export function ApplicationSheet({
                 [
                   ['draft', 'Draft'],
                   ['details', 'Details'],
-                  ['schedule', scheduledJob && scheduledJob.status !== 'cancelled' ? 'Schedule (Active)' : 'Schedule'],
+                  ['schedule', 'Schedule'],
                 ] as const
               ).map(([tabKey, label]) => {
                 const active = activeTab === tabKey;
+                const showActiveDot =
+                  tabKey === 'schedule' &&
+                  Boolean(scheduledJob && scheduledJob.status !== 'cancelled');
                 return (
                   <button
                     key={tabKey}
                     type="button"
                     onClick={() => setActiveTab(tabKey)}
-                    className={`min-h-[38px] cursor-pointer rounded-[9px] border-0 px-[6px] py-[6px] text-[13px] font-semibold whitespace-nowrap transition-all ${
+                    className={`inline-flex min-h-[38px] cursor-pointer items-center justify-center gap-[5px] rounded-[9px] border-0 px-[6px] py-[6px] text-[13px] font-semibold whitespace-nowrap transition-all ${
                       active
                         ? 'bg-[var(--s)] text-[var(--pr)] shadow-sm'
                         : 'bg-transparent text-[var(--mu)] hover:text-[var(--tx)]'
                     }`}
                   >
-                    {label}
+                    <span>{label}</span>
+                    {showActiveDot && (
+                      <span
+                        aria-hidden="true"
+                        className="h-[6px] w-[6px] shrink-0 rounded-full bg-[var(--pr)]"
+                      />
+                    )}
                   </button>
                 );
               })}

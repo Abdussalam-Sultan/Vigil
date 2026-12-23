@@ -26,7 +26,7 @@ export interface DiscoveryRunLog {
 
 export interface DiscoveryScheduleConfig {
   enabled: boolean;
-  cadence: 'daily' | 'weekdays' | 'weekly';
+  cadence: 'hourly' | 'every_3h' | 'every_6h' | 'daily' | 'weekdays' | 'weekly';
   time: string;
   kinds: string[];
   level: string;
@@ -34,10 +34,18 @@ export interface DiscoveryScheduleConfig {
   q: string;
   minMatch: number;
   profileSummary: {
+    name?: string;
     country?: string;
+    city?: string;
+    nationality?: string;
     school?: string;
     course?: string;
     gpa?: string;
+    gradYear?: string;
+    skills?: string;
+    interests?: string;
+    careerGoals?: string;
+    bio?: string;
   };
   customSources: Array<{ id: string; name: string; url: string; enabled: boolean }>;
   lastRunAt?: string;
@@ -77,13 +85,38 @@ export interface StoredDocumentRecord {
   uploadedAt: string;
 }
 
+export type FormFieldType =
+  | 'text'
+  | 'url'
+  | 'email'
+  | 'tel'
+  | 'number'
+  | 'date'
+  | 'textarea'
+  | 'file'
+  | 'select';
+
 export interface DiscoveredFormField {
   k: string;
   l: string;
-  t: 'text' | 'textarea' | 'file' | 'select';
+  t: FormFieldType;
   required?: boolean;
   options?: string[];
   step?: number;
+}
+
+export type ServerNotificationLevel = 'info' | 'success' | 'action' | 'error';
+
+export interface ServerNotification {
+  id: string;
+  title: string;
+  body: string;
+  level: ServerNotificationLevel;
+  createdAt: string;
+  read: boolean;
+  opportunityId?: string;
+  jobId?: string;
+  dedupeKey?: string;
 }
 
 export type AutomationMode = 'fill_and_review' | 'preflight_check' | 'scan_fields';
@@ -150,12 +183,30 @@ export interface AutomationJob {
   report?: AutomationJobReport;
 }
 
+export interface WebPushSubscriptionRecord {
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+  userAgent?: string;
+  createdAt: string;
+}
+
+export interface WebPushStoreState {
+  vapidPublicKey?: string;
+  vapidPrivateKey?: string;
+  subscriptions: WebPushSubscriptionRecord[];
+}
+
 export interface PersistedDiscoveryStore {
   config: DiscoveryScheduleConfig;
   discovered: ServerOpportunity[];
   runs: DiscoveryRunLog[];
   automationJobs: AutomationJob[];
   documents: StoredDocumentRecord[];
+  notifications: ServerNotification[];
+  webPush: WebPushStoreState;
 }
 
 const DEFAULT_STORE: PersistedDiscoveryStore = {
@@ -185,6 +236,10 @@ const DEFAULT_STORE: PersistedDiscoveryStore = {
   runs: [],
   automationJobs: [],
   documents: [],
+  notifications: [],
+  webPush: {
+    subscriptions: [],
+  },
 };
 
 function assertConfined(target: string): void {
@@ -202,6 +257,7 @@ export function readStore(): PersistedDiscoveryStore {
     }
     const raw = fs.readFileSync(STORE_PATH, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<PersistedDiscoveryStore>;
+    const rawWebPush = parsed.webPush;
     return {
       config: { ...DEFAULT_STORE.config, ...(parsed.config || {}) },
       discovered: Array.isArray(parsed.discovered) ? parsed.discovered : [],
@@ -212,6 +268,22 @@ export function readStore(): PersistedDiscoveryStore {
       documents: Array.isArray(parsed.documents)
         ? parsed.documents.slice(0, 40)
         : [],
+      notifications: Array.isArray(parsed.notifications)
+        ? parsed.notifications.slice(0, 80)
+        : [],
+      webPush: {
+        vapidPublicKey:
+          typeof rawWebPush?.vapidPublicKey === 'string'
+            ? rawWebPush.vapidPublicKey
+            : undefined,
+        vapidPrivateKey:
+          typeof rawWebPush?.vapidPrivateKey === 'string'
+            ? rawWebPush.vapidPrivateKey
+            : undefined,
+        subscriptions: Array.isArray(rawWebPush?.subscriptions)
+          ? rawWebPush.subscriptions.slice(0, 20)
+          : [],
+      },
     };
   } catch {
     return structuredClone(DEFAULT_STORE);
@@ -235,6 +307,16 @@ export function writeStore(store: PersistedDiscoveryStore): void {
           runs: store.runs.slice(0, 30),
           automationJobs: store.automationJobs.slice(0, 100),
           documents: (store.documents || []).slice(0, 40),
+          notifications: (store.notifications || []).slice(0, 80),
+          webPush: {
+            ...(store.webPush?.vapidPublicKey
+              ? { vapidPublicKey: store.webPush.vapidPublicKey }
+              : {}),
+            ...(store.webPush?.vapidPrivateKey
+              ? { vapidPrivateKey: store.webPush.vapidPrivateKey }
+              : {}),
+            subscriptions: (store.webPush?.subscriptions || []).slice(0, 20),
+          },
         },
         null,
         2

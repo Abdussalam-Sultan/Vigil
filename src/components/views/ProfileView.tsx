@@ -36,6 +36,7 @@ import type {
   DiscoveryRunLog,
   DiscoverySource,
   EssaySnippet,
+  NotificationDeliveryStatus,
   RefereeRecord,
   SearchCadence,
   ThemeMode,
@@ -74,8 +75,12 @@ interface ProfileViewProps {
   state: VigilState;
   runs: DiscoveryRunLog[];
   automation: AutomationStatusResponse | null;
+  autoSearch: boolean;
+  onToggleAutoSearch: (enabled: boolean) => void;
   autoRunWhenReady: boolean;
   onToggleAutoRun: (enabled: boolean) => void;
+  onAddVariant: (key: string, label: string, value: string) => void;
+  onDeleteVariant: (id: string) => void;
   onDispatchJob: (jobId: string) => Promise<void>;
   onCancelJob: (jobId: string) => Promise<void>;
   onOpenOpportunity: (opportunityId: string) => void;
@@ -113,6 +118,8 @@ interface ProfileViewProps {
   onNotify: (message: string) => void;
   unreadCount: number;
   onOpenInbox: () => void;
+  notificationDelivery?: NotificationDeliveryStatus | null;
+  onSendTestPush?: () => Promise<void>;
 }
 
 const APPEARANCE_SELECT_OPTIONS: { value: ThemeMode; label: string }[] = [
@@ -158,8 +165,12 @@ export function ProfileView({
   state,
   runs,
   automation,
+  autoSearch,
+  onToggleAutoSearch,
   autoRunWhenReady,
   onToggleAutoRun,
+  onAddVariant,
+  onDeleteVariant,
   onDispatchJob,
   onCancelJob,
   onOpenOpportunity,
@@ -197,9 +208,16 @@ export function ProfileView({
   onNotify,
   unreadCount,
   onOpenInbox,
+  notificationDelivery,
+  onSendTestPush,
 }: ProfileViewProps) {
   const [activePage, setActivePage] = useState<ProfilePageKey>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+
+  // Alternate values (variants) inline add form
+  const [addingVariantKey, setAddingVariantKey] = useState<string | null>(null);
+  const [variantLabel, setVariantLabel] = useState('');
+  const [variantValue, setVariantValue] = useState('');
 
   // Custom detail form
   const [showExtraForm, setShowExtraForm] = useState(false);
@@ -263,7 +281,27 @@ export function ProfileView({
   const goBack = () => {
     setActivePage(null);
     setConfirmReset(false);
+    setAddingVariantKey(null);
+    setVariantLabel('');
+    setVariantValue('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const resetVariantForm = () => {
+    setAddingVariantKey(null);
+    setVariantLabel('');
+    setVariantValue('');
+  };
+
+  const handleSaveVariant = (key: string) => {
+    const v = variantValue.trim();
+    if (!v) {
+      onNotify('Enter a value to save.');
+      return;
+    }
+    const l = variantLabel.trim() || 'Alternate';
+    onAddVariant(key, l, v);
+    resetVariantForm();
   };
 
   const resetExtraForm = () => {
@@ -428,7 +466,11 @@ export function ProfileView({
         {
           key: 'preferences',
           label: 'Schedule & app',
-          meta: `${CADENCE_OPTIONS.find((c) => c.key === state.cadence)?.label || 'Daily'} · ${state.time}`,
+          meta: !autoSearch
+            ? 'Paused'
+            : state.cadence === 'hourly' || state.cadence === 'every_3h' || state.cadence === 'every_6h'
+              ? CADENCE_OPTIONS.find((c) => c.key === state.cadence)?.label || 'Hourly'
+              : `${CADENCE_OPTIONS.find((c) => c.key === state.cadence)?.label || 'Daily'} · ${state.time}`,
           Icon: Clock,
         },
       ],
@@ -464,24 +506,110 @@ export function ProfileView({
         {profileSection && (
           <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
             <div className="grid grid-cols-1 gap-[14px] sm:grid-cols-2">
-              {profileSection.fields.map((field) => (
-                <div
-                  key={field.key}
-                  className={field.half ? 'sm:col-span-1' : 'sm:col-span-2'}
-                >
-                  <label className="mb-[5px] block text-[12.5px] font-medium text-[var(--mu)]">
-                    {field.label}
-                  </label>
-                  <ClearableInput
-                    type={field.type === 'url' ? 'text' : field.type || 'text'}
-                    multiline={field.multiline}
-                    minHeight={field.multiline ? 92 : undefined}
-                    value={state.p[field.key] || ''}
-                    onChange={(v) => onUpdateProfile(field.key, v)}
-                    placeholder={field.placeholder || ''}
-                  />
-                </div>
-              ))}
+              {profileSection.fields.map((field) => {
+                const fieldVariants = (state.variants || []).filter(
+                  (v) => v.key === field.key
+                );
+                const isAddingHere = addingVariantKey === field.key;
+                return (
+                  <div
+                    key={field.key}
+                    className={field.half ? 'sm:col-span-1' : 'sm:col-span-2'}
+                  >
+                    <div className="mb-[5px] flex items-center justify-between gap-[8px]">
+                      <label className="block truncate text-[12.5px] font-medium text-[var(--mu)]">
+                        {field.label}
+                      </label>
+                      {field.allowMultiple && !isAddingHere && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAddingVariantKey(field.key);
+                            setVariantLabel('');
+                            setVariantValue('');
+                          }}
+                          className="inline-flex shrink-0 cursor-pointer items-center gap-[3px] border-0 bg-transparent p-0 text-[12px] font-medium text-[var(--pr)] opacity-85 transition-opacity hover:opacity-100"
+                        >
+                          <Plus className="h-[12px] w-[12px]" />
+                          Add another
+                        </button>
+                      )}
+                    </div>
+                    <ClearableInput
+                      type={field.type || 'text'}
+                      multiline={field.multiline}
+                      minHeight={field.multiline ? 92 : undefined}
+                      value={state.p[field.key] || ''}
+                      onChange={(v) => onUpdateProfile(field.key, v)}
+                      placeholder={field.placeholder || ''}
+                    />
+                    {fieldVariants.length > 0 && (
+                      <div className="mt-[6px] flex flex-col divide-y divide-[var(--bd)] rounded-[10px] border border-[var(--bd)] bg-[var(--bg)] px-[10px]">
+                        {fieldVariants.map((variant) => (
+                          <div
+                            key={variant.id}
+                            className="flex min-h-[38px] items-center justify-between gap-[8px] py-[6px]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <span className="mr-[6px] text-[12px] font-semibold text-[var(--mu)]">
+                                {variant.label}
+                              </span>
+                              <span className="truncate text-[13px] text-[var(--tx)]">
+                                {variant.value}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${variant.label}`}
+                              onClick={() => onDeleteVariant(variant.id)}
+                              className="flex h-[26px] w-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--rd)]"
+                            >
+                              <Trash2 className="h-[12.5px] w-[12.5px]" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {isAddingHere && (
+                      <div className="anim-panel-in mt-[8px] flex flex-col gap-[8px] rounded-[10px] border border-[var(--bd)] bg-[var(--bg)] p-[10px]">
+                        <ClearableInput
+                          value={variantLabel}
+                          onChange={setVariantLabel}
+                          placeholder={
+                            field.key === 'email'
+                              ? 'Label (e.g. School email)'
+                              : `Label (e.g. Alternate ${field.label.toLowerCase()})`
+                          }
+                        />
+                        <ClearableInput
+                          type={field.type || 'text'}
+                          multiline={field.multiline}
+                          minHeight={field.multiline ? 72 : undefined}
+                          value={variantValue}
+                          onChange={setVariantValue}
+                          placeholder={field.placeholder || `Value for ${field.label.toLowerCase()}`}
+                        />
+                        <div className="flex justify-end gap-[6px]">
+                          <button
+                            type="button"
+                            onClick={resetVariantForm}
+                            className="vigil-press min-h-[34px] cursor-pointer rounded-[8px] border border-[var(--bd)] bg-[var(--s)] px-[12px] text-[12.5px] font-semibold text-[var(--tx)]"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveVariant(field.key)}
+                            className="vigil-press min-h-[34px] cursor-pointer rounded-[8px] border-0 bg-[var(--pr)] px-[13px] text-[12.5px] font-semibold text-[var(--pt)]"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -925,7 +1053,7 @@ export function ProfileView({
               <ClearableInput
                 value={docName}
                 onChange={setDocName}
-                placeholder="Label (e.g. CV or Transcript)"
+                placeholder="Label (e.g. General CV, School CV)"
               />
               <input
                 ref={fileInputRef}
@@ -1272,6 +1400,23 @@ export function ProfileView({
         {activePage === 'preferences' && (
           <div className="flex flex-col gap-[14px]">
             <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
+              <label className="mb-[16px] flex cursor-pointer items-center justify-between gap-[12px] border-b border-[var(--bd)] pb-[14px]">
+                <span className="min-w-0">
+                  <span className="block text-[14px] font-semibold text-[var(--tx)]">
+                    Auto-search
+                  </span>
+                  <span className="block text-[12px] text-[var(--mu)]">
+                    Run searches automatically without asking each time
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={autoSearch}
+                  onChange={(e) => onToggleAutoSearch(e.target.checked)}
+                  className="h-[18px] w-[18px] shrink-0 cursor-pointer accent-[var(--pr)]"
+                />
+              </label>
+
               <div className="grid grid-cols-1 gap-[14px] sm:grid-cols-2">
                 <div>
                   <label className="mb-[5px] block text-[12.5px] font-medium text-[var(--mu)]">
@@ -1284,17 +1429,29 @@ export function ProfileView({
                     ariaLabel="Automatic search schedule"
                   />
                 </div>
-                <div>
-                  <label className="mb-[5px] block text-[12.5px] font-medium text-[var(--mu)]">
-                    Check time
-                  </label>
-                  <input
-                    type="time"
-                    value={state.time}
-                    onChange={(e) => onSetTime(e.target.value || '08:00')}
-                    className="vigil-input"
-                  />
-                </div>
+                {state.cadence === 'hourly' ||
+                state.cadence === 'every_3h' ||
+                state.cadence === 'every_6h' ? (
+                  <div className="flex flex-col justify-end">
+                    <div className="flex min-h-[42px] items-center rounded-[10px] border border-[var(--bd)] bg-[var(--bg)] px-[12px] text-[13px] text-[var(--mu)]">
+                      {autoSearch
+                        ? 'Runs automatically in the background.'
+                        : 'Paused until Auto-search is turned on.'}
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="mb-[5px] block text-[12.5px] font-medium text-[var(--mu)]">
+                      Check time
+                    </label>
+                    <input
+                      type="time"
+                      value={state.time}
+                      onChange={(e) => onSetTime(e.target.value || '08:00')}
+                      className="vigil-input"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="mt-[16px] grid grid-cols-1 gap-[14px] sm:grid-cols-2">
@@ -1325,6 +1482,76 @@ export function ProfileView({
                     {state.notif ? 'Enabled' : 'Disabled'}
                   </button>
                 </div>
+              </div>
+              <div className="mt-[16px] border-t border-[var(--bd)] pt-[14px]">
+                <div className="mb-[8px] text-[12.5px] font-medium text-[var(--mu)]">
+                  Alert channels
+                </div>
+                <div className="flex flex-col gap-[8px] text-[13px]">
+                  <div className="flex items-center justify-between gap-[10px]">
+                    <span className="text-[var(--tx)]">In-app notifications</span>
+                    <span className="font-medium text-[var(--pr)]">Active</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-[10px]">
+                    <span className="text-[var(--tx)]">Browser push</span>
+                    <div className="flex items-center gap-[8px]">
+                      {notificationDelivery?.webPushConfigured && onSendTestPush && (
+                        <button
+                          type="button"
+                          onClick={() => void onSendTestPush()}
+                          className="cursor-pointer border-0 bg-transparent p-0 text-[12px] font-medium text-[var(--pr)] underline-offset-2 hover:underline"
+                        >
+                          Send test
+                        </button>
+                      )}
+                      <span
+                        className={
+                          notificationDelivery?.webPushConfigured
+                            ? 'font-medium text-[var(--pr)]'
+                            : 'text-[var(--mu)]'
+                        }
+                      >
+                        {notificationDelivery?.webPushConfigured
+                          ? `Active${(notificationDelivery.webPushSubscriptions || 0) > 1 ? ` (${notificationDelivery.webPushSubscriptions})` : ''}`
+                          : 'Off'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-[10px]">
+                    <span className="text-[var(--tx)]">Email alerts (Brevo)</span>
+                    <span
+                      className={
+                        notificationDelivery?.emailConfigured
+                          ? 'font-medium text-[var(--pr)]'
+                          : 'text-[var(--mu)]'
+                      }
+                    >
+                      {notificationDelivery?.emailConfigured ? 'Connected' : 'Not set'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-[10px]">
+                    <span className="text-[var(--tx)]">Webhook</span>
+                    <span
+                      className={
+                        notificationDelivery?.webhookConfigured
+                          ? 'font-medium text-[var(--pr)]'
+                          : 'text-[var(--mu)]'
+                      }
+                    >
+                      {notificationDelivery?.webhookConfigured ? 'Connected' : 'Not set'}
+                    </span>
+                  </div>
+                </div>
+                {typeof navigator !== 'undefined' &&
+                  /iphone|ipad|ipod/i.test(navigator.userAgent) &&
+                  !(
+                    window.matchMedia?.('(display-mode: standalone)').matches ||
+                    (navigator as Navigator & { standalone?: boolean }).standalone
+                  ) && (
+                    <p className="m-0 mt-[10px] text-[12px] leading-[1.45] text-[var(--mu)]">
+                      On iPhone or iPad, tap Share → Add to Home Screen in Safari to turn on native push alerts.
+                    </p>
+                  )}
               </div>
             </div>
 

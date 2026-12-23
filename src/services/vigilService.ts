@@ -5,6 +5,7 @@ import type {
   Opportunity,
   VigilState,
 } from '../types/vigil';
+import { resolveDocsForItem, resolveProfileForItem } from '../utils/vigil';
 
 export interface ScanResponse {
   items: Opportunity[];
@@ -63,7 +64,7 @@ export async function syncDiscoveryConfig(state: VigilState): Promise<void> {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      enabled: state.done,
+      enabled: state.done && state.autoSearch !== false,
       cadence: state.cadence,
       time: state.time,
       minMatch: state.minMatch,
@@ -73,10 +74,18 @@ export async function syncDiscoveryConfig(state: VigilState): Promise<void> {
       q: state.q,
       sources: state.sources,
       profileSummary: {
+        name: state.p.name || '',
         country: state.p.country || '',
+        city: state.p.city || '',
+        nationality: state.p.nationality || '',
         school: state.p.school || '',
         course: state.p.course || '',
         gpa: state.p.gpa || '',
+        gradYear: state.p.gradYear || '',
+        skills: state.p.skills || '',
+        interests: state.p.interests || '',
+        careerGoals: state.p.careerGoals || '',
+        bio: state.p.bio || '',
       },
     }),
   });
@@ -203,7 +212,7 @@ export async function generateApplicationPack(
         req: item.req,
         ans: item.ans,
       },
-      profile: state.p,
+      profile: resolveProfileForItem(state, item),
       extra: state.extra.map((x) => ({ l: x.l, v: x.v })),
       essays: state.essays.map((e) => ({ title: e.title, body: e.body })),
       referees: state.referees.map((r) => ({
@@ -218,7 +227,7 @@ export async function generateApplicationPack(
         year: a.year,
         note: a.note,
       })),
-      docs: state.docs.map((d) => ({ l: d.l, n: d.n })),
+      docs: resolveDocsForItem(state, item).map((d) => ({ l: d.l, n: d.n })),
     }),
   });
 
@@ -254,7 +263,7 @@ export async function scheduleAutomationRun(
       mode,
       scheduledFor: scheduledForIso,
       payload: {
-        profile: state.p,
+        profile: resolveProfileForItem(state, item),
         extra: state.extra.map((x) => ({ label: x.l, value: x.v })),
         referees: state.referees.map((r) => ({
           name: r.name,
@@ -271,7 +280,7 @@ export async function scheduleAutomationRun(
         statement: pack.statement,
         answers: pack.answers || [],
         checklist: pack.checklist || [],
-        documents: state.docs.map((d) => ({
+        documents: resolveDocsForItem(state, item).map((d) => ({
           id: d.serverId,
           key: d.k,
           label: d.l,
@@ -384,3 +393,117 @@ export async function deleteServerDocument(serverId: string): Promise<void> {
   });
   await parseJsonOrThrow(res, 'Could not remove stored document');
 }
+
+export async function fetchServerNotifications(): Promise<
+  import('../types/vigil').NotificationsResponse
+> {
+  const res = await fetch('/api/notifications');
+  return parseJsonOrThrow(res, 'Could not load notifications');
+}
+
+export async function markServerNotificationsRead(ids?: string[]): Promise<void> {
+  const res = await fetch('/api/notifications/read', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(ids ? { ids } : {}),
+  });
+  await parseJsonOrThrow(res, 'Could not mark notifications read');
+}
+
+export async function clearServerNotifications(): Promise<void> {
+  const res = await fetch('/api/notifications', { method: 'DELETE' });
+  await parseJsonOrThrow(res, 'Could not clear notifications');
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+export function isWebPushSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window &&
+    'Notification' in window
+  );
+}
+
+export async function subscribeBrowserPush(): Promise<
+  import('../types/vigil').NotificationDeliveryStatus | null
+> {
+  if (!isWebPushSupported()) return null;
+
+  const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  await navigator.serviceWorker.ready;
+
+  const keyRes = await fetch('/api/push/public-key');
+  const { publicKey } = await parseJsonOrThrow<{ publicKey: string }>(
+    keyRes,
+    'Could not load push notification key'
+  );
+
+  let subscription = await reg.pushManager.getSubscription();
+  if (!subscription) {
+    subscription = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(publicKey),
+    });
+  }
+
+  const res = await fetch('/api/push/subscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(subscription.toJSON()),
+  });
+  const data = await parseJsonOrThrow<{
+    ok: true;
+    count: number;
+    delivery: import('../types/vigil').NotificationDeliveryStatus;
+  }>(res, 'Could not register browser push notifications');
+
+  return data.delivery;
+}
+
+export async function unsubscribeBrowserPush(): Promise<
+  import('../types/vigil').NotificationDeliveryStatus | null
+> {
+  if (!isWebPushSupported()) return null;
+
+  const reg = await navigator.serviceWorker.getRegistration('/sw.js');
+  const existing = await reg?.pushManager.getSubscription();
+  if (!existing) return null;
+
+  const endpoint = existing.endpoint;
+  await existing.unsubscribe().catch(() => {});
+
+  const res = await fetch('/api/push/unsubscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ endpoint }),
+  });
+  const data = await parseJsonOrThrow<{
+    ok: true;
+    count: number;
+    delivery: import('../types/vigil').NotificationDeliveryStatus;
+  }>(res, 'Could not disable browser push notifications');
+
+  return data.delivery;
+}
+
+export async function sendTestPushNotification(): Promise<{
+  sent: number;
+  removed: number;
+  delivery: import('../types/vigil').NotificationDeliveryStatus;
+}> {
+  const res = await fetch('/api/push/test', { method: 'POST' });
+  return parseJsonOrThrow(res, 'Could not send test push notification');
+}
+

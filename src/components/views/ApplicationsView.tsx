@@ -532,7 +532,7 @@ export function ApplicationsView({
             No applications yet
           </h2>
           <p className="m-0 mb-[18px] text-[14px] text-[var(--mu)]">
-            Prepare a match on Today or add an official link.
+            Prepare a match on Matches or add an official link.
           </p>
           <button
             type="button"

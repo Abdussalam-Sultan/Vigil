@@ -19,6 +19,7 @@ import {
   readStore,
   writeStore,
   type DiscoveryRunLog,
+  type FormFieldType,
   type ServerOpportunity,
 } from './store.ts';
 
@@ -67,18 +68,43 @@ interface RawDiscoveredItem {
   req?: Array<{ k?: string; l?: string; t?: string }>;
 }
 
-const KNOWN_REQ_TYPES = new Map<string, 'text' | 'textarea' | 'file'>([
+const VALID_FIELD_TYPES = new Set<FormFieldType>([
+  'text',
+  'url',
+  'email',
+  'tel',
+  'number',
+  'date',
+  'textarea',
+  'file',
+  'select',
+]);
+
+const KNOWN_REQ_TYPES = new Map<string, FormFieldType>([
   ['name', 'text'],
-  ['email', 'text'],
-  ['phone', 'text'],
+  ['first_name', 'text'],
+  ['last_name', 'text'],
+  ['email', 'email'],
+  ['referee_email', 'email'],
+  ['phone', 'tel'],
+  ['referee_phone', 'tel'],
   ['country', 'text'],
+  ['city', 'text'],
+  ['nationality', 'text'],
   ['school', 'text'],
   ['course', 'text'],
   ['gpa', 'text'],
+  ['gradyear', 'number'],
+  ['grad_year', 'number'],
+  ['github', 'url'],
+  ['linkedin', 'url'],
+  ['portfolio', 'url'],
+  ['website', 'url'],
   ['bio', 'textarea'],
   ['statement', 'textarea'],
   ['essay', 'textarea'],
   ['skills', 'textarea'],
+  ['experience', 'textarea'],
   ['cv', 'file'],
   ['resume', 'file'],
   ['transcript', 'file'],
@@ -88,21 +114,124 @@ const KNOWN_REQ_TYPES = new Map<string, 'text' | 'textarea' | 'file'>([
   ['recommendation', 'file'],
 ]);
 
-function sanitizeRequirements(
-  rawReq: RawDiscoveredItem['req']
-): Array<{ k: string; l: string; t: 'text' | 'textarea' | 'file' }> {
+/**
+ * Classifies a requirement field into the right HTML input type.
+ * CRITICAL: Never infer `file` for links, URLs, handles, usernames, emails, phone numbers,
+ * or identifier strings (e.g., "GitHub ID", "Student ID", "Matric ID", "ORCID", "National ID number",
+ * "CV link", "Cover letter URL", "Reference letter email").
+ */
+export function inferRequirementFieldType(
+  key: string,
+  label: string,
+  rawType?: string
+): FormFieldType {
+  const normalizedType = String(rawType || '').trim().toLowerCase() as FormFieldType;
+  const keyLower = String(key || '').trim().toLowerCase();
+  const labelLower = String(label || '').trim().toLowerCase();
+  const hay = `${keyLower} ${labelLower}`;
+
+  // Trust explicit HTML / schema file or select or textarea types first
+  if (normalizedType === 'file') return 'file';
+  if (normalizedType === 'select') return 'select';
+  if (normalizedType === 'textarea') return 'textarea';
+
+  // Signals that indicate a text/url/email/number input rather than a file upload
+  const isLinkLike =
+    /\b(url|link|website|webpage|homepage|portfolio|linkedin|github|gitlab|bitbucket|behance|dribbble|twitter|x\.com|orcid|handle|profile\s+link|social|repository|repo)\b/.test(
+      hay
+    ) && !/\b(upload|attach|file|pdf)\b/.test(labelLower);
+  const isEmailLike = /\b(e-?mail|mail\s+address)\b/.test(hay);
+  const isPhoneLike = /\b(phone|mobile|whatsapp|telephone|contact\s*number|tel)\b/.test(hay);
+  const isIdOrCodeString =
+    /\b(student|matric|matriculation|national|user|applicant|application|registration|reg|staff|employee|tax|passport|voter|nin|bvn|ssn|license|licence|github|gitlab|linkedin|orcid|zoom|skype|discord|telegram|slack|team|project|referral|tracking|member)\s*(id|no\.?|number|num|code|handle|username|slug)\b/.test(
+      hay
+    ) ||
+    /\b(id\s*number|id\s*no\.?|id\s*code|id\s*handle|username|user\s*name|handle)\b/.test(
+      hay
+    );
+  const isDateLike =
+    /\b(date\s+of\s+birth|dob|birth\s*date|birthday|start\s*date|end\s*date|graduation\s*date|expected\s*date|available\s*from|completion\s*date)\b/.test(
+      hay
+    );
+  const isNumberLike =
+    /\b(graduation\s*year|grad\s*year|year\s*of\s*birth|year\s*of\s*study|age|household\s*size|family\s*income|annual\s*income|expected\s*salary|years\s*of\s*experience)\b/.test(
+      hay
+    );
+  const isTextareaLike =
+    /\b(essay|statement|motivation|proposal|experience|skills|description|summary|why\s+(do|are|should)|tell\s+us|about\s+yourself|career\s+goals|personal\s+background)\b/.test(
+      hay
+    ) && !isLinkLike;
+
+  // Check explicit non-file types when model passed one
+  if (normalizedType === 'url') return 'url';
+  if (normalizedType === 'email') return 'email';
+  if (normalizedType === 'tel') return 'tel';
+  if (normalizedType === 'date') return 'date';
+  if (normalizedType === 'number') return 'number';
+
+  // Semantic checks — notice non-file signals ALWAYS beat file inference
+  if (isEmailLike) return 'email';
+  if (isPhoneLike) return 'tel';
+  if (isDateLike) return 'date';
+  if (isIdOrCodeString) return 'text';
+  if (isLinkLike) {
+    // e.g. "GitHub ID" already matched isIdOrCodeString above; "GitHub link/URL/profile" becomes url
+    return 'url';
+  }
+
+  // Only infer `file` for unambiguous document upload phrases
+  const isExplicitDocumentUpload =
+    /\b(upload|attach|attachment|pdf|docx?)\b/.test(hay) ||
+    /\b(cv|resume|résumé|curriculum\s*vitae)\b/.test(hay) ||
+    /\b(academic\s*transcript|transcript|grade\s*sheet|statement\s*of\s*result)\b/.test(hay) ||
+    /\b(cover\s*letter|motivation\s*letter|reference\s*letter|recommendation\s*letter|intro(duction)?\s*letter|admission\s*letter|siwes\s*letter)\b/.test(
+      hay
+    ) ||
+    /\b(government\s*id|national\s*id\s*(card|scan|copy|photo|document)?|passport\s*(data\s*page|copy|scan|photo|bio\s*page)?|identity\s*document|proof\s*of\s*(identity|enrollment|citizenship|income|residence))\b/.test(
+      hay
+    ) ||
+    /\b(certificate|diploma|headshot|passport\s*photo)\b/.test(hay);
+
+  if (
+    isExplicitDocumentUpload &&
+    !/\b(email|e-?mail|phone|url|link|website|number|code|name|title|role|relation)\b/.test(
+      labelLower
+    )
+  ) {
+    return 'file';
+  }
+
+  if (isNumberLike) return 'number';
+  if (isTextareaLike) return 'textarea';
+  if (KNOWN_REQ_TYPES.has(keyLower)) {
+    const known = KNOWN_REQ_TYPES.get(keyLower)!;
+    // Never force `id` key to file unless the label actually implies an ID document upload
+    if (keyLower === 'id' && /\b(github|student|matric|user|app|number|no|code|handle|username)\b/.test(labelLower)) {
+      return 'text';
+    }
+    return known;
+  }
+
+  return 'text';
+}
+
+export function sanitizeRequirements(
+  rawReq: RawDiscoveredItem['req'],
+  fallbackWhenEmpty = false
+): Array<{ k: string; l: string; t: FormFieldType }> {
   if (!Array.isArray(rawReq) || rawReq.length === 0) {
+    if (!fallbackWhenEmpty) return [];
     return [
       { k: 'name', l: 'Full name', t: 'text' },
-      { k: 'email', l: 'Email', t: 'text' },
+      { k: 'email', l: 'Email', t: 'email' },
       { k: 'cv', l: 'CV or résumé', t: 'file' },
       { k: 'transcript', l: 'Academic transcript', t: 'file' },
     ];
   }
   const seen = new Set<string>();
-  const out: Array<{ k: string; l: string; t: 'text' | 'textarea' | 'file' }> = [];
+  const out: Array<{ k: string; l: string; t: FormFieldType }> = [];
 
-  for (const r of rawReq.slice(0, 7)) {
+  for (const r of rawReq.slice(0, 12)) {
     const label = String(r?.l || r?.k || '').trim();
     if (!label) continue;
     const rawKey = String(r?.k || label)
@@ -115,39 +244,18 @@ function sanitizeRequirements(
     if (!key || seen.has(key)) continue;
     seen.add(key);
 
-    // Infer clean field type even if model puts descriptive text in `t`
-    const rawType = String(r?.t || '').toLowerCase();
-    const labelLower = label.toLowerCase();
-    let type: 'text' | 'textarea' | 'file' = 'text';
-    if (
-      rawType === 'file' ||
-      /\b(cv|resume|résumé|transcript|passport|id|certificate|letter|upload|pdf)\b/.test(
-        `${key} ${labelLower}`
-      )
-    ) {
-      type = 'file';
-    } else if (
-      rawType === 'textarea' ||
-      /\b(essay|statement|bio|motivation|proposal|experience|skills|description)\b/.test(
-        `${key} ${labelLower}`
-      )
-    ) {
-      type = 'textarea';
-    } else if (KNOWN_REQ_TYPES.has(key)) {
-      type = KNOWN_REQ_TYPES.get(key)!;
-    }
+    const rawType = String(r?.t || '').trim().toLowerCase();
+    const type = inferRequirementFieldType(key, label, rawType);
 
     const displayLabel =
       rawType &&
-      rawType !== 'text' &&
-      rawType !== 'textarea' &&
-      rawType !== 'file' &&
+      !VALID_FIELD_TYPES.has(rawType as FormFieldType) &&
       rawType.length <= 60 &&
       !label.toLowerCase().includes(rawType)
         ? `${label}: ${String(r?.t).trim()}`
         : label;
 
-    out.push({ k: key, l: displayLabel.slice(0, 72), t: type });
+    out.push({ k: key, l: displayLabel.slice(0, 80), t: type });
   }
   return out;
 }
@@ -265,13 +373,14 @@ Return ONLY a valid JSON array (no extra prose) where each item has:
   "watch": "Eligibility caveat or ''",
   "minutes": 15-35 integer prep estimate,
   "req": [
-    { "k": "name|email|school|course|gpa|bio|cv|transcript|id|skills|custom_key", "l": "Practical requirement", "t": "text|textarea|file" }
+    { "k": "name|email|phone|school|course|gpa|github|linkedin|portfolio|bio|cv|transcript|passport_copy|skills|custom_key", "l": "Practical requirement", "t": "text|url|email|tel|number|date|textarea|file|select" }
   ]
 }
 STRICT RULES:
 - ONLY select items from the candidate list above. Copy each item's exact "url" verbatim — NEVER invent, alter, or fabricate URLs, titles, deadlines, or funding amounts.
 - Skip generic roundup posts like "New Scholarships in X, Y, Z" if individual opportunities exist.
 - Prefer diversity across providers/sources so the student discovers fresh opportunities.
+- Use t="file" ONLY for actual file/document uploads (CV PDF, transcript, passport scan). NEVER use "file" for links, URLs, emails, handles, usernames, or ID numbers (use "url", "email", or "text").
 - Include 3 to 5 clear, practical requirements per opportunity.`;
 }
 
@@ -580,7 +689,7 @@ export interface FormInspectionResult {
   fields: Array<{
     k: string;
     l: string;
-    t: 'text' | 'textarea' | 'file' | 'select';
+    t: FormFieldType;
     required?: boolean;
     options?: string[];
   }>;
@@ -761,7 +870,7 @@ export async function extractOpportunityFromUrl(
     const interaction = await withTimeout(
       ai.interactions.create({
         model: GEMINI_MODEL,
-        input: `Extract structured opportunity details and concrete requirements from this page.\nURL: ${finalUrl}\nTitle: ${fetched.title || ''}\nNotes: ${notes || ''}\nStudent: ${profile.course || ''}, ${profile.country || ''}\n\nText:\n${fetched.text}\n\nReturn ONLY a JSON object with keys: title, provider, category, amount, deadline (YYYY-MM-DD or ''), url, tier (strong|good|stretch), match (0-100), fit (up to 3 strings), watch, minutes (number), req (array of {k,l,t} where t is 'text'|'textarea'|'file' — ONLY include requirements explicitly stated on the page, or [] if unclear).`,
+        input: `Extract structured opportunity details and concrete requirements from this page.\nURL: ${finalUrl}\nTitle: ${fetched.title || ''}\nNotes: ${notes || ''}\nStudent: ${profile.course || ''}, ${profile.country || ''}\n\nText:\n${fetched.text}\n\nReturn ONLY a JSON object with keys: title, provider, category, amount, deadline (YYYY-MM-DD or ''), url, tier (strong|good|stretch), match (0-100), fit (up to 3 strings), watch, minutes (number), req (array of {k,l,t} where t is 'text'|'url'|'email'|'tel'|'number'|'date'|'textarea'|'file'|'select' — use 'file' ONLY for actual document uploads, NEVER for links/URLs/ID numbers/handles; ONLY include requirements explicitly stated on the page, or [] if unclear).`,
         system_instruction:
           'Extract accurate details and requirements strictly from the text. Never invent generic form fields. Output valid JSON only.',
         store: false,
@@ -822,7 +931,7 @@ export async function extractOpportunityFromUrl(
     const interaction = await withTimeout(
       ai.interactions.create({
         model: GEMINI_MODEL,
-        input: `Inspect ${finalUrl} and extract structured opportunity details and concrete requirements. Notes: ${notes || 'None'}. Student country: ${profile.country || ''}, course: ${profile.course || ''}. Return ONLY a JSON object with keys: title, provider, category, amount, deadline (YYYY-MM-DD or ''), url, tier (strong|good|stretch), match (0-100), fit (up to 3 strings), watch, minutes (number), req (array of {k,l,t} where t is 'text'|'textarea'|'file' — ONLY include explicitly stated requirements, or [] if inaccessible).`,
+        input: `Inspect ${finalUrl} and extract structured opportunity details and concrete requirements. Notes: ${notes || 'None'}. Student country: ${profile.country || ''}, course: ${profile.course || ''}. Return ONLY a JSON object with keys: title, provider, category, amount, deadline (YYYY-MM-DD or ''), url, tier (strong|good|stretch), match (0-100), fit (up to 3 strings), watch, minutes (number), req (array of {k,l,t} where t is 'text'|'url'|'email'|'tel'|'number'|'date'|'textarea'|'file'|'select' — use 'file' ONLY for actual document uploads, NEVER for links/URLs/ID numbers/handles; ONLY include explicitly stated requirements, or [] if inaccessible).`,
         system_instruction:
           'Extract accurate opportunity details and requirements strictly from the URL. Never invent generic fields. Output valid JSON only.',
         tools: [{ type: 'url_context' }],

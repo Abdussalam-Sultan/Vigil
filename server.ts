@@ -28,6 +28,17 @@ import {
   saveStoredDocument,
 } from './server/files.ts';
 import { formatGeminiError } from './server/gemini.ts';
+import {
+  clearServerNotifications,
+  createServerNotification,
+  getNotificationDeliveryStatus,
+  getWebPushPublicKey,
+  listServerNotifications,
+  markServerNotificationsRead,
+  removeWebPushSubscription,
+  saveWebPushSubscription,
+  sendTestWebPush,
+} from './server/notifications.ts';
 import { startDiscoveryScheduler } from './server/scheduler.ts';
 import { CURATED_OFFICIAL_SOURCES } from './server/sources.ts';
 import { readStore, writeStore } from './server/store.ts';
@@ -92,10 +103,10 @@ async function createServer() {
     const body = req.body as Record<string, unknown>;
     const store = readStore();
 
-    const allowedCadence = ['daily', 'weekdays', 'weekly'];
+    const allowedCadence = ['hourly', 'every_3h', 'every_6h', 'daily', 'weekdays', 'weekly'];
     const cadence =
       typeof body.cadence === 'string' && allowedCadence.includes(body.cadence)
-        ? (body.cadence as 'daily' | 'weekdays' | 'weekly')
+        ? (body.cadence as 'hourly' | 'every_3h' | 'every_6h' | 'daily' | 'weekdays' | 'weekly')
         : store.config.cadence;
 
     const time =
@@ -136,15 +147,26 @@ async function createServer() {
           }))
       : store.config.customSources;
 
-    const profileSummary =
+    const rawSummary =
       body.profileSummary && typeof body.profileSummary === 'object'
-        ? {
-            country: String((body.profileSummary as Record<string, unknown>).country || '').slice(0, 80),
-            school: String((body.profileSummary as Record<string, unknown>).school || '').slice(0, 120),
-            course: String((body.profileSummary as Record<string, unknown>).course || '').slice(0, 120),
-            gpa: String((body.profileSummary as Record<string, unknown>).gpa || '').slice(0, 60),
-          }
-        : store.config.profileSummary;
+        ? (body.profileSummary as Record<string, unknown>)
+        : null;
+    const profileSummary = rawSummary
+      ? {
+          name: String(rawSummary.name || '').slice(0, 100),
+          country: String(rawSummary.country || '').slice(0, 80),
+          city: String(rawSummary.city || '').slice(0, 80),
+          nationality: String(rawSummary.nationality || '').slice(0, 80),
+          school: String(rawSummary.school || '').slice(0, 120),
+          course: String(rawSummary.course || '').slice(0, 120),
+          gpa: String(rawSummary.gpa || '').slice(0, 60),
+          gradYear: String(rawSummary.gradYear || '').slice(0, 20),
+          skills: String(rawSummary.skills || '').slice(0, 300),
+          interests: String(rawSummary.interests || '').slice(0, 300),
+          careerGoals: String(rawSummary.careerGoals || '').slice(0, 400),
+          bio: String(rawSummary.bio || '').slice(0, 600),
+        }
+      : store.config.profileSummary;
 
     store.config = {
       ...store.config,
@@ -185,23 +207,39 @@ async function createServer() {
           ? body.trigger
           : 'manual';
 
+      const savedCfg = readStore().config;
       const result = await runDiscoveryScan({
-        kinds: Array.isArray(body.kinds)
-          ? body.kinds.map((k) => String(k)).slice(0, 16)
-          : [],
-        level: String(body.level || 'Undergraduate').slice(0, 40),
-        dest: Array.isArray(body.dest)
-          ? body.dest.map((d) => String(d)).slice(0, 12)
-          : [],
-        q: String(body.q || '').slice(0, 500),
-        minMatch: Math.max(0, Math.min(95, Number(body.minMatch) || 60)),
+        kinds:
+          Array.isArray(body.kinds) && body.kinds.length > 0
+            ? body.kinds.map((k) => String(k)).slice(0, 16)
+            : savedCfg.kinds,
+        level: String(body.level || savedCfg.level || 'Undergraduate').slice(0, 40),
+        dest:
+          Array.isArray(body.dest) && body.dest.length > 0
+            ? body.dest.map((d) => String(d)).slice(0, 12)
+            : savedCfg.dest,
+        q: String(body.q ?? savedCfg.q ?? '').slice(0, 500),
+        minMatch: Math.max(
+          0,
+          Math.min(95, Number(body.minMatch) || savedCfg.minMatch || 60)
+        ),
         profile: {
-          name: String(profile.name || '').slice(0, 100),
-          country: String(profile.country || '').slice(0, 80),
-          school: String(profile.school || '').slice(0, 120),
-          course: String(profile.course || '').slice(0, 120),
-          gpa: String(profile.gpa || '').slice(0, 60),
-          bio: String(profile.bio || '').slice(0, 800),
+          name: String(profile.name || savedCfg.profileSummary?.name || '').slice(0, 100),
+          country: String(profile.country || savedCfg.profileSummary?.country || '').slice(0, 80),
+          city: String(profile.city || savedCfg.profileSummary?.city || '').slice(0, 80),
+          nationality: String(profile.nationality || savedCfg.profileSummary?.nationality || '').slice(0, 80),
+          languages: String(profile.languages || '').slice(0, 120),
+          school: String(profile.school || savedCfg.profileSummary?.school || '').slice(0, 120),
+          course: String(profile.course || savedCfg.profileSummary?.course || '').slice(0, 120),
+          gpa: String(profile.gpa || savedCfg.profileSummary?.gpa || '').slice(0, 60),
+          gradYear: String(profile.gradYear || savedCfg.profileSummary?.gradYear || '').slice(0, 20),
+          testScores: String(profile.testScores || '').slice(0, 120),
+          skills: String(profile.skills || savedCfg.profileSummary?.skills || '').slice(0, 300),
+          interests: String(profile.interests || savedCfg.profileSummary?.interests || '').slice(0, 300),
+          careerGoals: String(profile.careerGoals || savedCfg.profileSummary?.careerGoals || '').slice(0, 400),
+          financialNeed: String(profile.financialNeed || '').slice(0, 80),
+          availability: String(profile.availability || '').slice(0, 80),
+          bio: String(profile.bio || savedCfg.profileSummary?.bio || '').slice(0, 800),
         },
         sources: Array.isArray(body.sources)
           ? body.sources
@@ -210,7 +248,7 @@ async function createServer() {
                   Boolean(s && typeof s === 'object' && typeof (s as { url?: unknown }).url === 'string')
               )
               .slice(0, 30)
-          : [],
+          : savedCfg.customSources,
         existingUrls: Array.isArray(body.existingUrls)
           ? body.existingUrls.map((u) => String(u)).slice(0, 200)
           : [],
@@ -219,6 +257,15 @@ async function createServer() {
           : [],
         trigger,
       });
+
+      if (trigger === 'scheduled' && result.items.length > 0) {
+        createServerNotification({
+          title: `${result.items.length} new match${result.items.length === 1 ? '' : 'es'} found`,
+          body: `Top pick: ${result.items[0].title}${result.items[0].provider ? ` — ${result.items[0].provider}` : ''}`,
+          level: 'success',
+          dedupeKey: `scan:${result.run.id}`,
+        });
+      }
 
       res.json(result);
     } catch (err) {
@@ -359,6 +406,78 @@ async function createServer() {
       res.status(formatted.status).json({
         error: formatted.message,
         code: formatted.code,
+      });
+    }
+  });
+
+  // --- Persistent Notifications Feed ---
+  app.get('/api/notifications', (_req: Request, res: Response) => {
+    res.json({
+      notifications: listServerNotifications(),
+      delivery: getNotificationDeliveryStatus(),
+    });
+  });
+
+  app.post('/api/notifications/read', (req: Request, res: Response) => {
+    const ids = Array.isArray(req.body?.ids)
+      ? req.body.ids.map((id: unknown) => String(id)).slice(0, 80)
+      : undefined;
+    const updated = markServerNotificationsRead(ids);
+    res.json({ ok: true, updated });
+  });
+
+  app.delete('/api/notifications', (_req: Request, res: Response) => {
+    clearServerNotifications();
+    res.json({ ok: true });
+  });
+
+  // --- Native Browser Push Notifications (Web Push / VAPID) ---
+  app.get('/api/push/public-key', (_req: Request, res: Response) => {
+    try {
+      res.json({ publicKey: getWebPushPublicKey() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Could not initialize push keys.',
+      });
+    }
+  });
+
+  app.post('/api/push/subscribe', (req: Request, res: Response) => {
+    if (!checkRateLimit(getClientKey(req, 'push-sub'), 20, 60_000)) {
+      res.status(429).json({ error: 'Too many push subscription updates.' });
+      return;
+    }
+    try {
+      const result = saveWebPushSubscription({
+        endpoint: req.body?.endpoint,
+        keys: req.body?.keys,
+        userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+      });
+      res.status(201).json({ ...result, delivery: getNotificationDeliveryStatus() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid push subscription.',
+      });
+    }
+  });
+
+  app.post('/api/push/unsubscribe', (req: Request, res: Response) => {
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint : '';
+    const result = removeWebPushSubscription(endpoint);
+    res.json({ ...result, delivery: getNotificationDeliveryStatus() });
+  });
+
+  app.post('/api/push/test', async (req: Request, res: Response) => {
+    if (!checkRateLimit(getClientKey(req, 'push-test'), 5, 60_000)) {
+      res.status(429).json({ error: 'Wait a minute before sending another test push.' });
+      return;
+    }
+    try {
+      const result = await sendTestWebPush();
+      res.json({ ...result, delivery: getNotificationDeliveryStatus() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Could not send test push notification.',
       });
     }
   });

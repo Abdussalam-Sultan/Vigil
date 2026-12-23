@@ -4,7 +4,7 @@ import { X } from 'lucide-react';
 interface ClearableInputProps {
   value: string;
   onChange: (value: string) => void;
-  type?: 'text' | 'email' | 'tel';
+  type?: 'text' | 'email' | 'tel' | 'url' | 'number' | 'date';
   placeholder?: string;
   multiline?: boolean;
   id?: string;
@@ -40,7 +40,11 @@ export function ClearableInput({
     }
   };
 
-  const baseFieldClasses = `vigil-input pr-[38px] ${className}`;
+  const showClear = value.length > 0 && type !== 'date';
+  const baseFieldClasses = `vigil-input ${showClear ? 'pr-[38px]' : ''} ${className}`;
+  const resolvedAutoComplete =
+    autoComplete ??
+    (type === 'email' ? 'email' : type === 'url' ? 'url' : type === 'tel' ? 'tel' : undefined);
 
   return (
     <div className="relative">
@@ -65,13 +69,13 @@ export function ClearableInput({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
-          autoComplete={autoComplete ?? (type === 'email' ? 'email' : undefined)}
+          autoComplete={resolvedAutoComplete}
           aria-label={ariaLabel}
           className={baseFieldClasses}
         />
       )}
 
-      {value.length > 0 && (
+      {showClear && (
         <button
           type="button"
           tabIndex={-1}

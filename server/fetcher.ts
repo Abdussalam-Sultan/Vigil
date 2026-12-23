@@ -158,7 +158,7 @@ export async function isAllowedByRobots(target: URL): Promise<boolean> {
 export interface ExtractedFormField {
   k: string;
   l: string;
-  t: 'text' | 'textarea' | 'file' | 'select';
+  t: 'text' | 'url' | 'email' | 'tel' | 'number' | 'date' | 'textarea' | 'file' | 'select';
   required?: boolean;
   options?: string[];
   name?: string;
@@ -312,7 +312,9 @@ function extractFormStructure(
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
 
-    const required = /\brequired\b/i.test(attrs) || rawLabel.includes('*');
+    const required = /\brequired\b/i.test(attrs) || /\baria-required\s*=\s*["']true["']/i.test(attrs) || rawLabel.includes('*');
+    const inputMode = getAttr(attrs, 'inputmode').toLowerCase();
+    const hay = `${cleanLabel} ${name}`.toLowerCase();
     let fieldType: ExtractedFormField['t'] = 'text';
     let options: string[] | undefined;
 
@@ -325,8 +327,27 @@ function extractFormStructure(
       const opts = Array.from(inner.matchAll(/<option\b[^>]*>([\s\S]*?)<\/option>/gi))
         .map((om) => decodeHtmlAttr(om[1].replace(/<[^>]+>/g, ' ')))
         .filter((o) => o && !/^(select|choose|please select|--)/i.test(o))
-        .slice(0, 15);
+        .slice(0, 25);
       if (opts.length > 0) options = opts;
+    } else if (inputType === 'url' || inputMode === 'url') {
+      fieldType = 'url';
+    } else if (inputType === 'email' || inputMode === 'email') {
+      fieldType = 'email';
+    } else if (inputType === 'tel' || inputMode === 'tel') {
+      fieldType = 'tel';
+    } else if (inputType === 'number' || inputMode === 'numeric' || inputMode === 'decimal') {
+      fieldType = 'number';
+    } else if (inputType === 'date') {
+      fieldType = 'date';
+    } else if (
+      /\b(url|link|website|portfolio|linkedin|github|homepage|handle|profile\s*link|cv\s*link|resume\s*link)\b/.test(hay) &&
+      !/\b(username|handle|id)\b/.test(hay)
+    ) {
+      fieldType = 'url';
+    } else if (/\be-?mail\b/.test(hay)) {
+      fieldType = 'email';
+    } else if (/\b(phone|mobile|whatsapp|telephone)\b/.test(hay)) {
+      fieldType = 'tel';
     }
 
     formFields.push({

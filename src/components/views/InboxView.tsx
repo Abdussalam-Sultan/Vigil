@@ -54,7 +54,13 @@ export function InboxView({ inbox, onOpenItem, onClearInbox }: InboxViewProps) {
                       {!note.r && (
                         <span
                           aria-hidden="true"
-                          className="h-[6px] w-[6px] shrink-0 rounded-full bg-[var(--pr)]"
+                          className={`h-[6px] w-[6px] shrink-0 rounded-full ${
+                            note.level === 'action'
+                              ? 'bg-[var(--warn-tx)]'
+                              : note.level === 'error'
+                                ? 'bg-[var(--rd)]'
+                                : 'bg-[var(--pr)]'
+                          }`}
                         />
                       )}
                       <h3 className="font-display truncate text-[14.5px] font-semibold text-[var(--tx)] transition-colors group-hover:text-[var(--pr)]">

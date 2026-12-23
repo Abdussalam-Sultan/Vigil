@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { validateSafePublicUrl } from './fetcher.ts';
+import { createServerNotification } from './notifications.ts';
 import {
   readStore,
   writeStore,
@@ -7,6 +8,7 @@ import {
   type AutomationJobReport,
   type AutomationJobStatus,
   type AutomationMode,
+  type FormFieldType,
 } from './store.ts';
 
 const ALLOWED_MODES = new Set<AutomationMode>(['fill_and_review', 'preflight_check', 'scan_fields']);
@@ -358,15 +360,25 @@ export function recordJobCallback(
 
   const parseFieldList = (raw: unknown) => {
     if (!Array.isArray(raw)) return undefined;
-    const allowedTypes = new Set(['text', 'textarea', 'file', 'select']);
+    const allowedTypes = new Set<FormFieldType>([
+      'text',
+      'url',
+      'email',
+      'tel',
+      'number',
+      'date',
+      'textarea',
+      'file',
+      'select',
+    ]);
     const list = raw
       .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object'))
       .slice(0, 40)
       .map((f) => {
-        const rawT = cleanString(f.t ?? f.type, 16);
-        const t = (allowedTypes.has(rawT) ? rawT : 'text') as 'text' | 'textarea' | 'file' | 'select';
+        const rawT = cleanString(f.t ?? f.type, 16).toLowerCase() as FormFieldType;
+        const t: FormFieldType = allowedTypes.has(rawT) ? rawT : 'text';
         const opts = Array.isArray(f.options)
-          ? f.options.map((o) => cleanString(o, 80)).filter(Boolean).slice(0, 20)
+          ? f.options.map((o) => cleanString(o, 80)).filter(Boolean).slice(0, 25)
           : undefined;
         return {
           k: cleanString(f.k ?? f.key, 40) || 'field',
@@ -411,14 +423,41 @@ export function recordJobCallback(
     error: cleanString(rawReport.error, 300) || undefined,
   };
 
-  store.automationJobs[idx] = {
+  const updatedJob: AutomationJob = {
     ...store.automationJobs[idx],
     status: nextStatus,
+    notified: true,
     updatedAt: new Date().toISOString(),
     report,
   };
+  store.automationJobs[idx] = updatedJob;
   writeStore(store);
-  return toJobSummary(store.automationJobs[idx]);
+
+  const level =
+    nextStatus === 'ready_for_review' || nextStatus === 'completed'
+      ? 'success'
+      : nextStatus === 'action_needed'
+        ? 'action'
+        : 'error';
+  const heading =
+    nextStatus === 'ready_for_review'
+      ? 'Application ready to review'
+      : nextStatus === 'action_needed'
+        ? 'Help needed on application'
+        : nextStatus === 'completed'
+          ? 'Application marked done'
+          : 'Automation run failed';
+
+  createServerNotification({
+    title: heading,
+    body: `${updatedJob.title}: ${report.summary}`,
+    level,
+    opportunityId: updatedJob.opportunityId,
+    jobId: updatedJob.id,
+    dedupeKey: `job:${updatedJob.id}:${report.checkedAt}`,
+  });
+
+  return toJobSummary(updatedJob);
 }
 
 export async function dispatchGitHubWorkflow(jobId: string): Promise<{

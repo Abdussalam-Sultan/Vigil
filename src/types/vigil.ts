@@ -2,7 +2,16 @@ export type OpportunityStatus = 'new' | 'need' | 'busy' | 'ready' | 'done' | 'sk
 
 export type OpportunityTier = 'strong' | 'good' | 'stretch';
 
-export type RequirementFieldType = 'text' | 'textarea' | 'file' | 'select';
+export type RequirementFieldType =
+  | 'text'
+  | 'url'
+  | 'email'
+  | 'tel'
+  | 'number'
+  | 'date'
+  | 'textarea'
+  | 'file'
+  | 'select';
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 
@@ -83,7 +92,20 @@ export interface DiscoverySource {
   enabled: boolean;
 }
 
-export type SearchCadence = 'daily' | 'weekdays' | 'weekly';
+export interface ProfileVariant {
+  id: string;
+  key: string;
+  label: string;
+  value: string;
+}
+
+export type SearchCadence =
+  | 'hourly'
+  | 'every_3h'
+  | 'every_6h'
+  | 'daily'
+  | 'weekdays'
+  | 'weekly';
 
 export type ApplicationSort = 'deadline' | 'match' | 'recent';
 
@@ -123,6 +145,7 @@ export interface Opportunity {
   minutes: number;
   req: RequirementField[];
   ans: Record<string, string>;
+  docChoices?: Record<string, string>;
   pack?: ApplicationPack;
   dd?: string;
   stp?: number;
@@ -166,10 +189,37 @@ export interface DiscoveryStatusResponse {
 
 export interface InboxNotification {
   id?: string;
+  serverId?: string;
+  level?: 'info' | 'success' | 'action' | 'error';
   t: string;
   b: string;
   at: string;
   r: 0 | 1;
+}
+
+export interface ServerNotificationRecord {
+  id: string;
+  title: string;
+  body: string;
+  level: 'info' | 'success' | 'action' | 'error';
+  createdAt: string;
+  read: boolean;
+  opportunityId?: string;
+  jobId?: string;
+}
+
+export interface NotificationDeliveryStatus {
+  inApp: true;
+  webPushConfigured?: boolean;
+  webPushSubscriptions?: number;
+  webhookConfigured: boolean;
+  emailConfigured: boolean;
+  emailProvider?: 'brevo' | null;
+}
+
+export interface NotificationsResponse {
+  notifications: ServerNotificationRecord[];
+  delivery: NotificationDeliveryStatus;
 }
 
 export interface VigilState {
@@ -178,11 +228,13 @@ export interface VigilState {
   p: UserProfile;
   docs: DocumentRecord[];
   extra: ExtraDetail[];
+  variants?: ProfileVariant[];
   essays: EssaySnippet[];
   referees: RefereeRecord[];
   awards: AwardRecord[];
   sources: DiscoverySource[];
   cadence: SearchCadence;
+  autoSearch?: boolean;
   minMatch: number;
   kinds: string[];
   level: string;

@@ -48,20 +48,39 @@ export function futureDateISO(daysFromNow: number): string {
 export function hasRequirement(
   state: VigilState,
   item: Opportunity,
-  key: string
+  key: string,
+  fieldType?: string
 ): boolean {
-  return Boolean(
-    state.p[key] ||
-      state.extra.find((x) => x.k === key && x.v) ||
+  const answerVal = item.ans?.[key]?.trim();
+  if (fieldType === 'file') {
+    return Boolean(
       state.docs.some((d) => d.k === key) ||
-      (key === 'referee_name' && state.referees.length > 0) ||
+        (key === 'cv' && state.docs.some((d) => /\b(cv|resume|résumé)\b/i.test(`${d.k} ${d.l} ${d.n}`))) ||
+        (key === 'transcript' && state.docs.some((d) => /transcript|grade|result/i.test(`${d.k} ${d.l} ${d.n}`))) ||
+        (key === 'id' && state.docs.some((d) => /passport|national\s*id|identity/i.test(`${d.k} ${d.l} ${d.n}`)))
+    );
+  }
+
+  const firstRef = state.referees[0];
+  const refereeMatch =
+    Boolean(firstRef) &&
+    ((key === 'referee_name' && Boolean(firstRef.name?.trim())) ||
+      (key === 'referee_email' && Boolean(firstRef.email?.trim())) ||
+      (key === 'referee_role' && Boolean(firstRef.role?.trim())) ||
+      (key === 'referee_relation' && Boolean(firstRef.relation?.trim())));
+
+  return Boolean(
+    state.p[key]?.trim() ||
+      state.extra.find((x) => x.k === key && x.v?.trim()) ||
+      refereeMatch ||
       (key === 'bio' && state.essays.length > 0) ||
-      item.ans?.[key]
+      answerVal ||
+      (!fieldType && state.docs.some((d) => d.k === key))
   );
 }
 
 export function missingRequirements(state: VigilState, item: Opportunity) {
-  return (item.req || []).filter((r) => !hasRequirement(state, item, r.k));
+  return (item.req || []).filter((r) => !hasRequirement(state, item, r.k, r.t));
 }
 
 export function countDoneToday(state: VigilState): number {
@@ -211,6 +230,8 @@ export function loadState(): VigilState {
     merged.essays = Array.isArray(merged.essays) ? merged.essays : [];
     merged.referees = Array.isArray(merged.referees) ? merged.referees : [];
     merged.awards = Array.isArray(merged.awards) ? merged.awards : [];
+    merged.variants = Array.isArray(merged.variants) ? merged.variants : [];
+    merged.autoSearch = merged.autoSearch !== false;
     merged.sources =
       Array.isArray(merged.sources) && merged.sources.length > 0
         ? merged.sources
@@ -273,4 +294,112 @@ export function greetingForHour(name?: string): string {
   const base = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
   const first = name?.trim().split(/\s+/)[0];
   return first ? `${base}, ${first}` : base;
+}
+
+export interface FieldChoice {
+  id: string;
+  label: string;
+  value: string;
+  isPrimary?: boolean;
+}
+
+export function getFieldChoices(state: VigilState, key: string): FieldChoice[] {
+  const choices: FieldChoice[] = [];
+  const primary = (state.p[key] || '').trim();
+  if (primary) {
+    choices.push({ id: `primary:${key}`, label: 'Primary', value: primary, isPrimary: true });
+  }
+  const variants = (state.variants || []).filter(
+    (v) => v.key === key && v.value?.trim()
+  );
+  for (const v of variants) {
+    choices.push({
+      id: v.id,
+      label: v.label?.trim() || 'Alternate',
+      value: v.value.trim(),
+    });
+  }
+  return choices;
+}
+
+const DOC_MATCH_GROUPS: Array<{ key: string; re: RegExp }> = [
+  { key: 'cv', re: /\b(cv|resume|résumé|curriculum\s*vitae)\b/i },
+  { key: 'transcript', re: /\b(transcript|academic\s*record|grade\s*sheet|statement\s*of\s*result|cgpa)\b/i },
+  { key: 'id', re: /\b(passport|national\s*id|government\s*id|identity|nin)\b/i },
+  { key: 'letter', re: /\b(reference\s*letter|recommendation|cover\s*letter|motivation\s*letter|intro(duction)?\s*letter|siwes\s*letter)\b/i },
+  { key: 'certificate', re: /\b(certificate|degree|diploma|proof\s*of\s*enrollment|admission\s*letter)\b/i },
+];
+
+export function getDocGroupKey(text: string): string | null {
+  for (const g of DOC_MATCH_GROUPS) {
+    if (g.re.test(text)) return g.key;
+  }
+  return null;
+}
+
+export function getMatchingDocs(
+  state: VigilState,
+  reqKey: string,
+  reqLabel = ''
+): DocumentRecord[] {
+  const exactGroup = getDocGroupKey(`${reqKey} ${reqLabel}`);
+  return state.docs.filter((doc) => {
+    if (doc.k === reqKey) return true;
+    if (exactGroup) {
+      const docGroup = getDocGroupKey(`${doc.k} ${doc.l} ${doc.n}`);
+      if (docGroup === exactGroup) return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * Resolves the effective profile for a specific opportunity by applying any
+ * per-application alternate choices stored in `item.ans`.
+ */
+export function resolveProfileForItem(
+  state: VigilState,
+  item: Opportunity
+): VigilState['p'] {
+  const resolved: VigilState['p'] = { ...state.p };
+  const ans = item.ans || {};
+  for (const [k, v] of Object.entries(ans)) {
+    const trimmed = typeof v === 'string' ? v.trim() : '';
+    if (!trimmed) continue;
+    if (k in resolved || (state.variants || []).some((vr) => vr.key === k)) {
+      resolved[k] = trimmed;
+    }
+  }
+  return resolved;
+}
+
+/**
+ * Resolves documents for a specific opportunity so chosen variants (e.g. "School CV")
+ * are sent exclusively over competing versions of the same document category.
+ */
+export function resolveDocsForItem(
+  state: VigilState,
+  item: Opportunity
+): DocumentRecord[] {
+  const choices = item.docChoices || {};
+  const chosenIds = new Set(Object.values(choices).filter(Boolean));
+  if (chosenIds.size === 0) return state.docs;
+
+  // Determine which doc groups have an explicit per-application selection
+  const overriddenGroups = new Set<string>();
+  const overriddenKeys = new Set<string>(Object.keys(choices));
+  for (const [reqKey, docId] of Object.entries(choices)) {
+    if (!docId) continue;
+    const req = (item.req || []).find((r) => r.k === reqKey);
+    const group = getDocGroupKey(`${reqKey} ${req?.l || ''}`);
+    if (group) overriddenGroups.add(group);
+  }
+
+  return state.docs.filter((doc) => {
+    if (chosenIds.has(doc.id)) return true;
+    if (overriddenKeys.has(doc.k)) return false;
+    const docGroup = getDocGroupKey(`${doc.k} ${doc.l} ${doc.n}`);
+    if (docGroup && overriddenGroups.has(docGroup)) return false;
+    return true;
+  });
 }
