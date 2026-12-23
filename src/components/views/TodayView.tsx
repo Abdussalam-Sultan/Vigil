@@ -565,18 +565,7 @@ function MatchCard({
 
   return (
     <>
-      <article className="vigil-card anim-card-swap relative mb-[14px] overflow-hidden rounded-[16px] p-[22px] sm:p-[26px]">
-        {/* Subtle top accent hairline */}
-        <div
-          aria-hidden="true"
-          className="absolute top-0 right-0 left-0 h-[2px]"
-          style={{
-            background: isStretch
-              ? 'linear-gradient(90deg, var(--am), transparent 85%)'
-              : 'linear-gradient(90deg, var(--pr), var(--h2) 60%, transparent)',
-          }}
-        />
-
+      <article className="vigil-card anim-card-swap mb-[14px] rounded-[16px] p-[20px] sm:p-[26px]">
         {/* Unboxed Header Kicker + Match Score */}
         <div className="flex items-start justify-between gap-[14px]">
           <p
@@ -586,28 +575,14 @@ function MatchCard({
           >
             {kickerParts.join(' · ')}
           </p>
-          <div className="font-display tabular-nums shrink-0 text-[30px] font-bold leading-none text-[var(--tx)]">
+          <div className="font-display tabular-nums shrink-0 text-[28px] font-bold leading-none text-[var(--tx)]">
             {matchScore}
             <span className="ml-[2px] text-[13px] font-medium text-[var(--mu)]">% fit</span>
           </div>
         </div>
 
-        {/* Crisp Animated Fit Meter */}
-        <div
-          aria-hidden="true"
-          className="mt-[10px] h-[3px] w-full overflow-hidden rounded-full bg-[var(--s2)]"
-        >
-          <div
-            className="anim-bar-fill h-full rounded-full"
-            style={{
-              width: `${matchScore}%`,
-              backgroundColor: isStretch ? 'var(--am)' : 'var(--pr)',
-            }}
-          />
-        </div>
-
         {/* Title & Source */}
-        <h2 className="font-display mt-[12px] mb-[6px] text-[24px] font-bold leading-[1.16] tracking-[-0.02em] text-[var(--tx)] sm:text-[28px]">
+        <h2 className="font-display mt-[12px] mb-[6px] text-[23px] font-bold leading-[1.16] tracking-[-0.02em] text-[var(--tx)] sm:text-[27px]">
           {item.title}
         </h2>
         <div className="flex flex-wrap items-center gap-x-[8px] gap-y-[2px] text-[14.5px] text-[var(--mu)]">
@@ -742,24 +717,24 @@ function MatchCard({
           </div>
         )}
 
-        {/* Decisive Thumb Actions */}
-        <div className="mt-[24px] flex gap-[10px]">
+        {/* Decisive Single-Line Thumb Actions */}
+        <div className="mt-[22px] flex items-center gap-[10px]">
           <button
             type="button"
             onClick={() => onSkip(item)}
-            className="vigil-press min-h-[50px] flex-1 cursor-pointer rounded-[13px] border border-[var(--bd)] bg-transparent px-[16px] py-[12px] text-[15px] font-semibold text-[var(--tx)] hover:bg-[var(--s2)]"
+            className="vigil-press h-[46px] shrink-0 cursor-pointer rounded-[11px] border border-[var(--bd)] bg-transparent px-[18px] text-[14px] font-semibold text-[var(--tx)] whitespace-nowrap hover:bg-[var(--s2)]"
           >
             Skip
           </button>
           <button
             type="button"
             onClick={() => onApply(item)}
-            className="group vigil-press inline-flex min-h-[50px] flex-[2] cursor-pointer items-center justify-center gap-[6px] rounded-[13px] border-0 bg-[var(--pr)] px-[16px] py-[12px] text-[15px] font-semibold text-[var(--pt)] hover:opacity-92"
+            className="group vigil-press inline-flex h-[46px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-[11px] border-0 bg-[var(--pr)] px-[14px] text-[14px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-92 sm:text-[14.5px]"
           >
             <span>Prepare application</span>
             <ArrowRight
               aria-hidden="true"
-              className="h-[16px] w-[16px] transition-transform duration-150 group-hover:translate-x-[2px]"
+              className="h-[15px] w-[15px] shrink-0 transition-transform duration-150 group-hover:translate-x-[2px]"
             />
           </button>
         </div>

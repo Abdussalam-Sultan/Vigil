@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import {
   ArrowLeft,
   Award,
+  Bell,
   Bot,
   Briefcase,
   ChevronRight,
@@ -110,6 +111,8 @@ interface ProfileViewProps {
   onSetTheme: (theme: ThemeMode) => void;
   onResetAll: () => void;
   onNotify: (message: string) => void;
+  unreadCount: number;
+  onOpenInbox: () => void;
 }
 
 const APPEARANCE_SELECT_OPTIONS: { value: ThemeMode; label: string }[] = [
@@ -192,6 +195,8 @@ export function ProfileView({
   onSetTheme,
   onResetAll,
   onNotify,
+  unreadCount,
+  onOpenInbox,
 }: ProfileViewProps) {
   const [activePage, setActivePage] = useState<ProfilePageKey>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -1432,6 +1437,34 @@ export function ProfileView({
             </div>
           </section>
         ))}
+
+        {/* Quick link to Notifications (Inbox) */}
+        <section>
+          <div className="vigil-card overflow-hidden rounded-[14px]">
+            <button
+              type="button"
+              onClick={onOpenInbox}
+              className="group flex min-h-[54px] w-full cursor-pointer items-center justify-between gap-[12px] border-0 bg-transparent px-[16px] py-[12px] text-left transition-colors duration-150 hover:bg-[var(--s2)]/65"
+            >
+              <div className="flex min-w-0 items-center gap-[12px]">
+                <Bell className="h-[16px] w-[16px] shrink-0 text-[var(--mu)] transition-colors group-hover:text-[var(--pr)]" strokeWidth={1.9} />
+                <span className="truncate text-[14.5px] font-medium text-[var(--tx)]">
+                  Notifications
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-[8px]">
+                <span
+                  className={`tabular-nums text-[13px] ${
+                    unreadCount > 0 ? 'font-semibold text-[var(--pr)]' : 'text-[var(--mu)]'
+                  }`}
+                >
+                  {unreadCount > 0 ? `${unreadCount} unread` : 'All read'}
+                </span>
+                <ChevronRight className="h-[15px] w-[15px] text-[var(--mu)]/55 transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
+              </div>
+            </button>
+          </div>
+        </section>
       </div>
     </div>
   );

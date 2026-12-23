@@ -362,8 +362,8 @@ export default function App() {
         await refreshAutomationStatus(false);
         showToast(
           result.dispatched
-            ? 'Started on GitHub Actions. We’ll update you here as soon as Playwright finishes.'
-            : result.reason || 'Queued for the next scheduled GitHub Actions run.'
+            ? 'Playwright run started'
+            : result.reason || 'Queued for next check'
         );
       } catch (err) {
         showToast(
@@ -378,7 +378,7 @@ export default function App() {
     async (item: Opportunity, autoTriggered = false) => {
       if (!isSafeHttpsUrl(item.url)) {
         if (!autoTriggered) {
-          showToast('Add a valid official portal URL before running Playwright.');
+          showToast('Add a valid portal URL first.');
         }
         return;
       }
@@ -442,10 +442,10 @@ export default function App() {
         }));
         showToast(
           result.fields.length > 0
-            ? `Found ${result.fields.length} real form field${result.fields.length === 1 ? '' : 's'}`
+            ? `Found ${result.fields.length} form field${result.fields.length === 1 ? '' : 's'}`
             : result.formScanStatus === 'js_challenge'
-              ? 'Site requires a real browser check. Try Scan in browser.'
-              : 'No static HTML fields found — try Scan in browser.'
+              ? 'Try Scan in browser'
+              : 'No HTML fields found'
         );
       } catch (err) {
         showToast(
@@ -473,8 +473,8 @@ export default function App() {
         await refreshAutomationStatus(false);
         showToast(
           dispatch.dispatched
-            ? 'Playwright is scanning the live form. Exact fields will appear here shortly.'
-            : 'Queued form scan for the next GitHub Actions run.'
+            ? 'Scanning live form…'
+            : 'Form scan queued'
         );
       } catch (err) {
         showToast(
@@ -566,8 +566,8 @@ export default function App() {
             `Top pick: ${fresh[0].title} (${run.officialCount} official${dupNote})`
           );
           showToast(
-            `${fresh.length} new match${fresh.length > 1 ? 'es' : ''} found`,
-            'View on Today',
+            `${fresh.length} new match${fresh.length > 1 ? 'es' : ''}`,
+            'View',
             () => {
               setTab('today');
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -580,8 +580,8 @@ export default function App() {
           }));
           showToast(
             run.duplicatesRemoved > 0
-              ? `No new matches (${run.duplicatesRemoved} duplicates skipped).`
-              : 'No new matches right now. Try broadening your filters.'
+              ? `No new matches (${run.duplicatesRemoved} skipped)`
+              : 'No new matches right now'
           );
         }
       } catch (err) {
@@ -946,7 +946,7 @@ export default function App() {
           // Non-blocking status sync
         });
     }
-    showToast('Nice work. Marked as submitted.');
+    showToast('Marked submitted');
   };
 
   const handleRestore = (id: string) => {
@@ -955,7 +955,7 @@ export default function App() {
       items: prev.items.map((i) => (i.id === id ? { ...i, st: 'new' } : i)),
     }));
     setSheetId(null);
-    showToast('Moved back to Today');
+    showToast('Moved to Matches');
   };
 
   const handleRemoveItem = (id: string) => {
@@ -1358,20 +1358,25 @@ export default function App() {
                 }
                 onResetAll={handleResetAll}
                 onNotify={(msg) => showToast(msg)}
+                unreadCount={unreadCount}
+                onOpenInbox={() => handleSelectTab('inbox')}
               />
             )}
             </div>
 
             <BottomTabs
               activeTab={tab}
-              unreadCount={unreadCount}
               onSelect={handleSelectTab}
             />
           </>
         )}
       </main>
 
-      <Toast toast={toast} onAction={handleToastAction} />
+      <Toast
+        toast={toast}
+        onAction={handleToastAction}
+        onDismiss={() => setToast(null)}
+      />
 
       <ApplicationSheet
         item={activeSheetItem}

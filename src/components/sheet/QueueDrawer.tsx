@@ -143,7 +143,7 @@ export function QueueDrawer({
                   <div className="mt-[10px] flex items-center gap-[8px]">
                     {isCurrent ? (
                       <span className="flex-1 text-[12.5px] font-semibold text-[var(--pr)]">
-                        Currently on Today
+                        In Matches
                       </span>
                     ) : (
                       <button
