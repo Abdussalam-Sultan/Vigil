@@ -5,7 +5,7 @@ import type {
   Opportunity,
   VigilState,
 } from '../types/vigil';
-import { resolveDocsForItem, resolveProfileForItem } from '../utils/vigil';
+import { resolveDocsForItem, resolveFieldValue, resolveProfileForItem } from '../utils/vigil';
 
 export interface ScanResponse {
   items: Opportunity[];
@@ -251,6 +251,22 @@ export async function scheduleAutomationRun(
   mode: import('../types/vigil').AutomationMode
 ): Promise<import('../types/vigil').AutomationJobSummary> {
   const pack = item.pack || { statement: '', answers: [], checklist: [] };
+  const resolvedProfile = resolveProfileForItem(state, item);
+  const resolvedFieldAnswers: Array<{ key: string; label: string; value: string; type: string }> =
+    (item.req || [])
+      .filter((r) => r.t !== 'file')
+      .map((r) => {
+        const resolved = resolveFieldValue(state, item, r.k, r.t, r.l);
+        const value = resolved.value || pack.fieldAnswers?.[r.k]?.trim() || '';
+        return value ? { key: r.k, label: r.l, value, type: r.t } : null;
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+  const answersForRunner =
+    resolvedFieldAnswers.length > 0
+      ? resolvedFieldAnswers.map((f) => ({ q: f.label, a: f.value }))
+      : pack.answers || [];
+
   const res = await fetch('/api/automation/jobs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -263,7 +279,7 @@ export async function scheduleAutomationRun(
       mode,
       scheduledFor: scheduledForIso,
       payload: {
-        profile: resolveProfileForItem(state, item),
+        profile: resolvedProfile,
         extra: state.extra.map((x) => ({ label: x.l, value: x.v })),
         referees: state.referees.map((r) => ({
           name: r.name,
@@ -278,7 +294,8 @@ export async function scheduleAutomationRun(
           note: a.note,
         })),
         statement: pack.statement,
-        answers: pack.answers || [],
+        fieldAnswers: resolvedFieldAnswers,
+        answers: answersForRunner,
         checklist: pack.checklist || [],
         documents: resolveDocsForItem(state, item).map((d) => ({
           id: d.serverId,

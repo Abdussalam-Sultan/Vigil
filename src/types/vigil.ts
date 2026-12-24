@@ -127,6 +127,7 @@ export interface ApplicationPack {
   statement: string;
   answers: ApplicationAnswer[];
   checklist: string[];
+  fieldAnswers?: Record<string, string>;
 }
 
 export interface Opportunity {
@@ -249,9 +250,15 @@ export interface VigilState {
   rem: string;
   retryAt?: number;
   autoRunWhenReady?: boolean;
+  autoApplyOnDiscover?: boolean;
+  autoApplyMode?: 'fill_and_review' | 'submit_approved';
 }
 
-export type AutomationMode = 'fill_and_review' | 'preflight_check' | 'scan_fields';
+export type AutomationMode =
+  | 'fill_and_review'
+  | 'submit_approved'
+  | 'preflight_check'
+  | 'scan_fields';
 
 export type AutomationJobStatus =
   | 'scheduled'
@@ -277,6 +284,8 @@ export interface AutomationJobReport {
   requiresLogin: boolean;
   hasCaptcha: boolean;
   portalOpen: boolean;
+  submitted?: boolean;
+  confirmationText?: string;
   summary: string;
   artifactRunUrl?: string;
   error?: string;

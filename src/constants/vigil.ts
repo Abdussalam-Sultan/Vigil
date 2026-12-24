@@ -262,4 +262,6 @@ export const INITIAL_STATE: VigilState = {
   last: '',
   rem: '',
   autoRunWhenReady: true,
+  autoApplyOnDiscover: false,
+  autoApplyMode: 'fill_and_review',
 };

@@ -32,12 +32,25 @@ import {
   getMatchingDocs,
   isSafeHttpsUrl,
   missingRequirements,
+  resolveFieldValue,
   resolveProfileForItem,
   uid,
+  type ResolvedFieldResult,
 } from '../../utils/vigil';
 import { ClearableInput } from '../ui/ClearableInput';
 import { CustomSelect } from '../ui/CustomSelect';
 import { CopyButton } from '../ui/CopyButton';
+
+const SOURCE_LABELS: Record<ResolvedFieldResult['source'], string> = {
+  override: 'Draft',
+  profile: 'Profile',
+  extra: 'Saved',
+  referee: 'Referee',
+  awards: 'Awards',
+  essay: 'Essay',
+  file: 'File',
+  missing: 'Missing',
+};
 
 function getFieldPlaceholder(req: RequirementField): string {
   const hay = `${req.k} ${req.l}`.toLowerCase();
@@ -76,6 +89,7 @@ interface ApplicationSheetProps {
   autoRunWhenReady: boolean;
   onToggleAutoRun: (enabled: boolean) => void;
   onRunAutomationNow: (item: Opportunity) => Promise<void>;
+  onApproveAndSubmit: (item: Opportunity) => Promise<void>;
   onInspectForm: (item: Opportunity) => Promise<void>;
   onScanFieldsWithPlaywright: (item: Opportunity) => Promise<void>;
   onReopenDetails: (id: string) => void;
@@ -92,6 +106,7 @@ interface ApplicationSheetProps {
     rawFiles?: Record<string, File>
   ) => void;
   onUpdateStatement: (id: string, value: string) => void;
+  onUpdateFieldAnswer: (id: string, key: string, value: string) => void;
   onRegenerate: (id: string) => void;
   onCancelGenerate: (id: string) => void;
   onMarkSubmitted: (id: string) => void;
@@ -168,6 +183,7 @@ export function ApplicationSheet({
   autoRunWhenReady,
   onToggleAutoRun,
   onRunAutomationNow,
+  onApproveAndSubmit,
   onInspectForm,
   onScanFieldsWithPlaywright,
   onReopenDetails,
@@ -177,6 +193,7 @@ export function ApplicationSheet({
   onClose,
   onPrepare,
   onUpdateStatement,
+  onUpdateFieldAnswer,
   onRegenerate,
   onCancelGenerate,
   onMarkSubmitted,
@@ -273,6 +290,26 @@ export function ApplicationSheet({
   const pack = item.pack || { statement: '', answers: [], checklist: [] };
   const resolvedProfile = resolveProfileForItem(state, item);
   const hasActiveJob = Boolean(scheduledJob && scheduledJob.status !== 'cancelled');
+
+  // Merge item.req with any fields discovered during Playwright scans (deduped by key)
+  const formFields: RequirementField[] = (() => {
+    const byKey = new Map<string, RequirementField>();
+    for (const req of item.req || []) {
+      byKey.set(req.k, req);
+    }
+    for (const disc of scheduledJob?.report?.discoveredFields || []) {
+      if (!byKey.has(disc.k)) {
+        byKey.set(disc.k, disc);
+      } else {
+        const existing = byKey.get(disc.k)!;
+        if ((!existing.options || existing.options.length === 0) && disc.options?.length) {
+          byKey.set(disc.k, { ...existing, options: disc.options });
+        }
+      }
+    }
+    return Array.from(byKey.values());
+  })();
+  const matchedProfileCount = Math.max(0, formFields.length - missing.length);
 
   // Build list of fields/docs where user has 2+ saved options to choose from for THIS application
   const candidateKeys = Array.from(
@@ -420,11 +457,16 @@ export function ApplicationSheet({
       ]),
   ].filter((pair) => Boolean(pair[1]));
 
-  const allCopyText = [
-    pack.statement,
-    ...(pack.answers || []).map((a) => `${a.q}\n${a.a}`),
-  ]
-    .filter(Boolean)
+  const resolvedFormFieldPairs = formFields
+    .map((req) => {
+      const resolved = resolveFieldValue(state, item, req.k, req.t, req.l);
+      return { req, resolved };
+    })
+    .filter(({ resolved }) => Boolean(resolved.value));
+
+  const allCopyText = resolvedFormFieldPairs
+    .filter(({ req }) => req.t !== 'file')
+    .map(({ req, resolved }) => `${req.l}:\n${resolved.value}`)
     .join('\n\n');
 
   const handlePrepareSubmit = () => {
@@ -487,7 +529,19 @@ export function ApplicationSheet({
         note: a.note,
       })),
       statement: pack.statement,
-      answers: pack.answers || [],
+      fieldAnswers: Object.fromEntries(
+        formFields
+          .filter((req) => req.t !== 'file')
+          .map((req) => [req.k, resolveFieldValue(state, item, req.k, req.t, req.l).value])
+          .filter(([, val]) => Boolean(val))
+      ),
+      answers: formFields
+        .filter((req) => req.t !== 'file')
+        .map((req) => {
+          const val = resolveFieldValue(state, item, req.k, req.t, req.l).value;
+          return val ? { q: req.l, a: val } : null;
+        })
+        .filter(Boolean),
       checklist: pack.checklist || [],
       documents: state.docs.map((d) => ({ label: d.l, filename: d.n })),
     };
@@ -577,27 +631,31 @@ export function ApplicationSheet({
       );
 
     const headingText = !job
-      ? 'Auto-fill on the portal'
+      ? 'Apply in cloud browser'
       : status === 'running'
-        ? 'Filling your application…'
-        : status === 'ready_for_review'
-          ? `Filled ${job.report?.filledCount || 0} field${job.report?.filledCount === 1 ? '' : 's'} — ready to submit`
-          : status === 'action_needed'
-            ? 'Needs your check on the portal'
-            : status === 'error'
-              ? 'Auto-fill did not finish'
-              : status === 'completed'
-                ? 'Marked as submitted'
-                : `Scheduled · ${new Date(job.scheduledFor).toLocaleString([], {
-                    weekday: 'short',
-                    month: 'short',
-                    day: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}`;
+        ? job.mode === 'submit_approved'
+          ? 'Submitting your application…'
+          : 'Filling your application…'
+        : status === 'completed' && job.report?.submitted
+          ? 'Submitted in cloud browser'
+          : status === 'ready_for_review'
+            ? `Filled ${job.report?.filledCount || 0} field${job.report?.filledCount === 1 ? '' : 's'} — ready to approve`
+            : status === 'action_needed'
+              ? 'Needs your check on the portal'
+              : status === 'error'
+                ? 'Browser run did not finish'
+                : status === 'completed'
+                  ? 'Marked as submitted'
+                  : `Scheduled · ${new Date(job.scheduledFor).toLocaleString([], {
+                      weekday: 'short',
+                      month: 'short',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}`;
 
     const detailLine = !job
-      ? 'Opens the official portal, fills matching answers, attaches your files, saves a screenshot, and pauses right before Submit.'
+      ? 'Review the form fields & answers below, then tap Approve & submit to fill and submit in the cloud browser with a confirmation screenshot.'
       : status === 'running'
         ? job.progress?.detail || 'Waiting for the cloud browser to start…'
         : job.report?.summary ||
@@ -675,11 +733,17 @@ export function ApplicationSheet({
           </div>
         )}
 
-        {/* Calm honesty note when paused before Submit */}
+        {/* Confirmation proof or clear next-step guidance */}
+        {status === 'completed' && job?.report?.submitted && job.report.confirmationText && (
+          <div className="mt-[11px] rounded-[9px] border border-[var(--pr)]/30 bg-[var(--pl)]/50 px-[11px] py-[9px] text-[12px] leading-[1.48] text-[var(--tx)] [overflow-wrap:anywhere]">
+            <span className="font-semibold text-[var(--pr)]">Portal receipt:</span>{' '}
+            {job.report.confirmationText}
+          </div>
+        )}
         {status === 'ready_for_review' && (
-          <p className="m-0 mt-[11px] rounded-[9px] border border-[var(--bd)] bg-[var(--s)] px-[11px] py-[8px] text-[12px] leading-[1.45] text-[var(--mu)]">
-            Paused right before <span className="font-semibold text-[var(--tx)]">Submit</span> for safety — open the portal, verify everything, and click Submit to receive your confirmation email.
-          </p>
+          <div className="mt-[11px] rounded-[9px] border border-[var(--bd)] bg-[var(--s)] px-[11px] py-[9px] text-[12px] leading-[1.48] text-[var(--mu)]">
+            Reviewed the fields below? Tap <span className="font-semibold text-[var(--tx)]">Approve &amp; submit</span> to submit in the cloud browser and save a receipt screenshot. (Stops safely if a CAPTCHA, login wall, or validation error appears.)
+          </div>
         )}
 
         {/* Inline error detail */}
@@ -836,26 +900,40 @@ export function ApplicationSheet({
               </button>
             ) : (
               status !== 'running' && (
-                <button
-                  type="button"
-                  disabled={scheduleBusy}
-                  onClick={async () => {
-                    setScheduleBusy(true);
-                    try {
-                      await onRunAutomationNow(item);
-                    } finally {
-                      setScheduleBusy(false);
-                    }
-                  }}
-                  className="vigil-press inline-flex min-h-[38px] cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[10px] border-0 bg-[var(--pr)] px-[13px] text-[12.5px] font-semibold text-[var(--pt)] disabled:opacity-50"
-                >
-                  <Play className="h-[12px] w-[12px]" />
-                  {status === 'error'
-                    ? 'Retry'
-                    : status === 'ready_for_review'
-                      ? 'Run again'
-                      : 'Fill form now'}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={scheduleBusy}
+                    onClick={async () => {
+                      setScheduleBusy(true);
+                      try {
+                        await onApproveAndSubmit(item);
+                      } finally {
+                        setScheduleBusy(false);
+                      }
+                    }}
+                    className="vigil-press inline-flex min-h-[38px] cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[10px] border-0 bg-[var(--pr)] px-[13px] text-[12.5px] font-semibold text-[var(--pt)] disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-[13px] w-[13px]" />
+                    Approve &amp; submit
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scheduleBusy}
+                    onClick={async () => {
+                      setScheduleBusy(true);
+                      try {
+                        await onRunAutomationNow(item);
+                      } finally {
+                        setScheduleBusy(false);
+                      }
+                    }}
+                    className="vigil-press inline-flex min-h-[38px] cursor-pointer items-center gap-[5px] whitespace-nowrap rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[12px] text-[12.5px] font-semibold text-[var(--tx)] hover:bg-[var(--s2)] disabled:opacity-50"
+                  >
+                    <Play className="h-[11.5px] w-[11.5px]" />
+                    {status === 'error' ? 'Dry run retry' : 'Fill & pause'}
+                  </button>
+                </>
               )
             )}
 
@@ -884,7 +962,7 @@ export function ApplicationSheet({
                 rel="noopener noreferrer"
                 className="inline-flex min-h-[38px] items-center gap-[4px] whitespace-nowrap rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[12px] text-[12.5px] font-semibold text-[var(--tx)] no-underline hover:bg-[var(--s2)]"
               >
-                Open form
+                Open portal
                 <ArrowUpRight className="h-[13px] w-[13px]" />
               </a>
             )}
@@ -973,9 +1051,10 @@ export function ApplicationSheet({
               />
             </div>
 
-            <div className="grid grid-cols-3 gap-[4px] rounded-[10px] border border-[var(--bd)] bg-[var(--s)] p-[3px]">
+            <div className="grid grid-cols-2 gap-[4px] rounded-[10px] border border-[var(--bd)] bg-[var(--s)] p-[3px] sm:grid-cols-4">
               {(
                 [
+                  ['submit_approved', 'Approve & submit'],
                   ['fill_and_review', 'Fill & pause'],
                   ['scan_fields', 'Scan fields'],
                   ['preflight_check', 'Check live'],
@@ -1100,9 +1179,13 @@ export function ApplicationSheet({
 
           <p className="mt-0 mb-[16px] max-w-[62ch] text-[13.5px] leading-[1.52] text-[var(--mu)]">
             {missing.length > 0
-              ? `Add ${missing.length} detail${missing.length === 1 ? '' : 's'} so Vigil can prepare and auto-fill this application.`
-              : item.req.length > 0
-                ? 'You already have everything needed to generate a draft.'
+              ? `Add ${missing.length} missing detail${missing.length === 1 ? '' : 's'} so Vigil can prepare and auto-fill this application.${
+                  matchedProfileCount > 0
+                    ? ` ${matchedProfileCount} already matched from your profile.`
+                    : ''
+                }`
+              : formFields.length > 0
+                ? `All ${formFields.length} required field${formFields.length === 1 ? '' : 's'} matched your saved profile. Ready to draft tailored answers.`
                 : 'Scan the form above or add your own prompts below before drafting.'}
           </p>
 
@@ -1349,50 +1432,182 @@ export function ApplicationSheet({
 
             {renderVariantPickers(true)}
 
-            <div>
-              <div className="mb-[6px] flex items-center justify-between gap-[8px]">
-                <span className="text-[12.5px] font-semibold text-[var(--mu)]">
-                  Statement
-                </span>
-                <div className="flex items-center gap-[6px]">
-                  <button
-                    type="button"
-                    onClick={() => onRegenerate(item.id)}
-                    className="vigil-press inline-flex min-h-[30px] cursor-pointer items-center gap-[4px] rounded-[8px] border border-[var(--bd)] bg-[var(--s)] px-[10px] text-[12px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
-                  >
-                    <RotateCcw className="h-[11.5px] w-[11.5px]" />
-                    Rewrite
-                  </button>
-                  <CopyButton value={pack.statement} onError={handleCopyError} />
+            <div className="border-t border-[var(--bd)] pt-[14px]">
+              <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[8px]">
+                <div className="min-w-0">
+                  <span className="text-[13px] font-semibold text-[var(--tx)]">
+                    Form fields &amp; responses
+                  </span>
+                  {formFields.length > 0 && (
+                    <span className="ml-[6px] tabular-nums text-[12px] text-[var(--mu)]">
+                      {formFields.length}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-[6px]">
+                  {isSafeHttpsUrl(item.url) && (
+                    <button
+                      type="button"
+                      disabled={inspectBusy}
+                      onClick={async () => {
+                        setInspectBusy(true);
+                        try {
+                          await onInspectForm(item);
+                        } finally {
+                          setInspectBusy(false);
+                        }
+                      }}
+                      className="vigil-press inline-flex min-h-[30px] cursor-pointer items-center gap-[4px] rounded-[8px] border border-[var(--bd)] bg-[var(--s)] px-[9px] text-[12px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)] disabled:opacity-50"
+                    >
+                      {inspectBusy ? (
+                        <Loader2 className="h-[11.5px] w-[11.5px] animate-spin text-[var(--pr)]" />
+                      ) : (
+                        <ScanSearch className="h-[11.5px] w-[11.5px] text-[var(--pr)]" />
+                      )}
+                      Scan form
+                    </button>
+                  )}
+                  {formFields.some((r) => r.t !== 'file') && (
+                    <button
+                      type="button"
+                      onClick={() => onRegenerate(item.id)}
+                      className="vigil-press inline-flex min-h-[30px] cursor-pointer items-center gap-[4px] rounded-[8px] border border-[var(--bd)] bg-[var(--s)] px-[9px] text-[12px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
+                    >
+                      <RotateCcw className="h-[11.5px] w-[11.5px]" />
+                      Draft answers
+                    </button>
+                  )}
                 </div>
               </div>
-              <ClearableInput
-                multiline
-                minHeight={200}
-                value={pack.statement}
-                onChange={(val) => onUpdateStatement(item.id, val)}
-                className="leading-[1.6]"
-                ariaLabel="Statement"
-              />
-            </div>
 
-            {(pack.answers || []).length > 0 && (
-              <div className="border-t border-[var(--bd)] pt-[14px]">
-                <div className="mb-[6px] text-[12.5px] font-semibold text-[var(--mu)]">
-                  Short answers
+              {formFields.length === 0 ? (
+                <div className="rounded-[12px] border border-[var(--bd)] bg-[var(--bg)]/60 p-[14px]">
+                  <p className="m-0 text-[13px] leading-[1.5] text-[var(--mu)]">
+                    No form fields scanned yet. Scan the portal to pull its exact questions and draft answers mapped straight to each field.
+                  </p>
+                  {isSafeHttpsUrl(item.url) && (
+                    <div className="mt-[10px] flex flex-wrap gap-[8px]">
+                      <button
+                        type="button"
+                        disabled={scheduleBusy}
+                        onClick={async () => {
+                          setScheduleBusy(true);
+                          try {
+                            await onScanFieldsWithPlaywright(item);
+                          } finally {
+                            setScheduleBusy(false);
+                          }
+                        }}
+                        className="vigil-press inline-flex min-h-[34px] cursor-pointer items-center gap-[5px] rounded-[9px] border border-[var(--bd)] bg-[var(--pl)] px-[11px] text-[12px] font-semibold text-[var(--pr)] disabled:opacity-50"
+                      >
+                        <Play className="h-[12px] w-[12px]" />
+                        Scan in browser
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <div className="flex flex-col divide-y divide-[var(--bd)]">
-                  {pack.answers.map((ans, idx) => (
-                    <CopyFieldRow
-                      key={`${ans.q}-${idx}`}
-                      label={ans.q}
-                      value={ans.a}
-                      onCopyError={handleCopyError}
-                    />
-                  ))}
+              ) : (
+                <div className="flex flex-col gap-[13px]">
+                  {formFields.map((req) => {
+                    const resolved = resolveFieldValue(state, item, req.k, req.t, req.l);
+                    const sourceText = SOURCE_LABELS[resolved.source];
+                    const matchingDocs =
+                      req.t === 'file' ? getMatchingDocs(state, req.k, req.l) : [];
+                    const isLong =
+                      req.t === 'textarea' || (resolved.value && resolved.value.length > 90);
+                    const existingInputType =
+                      req.t === 'url' ||
+                      req.t === 'email' ||
+                      req.t === 'tel' ||
+                      req.t === 'number' ||
+                      req.t === 'date'
+                        ? req.t
+                        : 'text';
+
+                    return (
+                      <div
+                        key={req.k}
+                        className="rounded-[11px] border border-[var(--bd)] bg-[var(--bg)]/45 p-[11px]"
+                      >
+                        <div className="mb-[6px] flex items-start justify-between gap-[8px]">
+                          <div className="min-w-0 flex-1">
+                            <span className="text-[12.5px] font-semibold leading-[1.35] text-[var(--tx)] [overflow-wrap:anywhere]">
+                              {req.l}
+                              {req.required && (
+                                <span className="ml-[3px] text-[var(--rd)]" aria-label="required">
+                                  *
+                                </span>
+                              )}
+                            </span>
+                            <span
+                              className={`ml-[7px] text-[11px] font-medium ${
+                                resolved.source === 'missing'
+                                  ? 'text-[var(--warn-tx)]'
+                                  : 'text-[var(--mu)]'
+                              }`}
+                            >
+                              {sourceText}
+                            </span>
+                          </div>
+                          {req.t !== 'file' && resolved.value && (
+                            <CopyButton value={resolved.value} onError={handleCopyError} />
+                          )}
+                        </div>
+
+                        {req.t === 'file' ? (
+                          matchingDocs.length > 1 ? (
+                            <CustomSelect
+                              value={item.docChoices?.[req.k] || matchingDocs[0].id}
+                              onChange={(val) =>
+                                onSelectDocChoice(item.id, req.k, String(val))
+                              }
+                              ariaLabel={`Choose ${req.l} file`}
+                              options={matchingDocs.map((d) => ({
+                                value: d.id,
+                                label: `${d.l} (${d.n})`,
+                              }))}
+                            />
+                          ) : resolved.value ? (
+                            <div className="flex items-center gap-[6px] text-[13px] font-medium text-[var(--pr)]">
+                              <Check className="h-[13px] w-[13px] shrink-0" strokeWidth={2.5} />
+                              <span className="truncate">{resolved.value}</span>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onReopenDetails(item.id)}
+                              className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-semibold text-[var(--warn-tx)] hover:underline"
+                            >
+                              Missing — upload this file
+                            </button>
+                          )
+                        ) : req.t === 'select' && req.options && req.options.length > 0 ? (
+                          <CustomSelect
+                            value={resolved.value}
+                            onChange={(val) =>
+                              onUpdateFieldAnswer(item.id, req.k, String(val))
+                            }
+                            placeholder="Choose an option…"
+                            ariaLabel={req.l}
+                            options={req.options.map((opt) => ({ value: opt, label: opt }))}
+                          />
+                        ) : (
+                          <ClearableInput
+                            type={existingInputType}
+                            multiline={Boolean(isLong)}
+                            minHeight={isLong ? 88 : undefined}
+                            value={resolved.value}
+                            placeholder={getFieldPlaceholder(req) || 'Enter response…'}
+                            ariaLabel={req.l}
+                            onChange={(val) => onUpdateFieldAnswer(item.id, req.k, val)}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              </div>
-            )}
+              )}
+            </div>
 
             {(pack.checklist || []).length > 0 && (
               <div className="border-t border-[var(--bd)] pt-[14px]">
@@ -1437,10 +1652,30 @@ export function ApplicationSheet({
             <CopyButton
               value={allCopyText}
               onError={handleCopyError}
-              label="Copy statement & answers"
+              label="Copy all form answers"
               copiedLabel="Copied ✓"
               className="vigil-press min-h-[42px] w-full cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--s2)] px-[14px] text-center text-[13.5px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
             />
+          )}
+          {pack.statement && (
+            <details className="rounded-[10px] border border-[var(--bd)] bg-[var(--bg)]/50 px-[12px] py-[8px]">
+              <summary className="cursor-pointer text-[12.5px] font-semibold text-[var(--mu)]">
+                Saved statement draft
+              </summary>
+              <div className="mt-[8px] flex flex-col gap-[8px]">
+                <div className="flex justify-end">
+                  <CopyButton value={pack.statement} onError={handleCopyError} />
+                </div>
+                <ClearableInput
+                  multiline
+                  minHeight={140}
+                  value={pack.statement}
+                  onChange={(val) => onUpdateStatement(item.id, val)}
+                  className="leading-[1.55]"
+                  ariaLabel="Saved statement draft"
+                />
+              </div>
+            </details>
           )}
           <button
             type="button"

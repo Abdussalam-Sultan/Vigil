@@ -472,8 +472,26 @@ function buildFieldRules(payload = {}) {
     return typeof e === 'string' ? e.trim() : '';
   };
 
-  // Order matters! Specific compound fields (Referee, LinkedIn, etc.) MUST precede generic Name/Email/Country rules.
-  const rules = [
+  // Order matters! Exact scanned/edited fieldAnswers first, then specific compound fields (Referee, LinkedIn, etc.), then generic Name/Email/Country rules.
+  const rules = [];
+  const fieldAnswers = Array.isArray(payload.fieldAnswers) ? payload.fieldAnswers : [];
+  for (const fa of fieldAnswers) {
+    if (!fa?.label || !fa?.value) continue;
+    const rawVal = String(fa.value).trim();
+    if (!rawVal) continue;
+    if (/pass(word|code)?|secret|token|pin|ssn|bvn/i.test(String(fa.label))) continue;
+    const patterns = [escapeRegexWordBoundary(String(fa.label))];
+    if (fa.key && String(fa.key).length >= 3) {
+      patterns.push(escapeRegexWordBoundary(String(fa.key).replace(/[_-]+/g, ' ')));
+    }
+    rules.push({
+      label: String(fa.label).slice(0, 60),
+      value: rawVal,
+      patterns,
+    });
+  }
+
+  rules.push(
     { label: 'Referee name', value: referee.name, patterns: [/\b(referee|reference|recommender).*(name)\b/i] },
     { label: 'Referee role', value: referee.role, patterns: [/\b(referee|reference|recommender).*(title|role|position|designation|occupation)\b/i] },
     { label: 'Referee email', value: referee.email, patterns: [/\b(referee|reference|recommender).*(e-?mail)\b/i] },
@@ -527,8 +545,8 @@ function buildFieldRules(payload = {}) {
       value: statement,
       multilineOnly: true,
       patterns: [/\b(statement|motivation|cover[\s_-]?letter|personal[\s_-]?essay|why[\s_-]?are[\s_-]?you|why[\s_-]?do[\s_-]?you|sop)\b/i],
-    },
-  ];
+    }
+  );
 
   for (const item of extra) {
     if (item?.label && item?.value && !/pass(word|code)?|secret|token|pin|ssn|bvn/i.test(item.label)) {
@@ -696,6 +714,52 @@ async function findSafeNextButton(page) {
     }
   }
   return null;
+}
+
+function isSafeSubmitLabel(rawText) {
+  const text = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!text || text.length > 48) return false;
+  if (
+    /\b(save|draft|cancel|back|prev|previous|reset|clear|delete|remove|next|continue|search|filter|log ?in|sign ?in|register|subscribe|cookie|accept|close|skip)\b/i.test(
+      text
+    )
+  ) {
+    return false;
+  }
+  return /^(submit|submit application|submit form|send application|complete application|finish application|finish & submit|apply now|apply|confirm & submit|send)$/i.test(
+    text
+  );
+}
+
+async function findSafeSubmitButton(page) {
+  const candidates = page.locator(
+    'form button[type="submit"], form input[type="submit"], button[type="submit"], input[type="submit"], form button, [role="button"]'
+  );
+  const count = await candidates.count();
+  let fallbackBtn = null;
+  for (let i = 0; i < count; i += 1) {
+    const loc = candidates.nth(i);
+    try {
+      if (!(await loc.isVisible())) continue;
+      if (await loc.isDisabled()) continue;
+      const meta = await loc.evaluate((el) => ({
+        text: (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim(),
+        type: (el.getAttribute('type') || '').toLowerCase(),
+        inForm: Boolean(el.closest('form')),
+      }));
+      if (meta.text && isSafeSubmitLabel(meta.text)) {
+        if (meta.type === 'submit' || meta.inForm) {
+          return { locator: loc, label: meta.text };
+        }
+        if (!fallbackBtn) fallbackBtn = { locator: loc, label: meta.text };
+      } else if (meta.type === 'submit' && meta.inForm && !/\b(search|filter|login|sign in|subscribe|cancel|reset|next|continue|back|save)\b/i.test(meta.text)) {
+        if (!fallbackBtn) fallbackBtn = { locator: loc, label: meta.text || 'Submit' };
+      }
+    } catch {
+      continue;
+    }
+  }
+  return fallbackBtn;
 }
 
 async function fillVisibleFields(page, rules) {
@@ -1068,7 +1132,7 @@ async function runCloudMode() {
             4,
             `Scanned ${discoveredFields.length} visible field${discoveredFields.length === 1 ? '' : 's'} — saving report…`
           );
-        } else if (job.mode === 'fill_and_review' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+        } else if ((job.mode === 'fill_and_review' || job.mode === 'submit_approved') && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
           const rules = buildFieldRules(job.payload || {});
 
           for (let step = 1; step <= MAX_STEPS; step += 1) {
@@ -1142,13 +1206,122 @@ async function runCloudMode() {
           }
         }
 
+        let submitted = false;
+        let confirmationText = '';
+        let submitErrorReason = '';
+
+        // Strictly gated user-approved submission path
+        if (job.mode === 'submit_approved' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+          if (gates.hasCaptcha) {
+            submitErrorReason =
+              'Stopped before Submit because the form has a verification check (reCAPTCHA). Vigil never bypasses CAPTCHAs — finish and submit on your device.';
+          } else if (missingRequiredFields.length > 0) {
+            submitErrorReason = `Stopped before Submit because ${missingRequiredFields.length} required field${missingRequiredFields.length === 1 ? ' is' : 's are'} still empty.`;
+          } else if (filled.length === 0 && uploadedFiles.length === 0) {
+            submitErrorReason = 'Stopped before Submit because no matching form fields were filled.';
+          } else {
+            const invalidLabels = await page.evaluate(() => {
+              const out = [];
+              const els = document.querySelectorAll('input, select, textarea');
+              for (const el of els) {
+                if (el.disabled || el.type === 'hidden') continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.width === 0 || rect.height === 0) continue;
+                if (typeof el.checkValidity === 'function' && !el.checkValidity()) {
+                  let label = '';
+                  if (el.id) {
+                    const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                    if (l?.textContent) label = l.textContent;
+                  }
+                  if (!label) label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || 'Required field';
+                  out.push(label.replace(/\s+/g, ' ').trim().slice(0, 60));
+                }
+              }
+              return Array.from(new Set(out)).slice(0, 6);
+            });
+
+            if (invalidLabels.length > 0) {
+              submitErrorReason = `Stopped before Submit — invalid or incomplete fields: ${invalidLabels.join(', ')}.`;
+            } else {
+              const submitBtn = await findSafeSubmitButton(page);
+              if (!submitBtn) {
+                submitErrorReason = 'Filled your details, but could not find a clear Submit button to click safely. Review the screenshot and submit manually.';
+              } else {
+                await postProgress(
+                  apiBase,
+                  secret,
+                  job.id,
+                  'review',
+                  5,
+                  `Clicking "${submitBtn.label}" and waiting for confirmation…`
+                );
+                const preUrl = page.url();
+                const preFormCount = await page.locator('form input:visible, form textarea:visible, form select:visible').count();
+                try {
+                  await Promise.all([
+                    page.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => null),
+                    submitBtn.locator.click({ timeout: 6000 }),
+                  ]);
+                  await page.waitForTimeout(3000);
+                } catch (clickErr) {
+                  submitErrorReason = `Could not complete Submit click: ${clickErr instanceof Error ? clickErr.message.slice(0, 120) : 'button blocked'}.`;
+                }
+
+                if (!submitErrorReason) {
+                  const postCheck = await page.evaluate(() => {
+                    const bodyText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
+                    const lower = bodyText.toLowerCase();
+                    const confirmMatch = bodyText.match(
+                      /([^.!?\n]{0,60}(?:thank you|application (?:has been )?(?:received|submitted|complete)|successfully submitted|we (?:have )?received your|submission confirmed|confirmation (?:number|id|code))[^.!?\n]{0,110})/i
+                    );
+                    const hasValidationError =
+                      /please (?:fill|enter|complete|provide|fix|check).{0,40}(?:required|valid|field|error)/i.test(lower) ||
+                      document.querySelectorAll('[aria-invalid="true"], .error-message:not(:empty)').length > 0;
+                    const visibleFields = Array.from(
+                      document.querySelectorAll('form input, form textarea, form select')
+                    ).filter((el) => {
+                      const r = el.getBoundingClientRect();
+                      return r.width > 0 && r.height > 0 && el.type !== 'hidden';
+                    }).length;
+                    return {
+                      confirmSnippet: confirmMatch ? confirmMatch[1].trim().slice(0, 220) : '',
+                      hasValidationError,
+                      visibleFields,
+                      title: document.title || '',
+                    };
+                  });
+                  const postUrl = page.url();
+                  const urlLooksConfirmed = /thank|confirm|success|submitted|complete|received/i.test(postUrl);
+                  const formCleared = preFormCount >= 2 && postCheck.visibleFields === 0;
+
+                  if (postCheck.confirmSnippet) {
+                    submitted = true;
+                    confirmationText = postCheck.confirmSnippet;
+                  } else if (!postCheck.hasValidationError && (urlLooksConfirmed || (postUrl !== preUrl && formCleared))) {
+                    submitted = true;
+                    confirmationText = postCheck.title
+                      ? `Redirected to confirmation page: ${postCheck.title}`
+                      : 'Redirected after submission — check your email for the receipt.';
+                  } else if (postCheck.hasValidationError) {
+                    submitErrorReason = 'The portal reported validation errors after clicking Submit. Open the screenshot to see which field needs fixing.';
+                  } else {
+                    submitErrorReason = 'Clicked Submit, but could not confirm a receipt message. Open the screenshot and check your email before retrying so you do not submit twice.';
+                  }
+                }
+              }
+            }
+          }
+        }
+
         await postProgress(
           apiBase,
           secret,
           job.id,
           'review',
           5,
-          'Capturing screenshot and sending your report…'
+          submitted
+            ? 'Submitted! Saving confirmation screenshot…'
+            : 'Capturing screenshot and sending your report…'
         );
 
         const checklist = (job.payload?.checklist || []).map((c) => `Attach: ${c}`);
@@ -1157,6 +1330,7 @@ async function runCloudMode() {
             ? ['Complete the verification check (reCAPTCHA) yourself before clicking Submit.']
             : [];
         const manualItems = [
+          ...(submitErrorReason ? [submitErrorReason] : []),
           ...captchaReminder,
           ...skipped,
           ...(uploadedFiles.length > 0 ? [] : checklist),
@@ -1169,14 +1343,22 @@ async function runCloudMode() {
         }
 
         const needsUserAction =
-          gates.requiresLogin ||
-          gates.blockingCaptcha ||
-          gates.portalClosed ||
-          missingRequiredFields.length > 0 ||
-          (job.mode === 'fill_and_review' && filled.length === 0 && uploadedFiles.length === 0);
+          !submitted &&
+          (gates.requiresLogin ||
+            gates.blockingCaptcha ||
+            gates.portalClosed ||
+            missingRequiredFields.length > 0 ||
+            Boolean(submitErrorReason) ||
+            ((job.mode === 'fill_and_review' || job.mode === 'submit_approved') &&
+              filled.length === 0 &&
+              uploadedFiles.length === 0));
 
         let summary = '';
-        if (gates.portalClosed) {
+        if (submitted) {
+          summary = confirmationText
+            ? `Submitted in cloud browser — "${confirmationText}"`
+            : `Submitted ${filled.length} field${filled.length === 1 ? '' : 's'} in the cloud browser. Check your email for confirmation.`;
+        } else if (gates.portalClosed) {
           summary = 'Portal appears closed or no longer accepting applications.';
         } else if (gates.blockingCaptcha) {
           summary = 'Browser security check / CAPTCHA blocked automatic reading. Open the official link on your device to continue.';
@@ -1184,6 +1366,8 @@ async function runCloudMode() {
           summary = followedApplyLink
             ? 'Followed the Apply link and reached a sign-in page. Log in on your device to finish and submit.'
             : 'Portal requires account sign-in first. Open the link on your phone/laptop to log in and finish.';
+        } else if (submitErrorReason) {
+          summary = submitErrorReason;
         } else if (job.mode === 'preflight_check') {
           summary = gates.hasCaptcha
             ? 'Portal is open (includes an in-form verification check you will complete on Submit).'
@@ -1222,6 +1406,8 @@ async function runCloudMode() {
           requiresLogin: gates.requiresLogin,
           hasCaptcha: gates.hasCaptcha,
           portalOpen: !gates.portalClosed,
+          submitted,
+          ...(confirmationText ? { confirmationText } : {}),
           summary,
           artifactRunUrl: runUrl,
         };
@@ -1233,7 +1419,7 @@ async function runCloudMode() {
           apiBase,
           secret,
           job.id,
-          needsUserAction ? 'action_needed' : 'ready_for_review',
+          submitted ? 'completed' : needsUserAction ? 'action_needed' : 'ready_for_review',
           report
         );
       } catch (err) {
@@ -1333,7 +1519,9 @@ export {
   detectPortalGates,
   extractVisibleFormFields,
   fillVisibleFields,
+  findSafeSubmitButton,
   isSafeNextLabel,
+  isSafeSubmitLabel,
   matchDocumentToInput,
   scoreDocumentMatch,
   uploadMatchingFiles,

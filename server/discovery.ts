@@ -1009,7 +1009,7 @@ export interface PrepareApplicationInput {
     deadline?: string;
     url?: string;
     fit?: string[];
-    req?: Array<{ k: string; l: string; t: string }>;
+    req?: Array<{ k: string; l: string; t: string; options?: string[]; required?: boolean }>;
     ans?: Record<string, string>;
   };
   profile: Record<string, string | undefined>;
@@ -1025,11 +1025,36 @@ export async function generateTailoredApplicationPack(
 ): Promise<{
   statement: string;
   answers: Array<{ q: string; a: string }>;
+  fieldAnswers: Record<string, string>;
   checklist: string[];
 }> {
   const ai = getGeminiClient();
+  const nonFileFields = (input.opportunity.req || []).filter((r) => r.t !== 'file');
+  const fileFields = (input.opportunity.req || []).filter((r) => r.t === 'file');
 
-  const prompt = `Draft a tailored, authentic application pack for this student.
+  const fieldSpecText =
+    nonFileFields.length > 0
+      ? nonFileFields
+          .map((r) => {
+            const opts =
+              Array.isArray(r.options) && r.options.length > 0
+                ? ` | options: ${r.options.slice(0, 12).join(' / ')}`
+                : '';
+            const reqMark = r.required ? ' | required' : '';
+            return `- key="${r.k}" | label="${r.l}" | type="${r.t}"${reqMark}${opts}`;
+          })
+          .join('\n')
+      : 'No non-file form fields have been scanned yet.';
+
+  const hasLongFormField = nonFileFields.some(
+    (r) =>
+      r.t === 'textarea' ||
+      /\b(statement|motivation|essay|cover|why|bio|about|goal|plan|experience|project|describe|explain|tell us)\b/i.test(
+        `${r.k} ${r.l}`
+      )
+  );
+
+  const prompt = `Fill ONLY the actual application form fields listed below for this student, using ONLY facts from their saved profile, essays, awards, referees, documents, and existing answers. Do NOT invent generic questions or fabricate facts.
 
 Opportunity:
 - Title: ${input.opportunity.title}
@@ -1039,9 +1064,14 @@ Opportunity:
 - Deadline: ${input.opportunity.deadline || 'Check official page'}
 - Official URL: ${input.opportunity.url || ''}
 - Fit notes: ${(input.opportunity.fit || []).join('; ')}
-- Requirements: ${(input.opportunity.req || []).map((r) => r.l).join(', ')}
-- Student answers: ${JSON.stringify(input.opportunity.ans || {})}
 
+Actual form fields to answer (non-file):
+${fieldSpecText}
+
+File upload fields detected on the form:
+${fileFields.map((r) => `- ${r.l}`).join('\n') || 'None'}
+
+Existing student answers for specific keys: ${JSON.stringify(input.opportunity.ans || {})}
 Student profile: ${JSON.stringify(input.profile)}
 Additional details: ${input.extra.map((e) => `${e.l}: ${e.v}`).join('; ') || 'None'}
 Saved essays: ${input.essays.map((e) => `[${e.title}] ${e.body}`).join('\n') || 'None'}
@@ -1049,14 +1079,22 @@ Awards: ${input.awards.map((a) => `${a.title} (${a.issuer} ${a.year}): ${a.note}
 Referees: ${input.referees.map((r) => `${r.name}, ${r.role} (${r.email})`).join('; ') || 'None'}
 Documents on file: ${input.docs.map((d) => `${d.l}: ${d.n}`).join('; ') || 'None'}
 
-Write a grounded 3-paragraph statement (200-280 words), 3-4 practical short-answer Q&As, and an attachment checklist. Do NOT fabricate facts.`;
+Instructions:
+1. Return "fieldEntries" with ONE entry for each actual non-file form field key above that you can accurately fill or tailor using ONLY verified student facts.
+2. Preserve any existing student answer verbatim unless empty.
+3. For "select" fields with options, pick the exact closest matching option string.
+4. For short fields (name, email, phone, URL, GPA, school, course, year, etc.), return ONLY the exact clean value with no extra commentary.
+5. For textarea / essay / motivation / "why us" fields, write a grounded, authentic response tailored to this opportunity (concise and natural, 100-250 words unless the label asks for shorter).
+6. Leave a field OUT of "fieldEntries" if the required personal fact is missing from the student's profile (do NOT guess or write placeholders like "[Insert X]").
+7. Only populate "statement" if ${hasLongFormField ? 'a statement/essay field exists (copy the main essay there)' : 'no fields were scanned yet (in which case keep it empty "")'}.
+8. Populate "checklist" with the real file upload fields needed (or matching saved filenames).`;
 
   const interaction = await withTimeout(
     ai.interactions.create({
       model: GEMINI_MODEL,
       input: prompt,
       system_instruction:
-        'You are Vigil, a grounded scholarship, internship, SIWES, and career application writer. Use ONLY facts present in the student profile, saved essays, awards, referees, documents, and answers. Never invent achievements, GPAs, employers, dates, or credentials.',
+        'You are Vigil, a grounded scholarship, internship, SIWES, and career application writer. Return values ONLY for the exact form field keys provided. Use ONLY facts present in the student profile, saved essays, awards, referees, documents, and answers. Never invent achievements, GPAs, employers, dates, or generic Q&A questions.',
       store: false,
       response_format: {
         type: 'text',
@@ -1064,24 +1102,24 @@ Write a grounded 3-paragraph statement (200-280 words), 3-4 practical short-answ
         schema: {
           type: 'object',
           properties: {
-            statement: { type: 'string' },
-            answers: {
+            fieldEntries: {
               type: 'array',
               items: {
                 type: 'object',
                 properties: {
-                  q: { type: 'string' },
-                  a: { type: 'string' },
+                  key: { type: 'string' },
+                  value: { type: 'string' },
                 },
-                required: ['q', 'a'],
+                required: ['key', 'value'],
               },
             },
+            statement: { type: 'string' },
             checklist: {
               type: 'array',
               items: { type: 'string' },
             },
           },
-          required: ['statement', 'answers', 'checklist'],
+          required: ['fieldEntries', 'checklist'],
         },
       },
     }),
@@ -1090,22 +1128,46 @@ Write a grounded 3-paragraph statement (200-280 words), 3-4 practical short-answ
   );
 
   const parsed = safeParseJson<{
+    fieldEntries?: Array<{ key?: string; value?: string }>;
     statement?: string;
-    answers?: Array<{ q: string; a: string }>;
     checklist?: string[];
   }>(interaction.output_text?.trim() || '');
 
-  if (!parsed || !parsed.statement) {
+  if (!parsed) {
     throw new Error('Could not generate a structured application draft. Please try again.');
   }
 
+  const allowedKeys = new Map(nonFileFields.map((r) => [r.k, r]));
+  const fieldAnswers: Record<string, string> = {};
+  for (const entry of Array.isArray(parsed.fieldEntries) ? parsed.fieldEntries : []) {
+    const key = typeof entry?.key === 'string' ? entry.key.trim() : '';
+    const value = typeof entry?.value === 'string' ? entry.value.trim() : '';
+    if (!key || !value) continue;
+    if (allowedKeys.size > 0 && !allowedKeys.has(key)) continue;
+    fieldAnswers[key] = value;
+  }
+
+  // Keep backwards-compatible answers array mapped strictly to actual form field labels
+  const answers = nonFileFields
+    .map((r) => {
+      const val = fieldAnswers[r.k];
+      return val ? { q: r.l, a: val } : null;
+    })
+    .filter((entry): entry is { q: string; a: string } => entry !== null);
+
+  const checklist = Array.isArray(parsed.checklist)
+    ? parsed.checklist.map((s) => String(s).trim()).filter(Boolean).slice(0, 10)
+    : fileFields.map((f) => f.l);
+
+  const fallbackStatement =
+    typeof parsed.statement === 'string' && parsed.statement.trim() && hasLongFormField
+      ? parsed.statement.trim()
+      : '';
+
   return {
-    statement: parsed.statement.trim(),
-    answers: Array.isArray(parsed.answers)
-      ? parsed.answers.filter((a) => a?.q && a?.a).slice(0, 6)
-      : [],
-    checklist: Array.isArray(parsed.checklist)
-      ? parsed.checklist.map((s) => String(s).trim()).filter(Boolean).slice(0, 8)
-      : [],
+    statement: fallbackStatement,
+    answers,
+    fieldAnswers,
+    checklist,
   };
 }

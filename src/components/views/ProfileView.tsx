@@ -79,6 +79,10 @@ interface ProfileViewProps {
   onToggleAutoSearch: (enabled: boolean) => void;
   autoRunWhenReady: boolean;
   onToggleAutoRun: (enabled: boolean) => void;
+  autoApplyOnDiscover: boolean;
+  onToggleAutoApplyOnDiscover: (enabled: boolean) => void;
+  autoApplyMode: 'fill_and_review' | 'submit_approved';
+  onSetAutoApplyMode: (mode: 'fill_and_review' | 'submit_approved') => void;
   onAddVariant: (key: string, label: string, value: string) => void;
   onDeleteVariant: (id: string) => void;
   onDispatchJob: (jobId: string) => Promise<void>;
@@ -169,6 +173,10 @@ export function ProfileView({
   onToggleAutoSearch,
   autoRunWhenReady,
   onToggleAutoRun,
+  autoApplyOnDiscover,
+  onToggleAutoApplyOnDiscover,
+  autoApplyMode,
+  onSetAutoApplyMode,
   onAddVariant,
   onDeleteVariant,
   onDispatchJob,
@@ -1094,17 +1102,74 @@ export function ProfileView({
         {activePage === 'autofill' && (
           <div className="flex flex-col gap-[14px]">
             <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
-              <label className="flex cursor-pointer items-center justify-between gap-[12px]">
-                <span className="text-[14px] font-semibold text-[var(--tx)]">
-                  Auto-fill when info is complete
-                </span>
-                <input
-                  type="checkbox"
-                  checked={autoRunWhenReady}
-                  onChange={(e) => onToggleAutoRun(e.target.checked)}
-                  className="h-[18px] w-[18px] shrink-0 cursor-pointer accent-[var(--pr)]"
-                />
-              </label>
+              <div className="flex flex-col gap-[14px]">
+                <label className="flex cursor-pointer items-center justify-between gap-[12px]">
+                  <span className="min-w-0">
+                    <span className="block text-[14px] font-semibold text-[var(--tx)]">
+                      Auto-fill when info is complete
+                    </span>
+                    <span className="mt-[2px] block text-[12.5px] leading-[1.4] text-[var(--mu)]">
+                      Runs Playwright automatically as soon as an application draft finishes.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={autoRunWhenReady}
+                    onChange={(e) => onToggleAutoRun(e.target.checked)}
+                    className="h-[18px] w-[18px] shrink-0 cursor-pointer accent-[var(--pr)]"
+                  />
+                </label>
+
+                <div className="border-t border-[var(--bd)] pt-[14px]">
+                  <label className="flex cursor-pointer items-center justify-between gap-[12px]">
+                    <span className="min-w-0">
+                      <span className="block text-[14px] font-semibold text-[var(--tx)]">
+                        Auto-apply during auto-search
+                      </span>
+                      <span className="mt-[2px] block text-[12.5px] leading-[1.4] text-[var(--mu)]">
+                        Starts new matches above your minimum fit score automatically. Pauses if any required detail, login, or CAPTCHA blocks the form.
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={autoApplyOnDiscover}
+                      onChange={(e) => onToggleAutoApplyOnDiscover(e.target.checked)}
+                      className="h-[18px] w-[18px] shrink-0 cursor-pointer accent-[var(--pr)]"
+                    />
+                  </label>
+
+                  {autoApplyOnDiscover && (
+                    <div className="mt-[12px]">
+                      <div className="grid grid-cols-2 gap-[4px] rounded-[10px] border border-[var(--bd)] bg-[var(--bg)] p-[3px]">
+                        {(
+                          [
+                            ['fill_and_review', 'Fill & pause'],
+                            ['submit_approved', 'Auto-submit if complete'],
+                          ] as const
+                        ).map(([modeKey, label]) => (
+                          <button
+                            key={modeKey}
+                            type="button"
+                            onClick={() => onSetAutoApplyMode(modeKey)}
+                            className={`min-h-[34px] cursor-pointer rounded-[7px] border-0 px-[8px] text-[12px] font-semibold whitespace-nowrap transition-all ${
+                              autoApplyMode === modeKey
+                                ? 'bg-[var(--s)] text-[var(--pr)] shadow-sm'
+                                : 'bg-transparent text-[var(--mu)] hover:text-[var(--tx)]'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="m-0 mt-[7px] text-[12px] leading-[1.45] text-[var(--mu)]">
+                        {autoApplyMode === 'submit_approved'
+                          ? 'Only clicks Submit when every required field matches your saved profile with zero validation errors and no CAPTCHA or login wall.'
+                          : 'Fills matching fields and saves a screenshot for you to review and approve before submitting.'}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
 
             <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">

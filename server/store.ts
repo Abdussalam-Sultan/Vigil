@@ -119,7 +119,11 @@ export interface ServerNotification {
   dedupeKey?: string;
 }
 
-export type AutomationMode = 'fill_and_review' | 'preflight_check' | 'scan_fields';
+export type AutomationMode =
+  | 'fill_and_review'
+  | 'submit_approved'
+  | 'preflight_check'
+  | 'scan_fields';
 
 export type AutomationJobStatus =
   | 'scheduled'
@@ -145,6 +149,8 @@ export interface AutomationJobReport {
   requiresLogin: boolean;
   hasCaptcha: boolean;
   portalOpen: boolean;
+  submitted?: boolean;
+  confirmationText?: string;
   summary: string;
   artifactRunUrl?: string;
   error?: string;

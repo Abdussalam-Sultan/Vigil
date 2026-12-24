@@ -90,6 +90,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const seenServerNotificationIdsRef = useRef<Set<string>>(new Set());
+  const autoAppliedIdsRef = useRef<Set<string>>(new Set());
   const scanAbortRef = useRef<AbortController | null>(null);
   const generateAbortRefs = useRef<Map<string, AbortController>>(new Map());
   const stateRef = useRef(state);
@@ -255,23 +256,34 @@ export default function App() {
         const data = await fetchAutomationStatus();
         setAutomation(data);
 
-        // Merge any real discovered/missing form fields reported by Playwright into the matching opportunity
-        const jobsWithFields = (data.jobs || []).filter(
+        // Merge discovered form fields and auto-mark verified browser submissions as done
+        const jobs = data.jobs || [];
+        const jobsWithFields = jobs.filter(
           (j) =>
             (j.report?.discoveredFields && j.report.discoveredFields.length > 0) ||
             (j.report?.missingRequiredFields && j.report.missingRequiredFields.length > 0)
         );
-        if (jobsWithFields.length > 0) {
+        const submittedOppIds = new Set(
+          jobs
+            .filter((j) => j.status === 'completed' && j.report?.submitted === true)
+            .map((j) => j.opportunityId)
+        );
+        if (jobsWithFields.length > 0 || submittedOppIds.size > 0) {
           setState((prev) => {
             let changed = false;
             const nextItems = prev.items.map((item) => {
+              let next = item;
+              if (submittedOppIds.has(item.id) && item.st !== 'done') {
+                next = { ...next, st: 'done', dd: next.dd || todayKey() };
+                changed = true;
+              }
               const matchJob = jobsWithFields.find((j) => j.opportunityId === item.id);
-              if (!matchJob?.report) return item;
+              if (!matchJob?.report) return next;
               const incoming = [
                 ...(matchJob.report.discoveredFields || []),
                 ...(matchJob.report.missingRequiredFields || []),
               ];
-              if (incoming.length === 0) return item;
+              if (incoming.length === 0) return next;
               const byKey = new Map<string, (typeof item.req)[number]>();
               for (const f of incoming) {
                 if (f?.k && f?.l && !byKey.has(f.k)) {
@@ -279,12 +291,12 @@ export default function App() {
                 }
               }
               const merged = Array.from(byKey.values());
-              const prevSig = JSON.stringify((item.req || []).map((r) => `${r.k}:${r.t}:${r.required ? 1 : 0}`));
+              const prevSig = JSON.stringify((next.req || []).map((r) => `${r.k}:${r.t}:${r.required ? 1 : 0}`));
               const nextSig = JSON.stringify(merged.map((r) => `${r.k}:${r.t}:${r.required ? 1 : 0}`));
-              if (prevSig === nextSig && item.formScanStatus === 'verified_html') return item;
+              if (prevSig === nextSig && next.formScanStatus === 'verified_html') return next;
               changed = true;
               return {
-                ...item,
+                ...next,
                 req: merged,
                 formScanStatus: 'verified_html' as const,
                 formNotice:
@@ -549,36 +561,47 @@ export default function App() {
   );
 
   const handleRunAutomationNow = useCallback(
-    async (item: Opportunity, autoTriggered = false) => {
+    async (
+      item: Opportunity,
+      autoTriggered = false,
+      modeOverride: 'fill_and_review' | 'submit_approved' = 'fill_and_review'
+    ) => {
       if (!isSafeHttpsUrl(item.url)) {
         if (!autoTriggered) {
           showToast('Add a valid portal URL first.');
         }
         return;
       }
+      const isSubmit = modeOverride === 'submit_approved';
       try {
         const syncedState = await syncMissingDocuments();
         const job = await scheduleAutomationRun(
           item,
           syncedState,
           new Date().toISOString(),
-          'fill_and_review'
+          modeOverride
         );
         const dispatch = await triggerScheduledRunNow(job.id);
         await refreshAutomationStatus(false);
         if (dispatch.dispatched) {
           pushNotification(
-            autoTriggered
-              ? 'Playwright started filling your form'
-              : 'Filling your form now',
-            `${item.title}: opening the portal, filling matching fields, and pausing before Submit.`,
+            isSubmit
+              ? 'Submitting your application in browser'
+              : autoTriggered
+                ? 'Playwright started filling your form'
+                : 'Filling your form now',
+            isSubmit
+              ? `${item.title}: filling your reviewed answers, checking validation & CAPTCHAs, and clicking Submit with a confirmation screenshot.`
+              : `${item.title}: opening the portal, filling matching fields, and pausing before Submit.`,
             item.id
           );
         } else {
           pushNotification(
-            autoTriggered
-              ? 'Draft ready — queued for Playwright'
-              : 'Queued for Playwright auto-fill',
+            isSubmit
+              ? 'Approved submit queued for Playwright'
+              : autoTriggered
+                ? 'Draft ready — queued for Playwright'
+                : 'Queued for Playwright auto-fill',
             `${item.title}: will run on the next GitHub Actions check. Add GITHUB_TOKEN & GITHUB_REPO for instant runs.`,
             item.id
           );
@@ -586,12 +609,23 @@ export default function App() {
       } catch (err) {
         if (!autoTriggered) {
           showToast(
-            err instanceof Error ? err.message : 'Could not start Playwright form fill.'
+            err instanceof Error
+              ? err.message
+              : isSubmit
+                ? 'Could not start browser submission.'
+                : 'Could not start Playwright form fill.'
           );
         }
       }
     },
     [pushNotification, refreshAutomationStatus, showToast]
+  );
+
+  const handleApproveAndSubmit = useCallback(
+    async (item: Opportunity) => {
+      await handleRunAutomationNow(item, false, 'submit_approved');
+    },
+    [handleRunAutomationNow]
   );
 
   const handleInspectForm = useCallback(
@@ -787,7 +821,10 @@ export default function App() {
   );
 
   const runGenerate = useCallback(
-    async (targetId: string) => {
+    async (
+      targetId: string,
+      modeOverride?: 'fill_and_review' | 'submit_approved'
+    ) => {
       const targetItem = stateRef.current.items.find((i) => i.id === targetId);
       if (!targetItem) return;
 
@@ -820,9 +857,18 @@ export default function App() {
           controller.signal
         );
         if (controller.signal.aborted) return;
+        const mergedAns: Record<string, string> = { ...(targetItem.ans || {}) };
+        if (pack.fieldAnswers) {
+          for (const [key, val] of Object.entries(pack.fieldAnswers)) {
+            if (typeof val === 'string' && val.trim() && !mergedAns[key]?.trim()) {
+              mergedAns[key] = val.trim();
+            }
+          }
+        }
         const readyItem: Opportunity = {
           ...targetItem,
           st: 'ready',
+          ans: mergedAns,
           pack,
           dd: targetItem.dd || todayKey(),
         };
@@ -831,10 +877,14 @@ export default function App() {
           items: prev.items.map((i) => (i.id === targetId ? readyItem : i)),
         }));
         const shouldAutoRun =
-          stateRef.current.autoRunWhenReady !== false &&
+          (Boolean(modeOverride) || stateRef.current.autoRunWhenReady !== false) &&
           isSafeHttpsUrl(readyItem.url);
         if (shouldAutoRun) {
-          void handleRunAutomationNow(readyItem, true);
+          void handleRunAutomationNow(
+            readyItem,
+            true,
+            modeOverride || 'fill_and_review'
+          );
         } else {
           pushNotification('Application ready', targetItem.title, targetItem.id);
         }
@@ -860,6 +910,58 @@ export default function App() {
     },
     [handleRunAutomationNow, pushNotification, showToast]
   );
+
+  // Opt-in auto-apply for newly discovered matches meeting the user's minimum score
+  useEffect(() => {
+    if (!state.done || !state.autoApplyOnDiscover) return;
+    const candidates = state.items
+      .filter(
+        (item) =>
+          item.st === 'new' &&
+          !item.isCustom &&
+          item.match >= state.minMatch &&
+          isSafeHttpsUrl(item.url) &&
+          !autoAppliedIdsRef.current.has(item.id)
+      )
+      .slice(0, 3);
+    if (candidates.length === 0) return;
+
+    const existingJobs = automation?.jobs || [];
+    for (const item of candidates) {
+      autoAppliedIdsRef.current.add(item.id);
+      const alreadyHasJob = existingJobs.some(
+        (j) => j.opportunityId === item.id && j.status !== 'cancelled'
+      );
+      if (alreadyHasJob) continue;
+      const missing = missingRequirements(stateRef.current, item);
+      if (missing.length === 0 && (item.req || []).length > 0) {
+        void runGenerate(item.id, stateRef.current.autoApplyMode || 'fill_and_review');
+      } else if (missing.length === 0) {
+        // No scanned fields yet — run safe fill_and_review/scan first instead of blind submit
+        void runGenerate(item.id, 'fill_and_review');
+      } else {
+        setState((prev) => ({
+          ...prev,
+          items: prev.items.map((i) =>
+            i.id === item.id && i.st === 'new' ? { ...i, st: 'need' } : i
+          ),
+        }));
+        pushNotification(
+          'Auto-apply paused — details needed',
+          `${item.title}: add ${missing.length} missing detail${missing.length === 1 ? '' : 's'} first.`,
+          item.id
+        );
+      }
+    }
+  }, [
+    automation?.jobs,
+    pushNotification,
+    runGenerate,
+    state.autoApplyOnDiscover,
+    state.done,
+    state.items,
+    state.minMatch,
+  ]);
 
   // Scheduled deadline reminder & background refresh check
   useEffect(() => {
@@ -1597,6 +1699,14 @@ export default function App() {
                 onToggleAutoRun={(enabled) =>
                   setState((prev) => ({ ...prev, autoRunWhenReady: enabled }))
                 }
+                autoApplyOnDiscover={Boolean(state.autoApplyOnDiscover)}
+                onToggleAutoApplyOnDiscover={(enabled) =>
+                  setState((prev) => ({ ...prev, autoApplyOnDiscover: enabled }))
+                }
+                autoApplyMode={state.autoApplyMode || 'fill_and_review'}
+                onSetAutoApplyMode={(mode) =>
+                  setState((prev) => ({ ...prev, autoApplyMode: mode }))
+                }
                 onAddVariant={handleAddVariant}
                 onDeleteVariant={handleDeleteVariant}
                 onDispatchJob={handleDispatchJob}
@@ -1695,7 +1805,8 @@ export default function App() {
         onToggleAutoRun={(enabled) =>
           setState((prev) => ({ ...prev, autoRunWhenReady: enabled }))
         }
-        onRunAutomationNow={(opp) => handleRunAutomationNow(opp, false)}
+        onRunAutomationNow={(opp) => handleRunAutomationNow(opp, false, 'fill_and_review')}
+        onApproveAndSubmit={handleApproveAndSubmit}
         onInspectForm={handleInspectForm}
         onScanFieldsWithPlaywright={handleScanFieldsWithPlaywright}
         onReopenDetails={(id) =>
@@ -1717,6 +1828,27 @@ export default function App() {
             items: prev.items.map((i) =>
               i.id === id && i.pack
                 ? { ...i, pack: { ...i.pack, statement: value } }
+                : i
+            ),
+          }))
+        }
+        onUpdateFieldAnswer={(id, key, value) =>
+          setState((prev) => ({
+            ...prev,
+            items: prev.items.map((i) =>
+              i.id === id
+                ? {
+                    ...i,
+                    ans: { ...(i.ans || {}), [key]: value },
+                    ...(i.pack?.fieldAnswers
+                      ? {
+                          pack: {
+                            ...i.pack,
+                            fieldAnswers: { ...i.pack.fieldAnswers, [key]: value },
+                          },
+                        }
+                      : {}),
+                  }
                 : i
             ),
           }))

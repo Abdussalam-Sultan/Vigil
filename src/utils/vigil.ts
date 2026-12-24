@@ -45,42 +45,158 @@ export function futureDateISO(daysFromNow: number): string {
   );
 }
 
+export interface ResolvedFieldResult {
+  value: string;
+  source: 'override' | 'profile' | 'extra' | 'referee' | 'awards' | 'file' | 'essay' | 'missing';
+}
+
+function splitFullName(name?: string): { first: string; last: string } {
+  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return { first: '', last: '' };
+  if (parts.length === 1) return { first: parts[0], last: '' };
+  return { first: parts[0], last: parts.slice(1).join(' ') };
+}
+
+export function resolveFieldValue(
+  state: VigilState,
+  item: Opportunity,
+  key: string,
+  fieldType?: string,
+  label = ''
+): ResolvedFieldResult {
+  const hay = `${key} ${label}`.toLowerCase().replace(/[_-]+/g, ' ');
+
+  // 1. File uploads match saved docs (honoring explicit per-application doc choices)
+  if (fieldType === 'file') {
+    const chosenId = item.docChoices?.[key];
+    if (chosenId) {
+      const chosen = state.docs.find((d) => d.id === chosenId);
+      if (chosen) return { value: chosen.n, source: 'file' };
+    }
+    const matching = getMatchingDocs(state, key, label);
+    if (matching.length > 0) return { value: matching[0].n, source: 'file' };
+    return { value: '', source: 'missing' };
+  }
+
+  // 2. Explicit per-application override or drafted response
+  const answerVal = item.ans?.[key]?.trim();
+  if (answerVal) {
+    return { value: answerVal, source: 'override' };
+  }
+
+  // 3. Direct profile key match
+  const directProfile = state.p[key]?.trim();
+  if (directProfile) {
+    return { value: directProfile, source: 'profile' };
+  }
+
+  // 4. Direct custom extra detail match
+  const directExtra = state.extra.find((x) => x.k === key && x.v?.trim());
+  if (directExtra) {
+    return { value: directExtra.v.trim(), source: 'extra' };
+  }
+
+  // 5. Referee fields
+  const firstRef = state.referees[0];
+  if (
+    firstRef &&
+    /\b(referee|reference|recommender|advisor|supervisor)\b/.test(hay)
+  ) {
+    if (/e ?mail/.test(hay) && firstRef.email?.trim()) {
+      return { value: firstRef.email.trim(), source: 'referee' };
+    }
+    if (/\b(role|title|position|designation|occupation)\b/.test(hay) && firstRef.role?.trim()) {
+      return { value: firstRef.role.trim(), source: 'referee' };
+    }
+    if (/\brelation/.test(hay) && firstRef.relation?.trim()) {
+      return { value: firstRef.relation.trim(), source: 'referee' };
+    }
+    if (/\bname\b/.test(hay) && firstRef.name?.trim()) {
+      return { value: firstRef.name.trim(), source: 'referee' };
+    }
+  }
+
+  // 6. Synonym matching against standard profile fields (prevents asking for info already saved!)
+  const { first, last } = splitFullName(state.p.name);
+  const p = state.p;
+  const pick = (v: string | undefined, source: ResolvedFieldResult['source'] = 'profile') =>
+    v && v.trim() ? { value: v.trim(), source } : null;
+
+  const isThirdParty = /\b(referee|reference|recommender|advisor|supervisor|parent|guardian|emergency|next of kin)\b/.test(hay);
+  if (!isThirdParty) {
+    const matched =
+      (/\blinkedin\b/.test(hay) && pick(p.linkedin)) ||
+      (/\bgithub\b/.test(hay) && pick(p.github)) ||
+      (/\b(portfolio|website|homepage|personal url|personal site)\b/.test(hay) && pick(p.portfolio)) ||
+      (/\be ?mail\b/.test(hay) && pick(p.email)) ||
+      (/\b(phone|mobile|whatsapp|telephone|tel|contact number)\b/.test(hay) && pick(p.phone)) ||
+      (/\b(first name|given name|forename)\b/.test(hay) && pick(first)) ||
+      (/\b(last name|surname|family name)\b/.test(hay) && pick(last)) ||
+      (/\b(full name|applicant name|candidate name|your name|name)\b/.test(hay) &&
+        !/\b(school|university|college|institution|company|organization|organisation|project|file|program|scholarship|course)\b/.test(hay) &&
+        pick(p.name)) ||
+      (/\b(nationality|citizenship)\b/.test(hay) && pick(p.nationality)) ||
+      (/\b(city|town|state|current location|region)\b/.test(hay) && pick(p.city)) ||
+      (/\b(country|residence)\b/.test(hay) && pick(p.country)) ||
+      (/\b(university|institution|college|school|alma mater)\b/.test(hay) && pick(p.school)) ||
+      (/\b(course|major|degree|program|programme|field of study|discipline|department)\b/.test(hay) &&
+        !/\b(scholarship|program name)\b/.test(hay) &&
+        pick(p.course)) ||
+      (/\b(gpa|cgpa|grade|classification|class of degree)\b/.test(hay) && pick(p.gpa)) ||
+      (/\b(grad year|graduation year|expected graduation|year of graduation|completion year)\b/.test(hay) && pick(p.gradYear)) ||
+      (/\b(test score|ielts|toefl|gre|sat)\b/.test(hay) && pick(p.testScores)) ||
+      (/\blanguage/.test(hay) && pick(p.languages)) ||
+      (/\bskill/.test(hay) && pick(p.skills)) ||
+      (/\binterest/.test(hay) && pick(p.interests)) ||
+      (/\b(career goal|future plan|long term goal)\b/.test(hay) && pick(p.careerGoals)) ||
+      (/\b(experience|project|leadership|extracurricular|work history)\b/.test(hay) && pick(p.experience)) ||
+      (/\b(financial need|scholarship need)\b/.test(hay) && pick(p.financialNeed)) ||
+      (/\b(availability|start date|available from)\b/.test(hay) && pick(p.availability)) ||
+      (/\b(bio|about you|short bio|background)\b/.test(hay) &&
+        (pick(p.bio) || (state.essays[0]?.body ? pick(state.essays[0].body, 'essay') : null))) ||
+      (/\b(awards?|honou?rs?|achievements?|distinctions?|prizes?)\b/.test(hay) &&
+        state.awards.length > 0 &&
+        pick(
+          state.awards
+            .map((a) => [a.title, a.issuer, a.year].filter(Boolean).join(' — '))
+            .filter(Boolean)
+            .join('; '),
+          'awards'
+        ));
+    if (matched) return matched;
+  }
+
+  // 7. Match saved custom details by label overlap
+  const normalizedLabel = label.trim().toLowerCase();
+  if (normalizedLabel) {
+    const byExtraLabel = state.extra.find((x) => {
+      const xl = (x.l || '').trim().toLowerCase();
+      return xl && x.v?.trim() && (xl === normalizedLabel || (xl.length >= 4 && normalizedLabel.includes(xl)));
+    });
+    if (byExtraLabel) return { value: byExtraLabel.v.trim(), source: 'extra' };
+  }
+
+  // 8. Legacy untyped doc match
+  if (!fieldType) {
+    const docMatch = state.docs.find((d) => d.k === key);
+    if (docMatch) return { value: docMatch.n, source: 'file' };
+  }
+
+  return { value: '', source: 'missing' };
+}
+
 export function hasRequirement(
   state: VigilState,
   item: Opportunity,
   key: string,
-  fieldType?: string
+  fieldType?: string,
+  label = ''
 ): boolean {
-  const answerVal = item.ans?.[key]?.trim();
-  if (fieldType === 'file') {
-    return Boolean(
-      state.docs.some((d) => d.k === key) ||
-        (key === 'cv' && state.docs.some((d) => /\b(cv|resume|résumé)\b/i.test(`${d.k} ${d.l} ${d.n}`))) ||
-        (key === 'transcript' && state.docs.some((d) => /transcript|grade|result/i.test(`${d.k} ${d.l} ${d.n}`))) ||
-        (key === 'id' && state.docs.some((d) => /passport|national\s*id|identity/i.test(`${d.k} ${d.l} ${d.n}`)))
-    );
-  }
-
-  const firstRef = state.referees[0];
-  const refereeMatch =
-    Boolean(firstRef) &&
-    ((key === 'referee_name' && Boolean(firstRef.name?.trim())) ||
-      (key === 'referee_email' && Boolean(firstRef.email?.trim())) ||
-      (key === 'referee_role' && Boolean(firstRef.role?.trim())) ||
-      (key === 'referee_relation' && Boolean(firstRef.relation?.trim())));
-
-  return Boolean(
-    state.p[key]?.trim() ||
-      state.extra.find((x) => x.k === key && x.v?.trim()) ||
-      refereeMatch ||
-      (key === 'bio' && state.essays.length > 0) ||
-      answerVal ||
-      (!fieldType && state.docs.some((d) => d.k === key))
-  );
+  return Boolean(resolveFieldValue(state, item, key, fieldType, label).value);
 }
 
 export function missingRequirements(state: VigilState, item: Opportunity) {
-  return (item.req || []).filter((r) => !hasRequirement(state, item, r.k, r.t));
+  return (item.req || []).filter((r) => !hasRequirement(state, item, r.k, r.t, r.l));
 }
 
 export function countDoneToday(state: VigilState): number {

@@ -12,7 +12,12 @@ import {
   type FormFieldType,
 } from './store.ts';
 
-const ALLOWED_MODES = new Set<AutomationMode>(['fill_and_review', 'preflight_check', 'scan_fields']);
+const ALLOWED_MODES = new Set<AutomationMode>([
+  'fill_and_review',
+  'submit_approved',
+  'preflight_check',
+  'scan_fields',
+]);
 const ALLOWED_CALLBACK_STATUSES = new Set<AutomationJobStatus>([
   'running',
   'ready_for_review',
@@ -558,11 +563,15 @@ export function recordJobCallback(
     requiresLogin: Boolean(rawReport.requiresLogin),
     hasCaptcha: Boolean(rawReport.hasCaptcha),
     portalOpen: rawReport.portalOpen !== false,
+    submitted: Boolean(rawReport.submitted),
+    confirmationText: cleanString(rawReport.confirmationText, 300) || undefined,
     summary:
       cleanString(rawReport.summary, 400) ||
-      (nextStatus === 'ready_for_review'
-        ? 'Fields filled and screenshot captured for review.'
-        : 'Portal needs your attention.'),
+      (rawReport.submitted
+        ? 'Application submitted in the cloud browser.'
+        : nextStatus === 'ready_for_review'
+          ? 'Fields filled and screenshot captured for review.'
+          : 'Portal needs your attention.'),
     artifactRunUrl: sanitizeOptionalHttpsUrl(rawReport.artifactRunUrl),
     error: cleanString(rawReport.error, 300) || undefined,
   };
@@ -592,13 +601,15 @@ export function recordJobCallback(
         ? 'action'
         : 'error';
   const heading =
-    nextStatus === 'ready_for_review'
-      ? 'Application ready to review'
-      : nextStatus === 'action_needed'
-        ? 'Help needed on application'
-        : nextStatus === 'completed'
-          ? 'Application marked done'
-          : 'Automation run failed';
+    nextStatus === 'completed' && report.submitted
+      ? 'Application submitted'
+      : nextStatus === 'ready_for_review'
+        ? 'Application ready to review'
+        : nextStatus === 'action_needed'
+          ? 'Help needed on application'
+          : nextStatus === 'completed'
+            ? 'Application marked done'
+            : 'Automation run failed';
 
   createServerNotification({
     title: heading,
