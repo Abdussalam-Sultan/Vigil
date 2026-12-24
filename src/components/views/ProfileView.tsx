@@ -1179,17 +1179,22 @@ export function ProfileView({
                         </p>
                       ) : null}
                       <div className="mt-[6px] flex flex-wrap items-center gap-[12px]">
-                        {job.report?.artifactRunUrl &&
-                          isSafeHttpsUrl(job.report.artifactRunUrl) && (
+                        {(() => {
+                          const runLink = job.report?.artifactRunUrl || job.actionsUrl;
+                          if (!runLink || !isSafeHttpsUrl(runLink)) return null;
+                          return (
                             <a
-                              href={job.report.artifactRunUrl}
+                              href={runLink}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="text-[12.5px] font-medium text-[var(--pr)] no-underline hover:underline"
                             >
-                              Screenshot
+                              {job.status === 'ready_for_review' || job.status === 'action_needed'
+                                ? 'Screenshot'
+                                : 'Actions logs'}
                             </a>
-                          )}
+                          );
+                        })()}
                         {(job.status === 'action_needed' || job.status === 'error') &&
                           isSafeHttpsUrl(job.url) && (
                             <a

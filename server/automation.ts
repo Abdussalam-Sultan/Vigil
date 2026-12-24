@@ -23,7 +23,7 @@ const ALLOWED_CALLBACK_STATUSES = new Set<AutomationJobStatus>([
 const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 const SAFE_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SAFE_WORKFLOW_RE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
-const STALE_RUNNING_MS = 6 * 60 * 1000; // 6 minutes with no heartbeat or report
+const STALE_RUNNING_MS = 8 * 60 * 1000; // 8 minutes with no heartbeat or report
 const MAX_PROGRESS_LOG = 24;
 
 export interface AutomationJobSummary {
@@ -39,6 +39,7 @@ export interface AutomationJobSummary {
   createdAt: string;
   updatedAt: string;
   dispatchedAt?: string;
+  actionsUrl?: string;
   progress?: AutomationJobProgress;
   report?: AutomationJobReport;
 }
@@ -126,6 +127,7 @@ export function toJobSummary(job: AutomationJob): AutomationJobSummary {
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
     dispatchedAt: job.dispatchedAt,
+    actionsUrl: job.actionsUrl,
     progress: job.progress,
     report: job.report,
   };
@@ -163,7 +165,7 @@ export function recoverStaleRunningJobs(): number {
     }
 
     const timeoutNote =
-      'The cloud browser stopped responding after starting. Check GitHub Actions logs and verify VIGIL_API_URL and VIGIL_AUTOMATION_SECRET match, then tap Retry.';
+      'GitHub Actions never called back after 8 minutes. Open Actions logs to check if the workflow failed, or confirm VIGIL_API_URL and VIGIL_AUTOMATION_SECRET match in GitHub Secrets.';
     const nowIso = new Date().toISOString();
     const updatedJob: AutomationJob = {
       ...job,
@@ -174,7 +176,7 @@ export function recoverStaleRunningJobs(): number {
         'timed_out',
         job.progress?.stepIndex || 1,
         job.progress?.totalSteps || 5,
-        'Timed out waiting for a response from the browser runner.'
+        'Timed out waiting for a response from GitHub Actions.'
       ),
       report: {
         checkedAt: nowIso,
@@ -186,7 +188,8 @@ export function recoverStaleRunningJobs(): number {
         hasCaptcha: false,
         portalOpen: true,
         summary: timeoutNote,
-        error: 'Timed out waiting for runner callback (6 min).',
+        artifactRunUrl: job.actionsUrl,
+        error: 'Timed out waiting for runner callback (8 min).',
       },
     };
     store.automationJobs[i] = updatedJob;
@@ -480,11 +483,13 @@ export function recordJobCallback(
     const stepIndex = Number(rawProgress.stepIndex) || existing.progress?.stepIndex || 2;
     const totalSteps = Number(rawProgress.totalSteps) || existing.progress?.totalSteps || 5;
     const detail = cleanString(rawProgress.detail, 220) || 'Working on your application…';
+    const rawRunUrl = sanitizeOptionalHttpsUrl(rawProgress.runUrl);
     const nowIso = new Date().toISOString();
     const updatedJob: AutomationJob = {
       ...existing,
       status: 'running',
       updatedAt: nowIso,
+      actionsUrl: rawRunUrl || existing.actionsUrl,
       progress: appendProgress(existing.progress, stage, stepIndex, totalSteps, detail),
     };
     store.automationJobs[idx] = updatedJob;
@@ -666,10 +671,12 @@ export async function dispatchGitHubWorkflow(jobId: string): Promise<{
   }
 
   const nowIso = new Date().toISOString();
+  const actionsUrl = `https://github.com/${repo}/actions/workflows/${encodeURIComponent(cfg.workflowFile)}`;
   store.automationJobs[idx] = {
     ...store.automationJobs[idx],
     status: 'running',
     dispatchedAt: nowIso,
+    actionsUrl,
     updatedAt: nowIso,
     report: undefined,
     progress: appendProgress(

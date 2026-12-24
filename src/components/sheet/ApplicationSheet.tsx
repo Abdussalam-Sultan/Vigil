@@ -859,17 +859,23 @@ export function ApplicationSheet({
               )
             )}
 
-            {job?.report?.artifactRunUrl &&
-              isSafeHttpsUrl(job.report.artifactRunUrl) && (
+            {(() => {
+              const runLink = job?.report?.artifactRunUrl || job?.actionsUrl;
+              if (!runLink || !isSafeHttpsUrl(runLink)) return null;
+              return (
                 <a
-                  href={job.report.artifactRunUrl}
+                  href={runLink}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex min-h-[38px] items-center whitespace-nowrap rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[12px] text-[12.5px] font-semibold text-[var(--tx)] no-underline hover:bg-[var(--s2)]"
+                  className="inline-flex min-h-[38px] items-center gap-[4px] whitespace-nowrap rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[12px] text-[12.5px] font-semibold text-[var(--tx)] no-underline hover:bg-[var(--s2)]"
                 >
-                  {status === 'error' ? 'Run logs' : 'Screenshot'}
+                  {status === 'ready_for_review' || status === 'action_needed'
+                    ? 'Screenshot'
+                    : 'Actions logs'}
+                  <ArrowUpRight className="h-[13px] w-[13px]" />
                 </a>
-              )}
+              );
+            })()}
 
             {job?.report?.finalUrl && isSafeHttpsUrl(job.report.finalUrl) && (
               <a

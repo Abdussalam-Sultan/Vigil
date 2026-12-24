@@ -177,6 +177,7 @@ export interface AutomationJob {
   createdAt: string;
   updatedAt: string;
   dispatchedAt?: string;
+  actionsUrl?: string;
   notified?: boolean;
   progress?: AutomationJobProgress;
   payload: {

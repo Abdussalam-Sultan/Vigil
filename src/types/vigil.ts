@@ -309,6 +309,7 @@ export interface AutomationJobSummary {
   createdAt: string;
   updatedAt: string;
   dispatchedAt?: string;
+  actionsUrl?: string;
   progress?: AutomationJobProgress;
   report?: AutomationJobReport;
 }
