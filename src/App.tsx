@@ -221,6 +221,50 @@ export default function App() {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
   }, [toast]);
 
+  const openOpportunityById = useCallback((oppId?: string) => {
+    if (!oppId) return;
+    const found = stateRef.current.items.find((i) => i.id === oppId);
+    if (!found) return;
+    setQueueOpen(false);
+    setAddUrlOpen(false);
+    setSheetId(found.id);
+    if (found.st === 'new') {
+      setTab('today');
+    } else if (found.st === 'ready' || found.st === 'done' || found.st === 'need') {
+      setTab('pipe');
+    }
+  }, []);
+
+  // Open exact application from ?open=<id> query param (cold Web Push open) or SW postMessage (already-open app)
+  useEffect(() => {
+    if (!state.done) return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const openId = params.get('open');
+      if (openId) {
+        openOpportunityById(openId);
+        params.delete('open');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {
+      // Ignore restricted history APIs
+    }
+  }, [state.done, openOpportunityById]);
+
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; opportunityId?: string } | undefined;
+      if (data?.type === 'VIGIL_OPEN_OPPORTUNITY' && data.opportunityId) {
+        openOpportunityById(data.opportunityId);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, [openOpportunityById]);
+
   const pushNotification = useCallback(
     (title: string, body: string, id?: string) => {
       const entry = {
@@ -234,20 +278,31 @@ export default function App() {
         ...prev,
         inbox: [entry, ...prev.inbox].slice(0, 50),
       }));
-      showToast(title);
+      showToast(
+        title,
+        id ? 'Open' : undefined,
+        id ? () => openOpportunityById(id) : undefined
+      );
       try {
         if (
           stateRef.current.notif &&
           typeof Notification !== 'undefined' &&
           Notification.permission === 'granted'
         ) {
-          new Notification(title, { body });
+          const browserNotif = new Notification(title, { body });
+          if (id) {
+            browserNotif.onclick = () => {
+              window.focus();
+              openOpportunityById(id);
+              browserNotif.close();
+            };
+          }
         }
       } catch {
         // Ignore restricted notification environments
       }
     },
-    [showToast]
+    [openOpportunityById, showToast]
   );
 
   const refreshAutomationStatus = useCallback(
@@ -285,24 +340,34 @@ export default function App() {
               ];
               if (incoming.length === 0) return next;
               const byKey = new Map<string, (typeof item.req)[number]>();
+              for (const existingField of next.req || []) {
+                if (existingField?.k && existingField?.l) {
+                  byKey.set(existingField.k, existingField);
+                }
+              }
               for (const f of incoming) {
-                if (f?.k && f?.l && !byKey.has(f.k)) {
+                if (!f?.k || !f?.l) continue;
+                const prevField = byKey.get(f.k);
+                if (!prevField) {
                   byKey.set(f.k, f);
+                } else if ((!prevField.options || prevField.options.length === 0) && f.options?.length) {
+                  byKey.set(f.k, { ...prevField, options: f.options });
                 }
               }
               const merged = Array.from(byKey.values());
-              const prevSig = JSON.stringify((next.req || []).map((r) => `${r.k}:${r.t}:${r.required ? 1 : 0}`));
-              const nextSig = JSON.stringify(merged.map((r) => `${r.k}:${r.t}:${r.required ? 1 : 0}`));
+              const prevSig = JSON.stringify((next.req || []).map((r) => `${r.k}:${r.t}:${r.required ? 1 : 0}:${r.options?.length || 0}`));
+              const nextSig = JSON.stringify(merged.map((r) => `${r.k}:${r.t}:${r.required ? 1 : 0}:${r.options?.length || 0}`));
               if (prevSig === nextSig && next.formScanStatus === 'verified_html') return next;
+              const genuinelyMissing = missingRequirements(prev, { ...next, req: merged });
               changed = true;
               return {
                 ...next,
                 req: merged,
                 formScanStatus: 'verified_html' as const,
                 formNotice:
-                  matchJob.report.missingRequiredFields && matchJob.report.missingRequiredFields.length > 0
-                    ? `Playwright found ${merged.length} real field${merged.length === 1 ? '' : 's'} — ${matchJob.report.missingRequiredFields.length} required still need your answer.`
-                    : `Playwright verified ${merged.length} real form field${merged.length === 1 ? '' : 's'}.`,
+                  genuinelyMissing.length > 0
+                    ? `Playwright found ${merged.length} field${merged.length === 1 ? '' : 's'} — ${genuinelyMissing.length} still need your answer.`
+                    : `Playwright verified ${merged.length} form field${merged.length === 1 ? '' : 's'} — all matched your profile.`,
               };
             });
             return changed ? { ...prev, items: nextItems } : prev;
@@ -363,14 +428,26 @@ export default function App() {
 
         const latestUnread = freshEntries.find((e) => !e.r);
         if (notifyToasts && latestUnread) {
-          showToast(latestUnread.t);
+          showToast(
+            latestUnread.t,
+            latestUnread.id ? 'Open' : undefined,
+            latestUnread.id ? () => openOpportunityById(latestUnread.id) : undefined
+          );
           try {
             if (
               stateRef.current.notif &&
               typeof Notification !== 'undefined' &&
               Notification.permission === 'granted'
             ) {
-              new Notification(latestUnread.t, { body: latestUnread.b });
+              const browserNotif = new Notification(latestUnread.t, { body: latestUnread.b });
+              if (latestUnread.id) {
+                const targetId = latestUnread.id;
+                browserNotif.onclick = () => {
+                  window.focus();
+                  openOpportunityById(targetId);
+                  browserNotif.close();
+                };
+              }
             }
           } catch {
             // Ignore restricted environments
@@ -380,7 +457,7 @@ export default function App() {
         // Ignore transient errors
       }
     },
-    [showToast]
+    [openOpportunityById, showToast]
   );
 
   const syncDocsInFlightRef = useRef<Promise<VigilState> | null>(null);
@@ -1252,13 +1329,12 @@ export default function App() {
 
   const handleOpenItem = (item?: Opportunity) => {
     if (!item) return;
+    setQueueOpen(false);
+    setAddUrlOpen(false);
     if (item.st === 'new') {
       handleBringToFront(item.id);
-      setTab('today');
-      setSheetId(null);
-    } else {
-      setSheetId(item.id);
     }
+    setSheetId(item.id);
   };
 
   const handleMarkSubmitted = (id: string) => {

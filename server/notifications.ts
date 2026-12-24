@@ -188,12 +188,17 @@ async function sendWebPushNotifications(
   webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
 
   const appUrl = process.env.APP_URL?.trim().replace(/\/+$/, '') || '';
+  const baseUrl = /^https:\/\//i.test(appUrl) ? appUrl : '/';
+  const targetUrl = note.opportunityId
+    ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}open=${encodeURIComponent(note.opportunityId)}`
+    : baseUrl;
   const payload = JSON.stringify({
     id: note.id,
+    opportunityId: note.opportunityId || '',
     title: note.title.slice(0, 120),
     body: note.body.slice(0, 320),
     level: note.level,
-    url: /^https:\/\//i.test(appUrl) ? appUrl : '/',
+    url: targetUrl,
     tag: note.id,
   });
 

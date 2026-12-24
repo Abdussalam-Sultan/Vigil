@@ -444,6 +444,8 @@ const DOC_MATCH_GROUPS: Array<{ key: string; re: RegExp }> = [
   { key: 'id', re: /\b(passport|national\s*id|government\s*id|identity|nin)\b/i },
   { key: 'letter', re: /\b(reference\s*letter|recommendation|cover\s*letter|motivation\s*letter|intro(duction)?\s*letter|siwes\s*letter)\b/i },
   { key: 'certificate', re: /\b(certificate|degree|diploma|proof\s*of\s*enrollment|admission\s*letter)\b/i },
+  { key: 'photo', re: /\b(headshot|passport\s*photo|photograph|portrait|photo)\b/i },
+  { key: 'writing', re: /\b(essay|writing\s*sample|personal\s*statement|sop|proposal)\b/i },
 ];
 
 export function getDocGroupKey(text: string): string | null {
@@ -458,8 +460,9 @@ export function getMatchingDocs(
   reqKey: string,
   reqLabel = ''
 ): DocumentRecord[] {
-  const exactGroup = getDocGroupKey(`${reqKey} ${reqLabel}`);
-  return state.docs.filter((doc) => {
+  const hay = `${reqKey} ${reqLabel}`.toLowerCase();
+  const exactGroup = getDocGroupKey(hay);
+  const direct = state.docs.filter((doc) => {
     if (doc.k === reqKey) return true;
     if (exactGroup) {
       const docGroup = getDocGroupKey(`${doc.k} ${doc.l} ${doc.n}`);
@@ -467,6 +470,18 @@ export function getMatchingDocs(
     }
     return false;
   });
+  if (direct.length > 0) return direct;
+
+  // Fallback for generic upload inputs like "Upload Document", "Attachment", "Supporting File"
+  const isGenericUpload =
+    !exactGroup &&
+    /\b(document|attachment|supporting|upload|file|submission)\b/i.test(hay) &&
+    !/\b(photo|headshot|signature|receipt|payment|passport|id\b|transcript|recommendation|reference)\b/i.test(hay);
+  if (isGenericUpload && state.docs.length > 0) {
+    const cvDocs = state.docs.filter((d) => getDocGroupKey(`${d.k} ${d.l} ${d.n}`) === 'cv');
+    return cvDocs.length > 0 ? cvDocs : state.docs;
+  }
+  return [];
 }
 
 /**

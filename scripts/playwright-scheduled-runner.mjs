@@ -43,25 +43,41 @@ function isSafeNextLabel(rawText) {
   );
 }
 
-function scoreDocumentMatch(doc, descriptor = '', accept = '') {
+function inferMimeFromFilename(filename = '') {
+  const ext = path.extname(String(filename)).toLowerCase();
+  const map = {
+    '.pdf': 'application/pdf',
+    '.doc': 'application/msword',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.txt': 'text/plain',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+  };
+  return map[ext] || '';
+}
+
+function scoreDocumentMatch(doc, descriptor = '', accept = '', totalFileInputs = 1) {
   const hay = String(descriptor || '').toLowerCase();
   const docKey = String(doc?.key || '').toLowerCase();
   const docLabel = String(doc?.label || '').toLowerCase();
   const docName = String(doc?.filename || '').toLowerCase();
   const ext = path.extname(docName).toLowerCase();
+  const mime = (String(doc?.mimeType || '').toLowerCase() || inferMimeFromFilename(docName));
 
-  // Respect explicit accept filter if provided
+  // Respect explicit accept filter if provided (with extension-inferred MIME fallback!)
   if (accept && accept.trim()) {
     const tokens = accept
       .toLowerCase()
       .split(',')
       .map((t) => t.trim())
       .filter(Boolean);
-    const mime = String(doc?.mimeType || '').toLowerCase();
     const ok = tokens.some((tok) => {
       if (tok === '*/*' || tok === ext) return true;
+      if (tok === '.jpeg' && ext === '.jpg') return true;
+      if (tok === '.jpg' && ext === '.jpeg') return true;
       if (tok.endsWith('/*') && mime.startsWith(tok.slice(0, -1))) return true;
-      return mime && mime === tok;
+      return Boolean(mime && mime === tok);
     });
     if (!ok) return -1;
   }
@@ -74,10 +90,13 @@ function scoreDocumentMatch(doc, descriptor = '', accept = '') {
     { key: 'letter', re: /\b(reference\s*letter|recommendation|cover\s*letter|motivation\s*letter|intro(duction)?\s*letter|siwes\s*letter)\b/i },
     { key: 'certificate', re: /\b(certificate|degree|diploma|proof\s*of\s*enrollment|admission\s*letter)\b/i },
     { key: 'photo', re: /\b(headshot|passport\s*photo|photograph|portrait|photo)\b/i },
+    { key: 'writing', re: /\b(essay|writing\s*sample|personal\s*statement|sop|proposal)\b/i },
   ];
 
+  let inputMatchedAnyGroup = false;
   for (const g of groups) {
     const inputMatches = g.re.test(hay);
+    if (inputMatches) inputMatchedAnyGroup = true;
     const docMatches = docKey === g.key || g.re.test(`${docLabel} ${docName}`);
     if (inputMatches && docMatches) score += 10;
   }
@@ -90,16 +109,27 @@ function scoreDocumentMatch(doc, descriptor = '', accept = '') {
     if (hay.includes(word)) score += 3;
   }
 
+  // Generic upload slot fallback (e.g. "Upload document", "Supporting file", "Attachment")
+  if (score === 0 && !inputMatchedAnyGroup) {
+    const isGeneric =
+      totalFileInputs === 1 ||
+      /\b(document|attachment|supporting|upload|file|submission)\b/i.test(hay);
+    if (isGeneric) {
+      const isCv = docKey === 'cv' || /\b(cv|resume|résumé)\b/i.test(`${docLabel} ${docName}`);
+      score = isCv ? 2 : 1;
+    }
+  }
+
   return score;
 }
 
-function matchDocumentToInput(docs, descriptor, accept = '') {
+function matchDocumentToInput(docs, descriptor, accept = '', totalFileInputs = 1) {
   if (!Array.isArray(docs) || docs.length === 0) return null;
   let bestDoc = null;
   let bestScore = 0;
   for (const doc of docs) {
     if (!doc?.localPath) continue;
-    const score = scoreDocumentMatch(doc, descriptor, accept);
+    const score = scoreDocumentMatch(doc, descriptor, accept, totalFileInputs);
     if (score > bestScore) {
       bestScore = score;
       bestDoc = doc;
@@ -300,17 +330,27 @@ async function uploadMatchingFiles(page, localDocs) {
         const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
         if (lbl?.textContent) parts.push(lbl.textContent);
       }
+      const labelledBy = el.getAttribute('aria-labelledby');
+      if (labelledBy) {
+        for (const id of labelledBy.split(/\s+/).filter(Boolean)) {
+          const refEl = document.getElementById(id);
+          if (refEl?.textContent) parts.push(refEl.textContent);
+        }
+      }
       const parentLabel = el.closest('label');
       if (parentLabel?.textContent) parts.push(parentLabel.textContent);
-      const container = el.closest('div, section, fieldset');
-      if (container && (container.textContent || '').length < 180) {
-        parts.push(container.textContent || '');
+      // Walk up to 2 ancestor containers so custom styled upload dropzones still capture their label
+      let anc = el.parentElement;
+      for (let depth = 0; depth < 2 && anc; depth += 1) {
+        const txt = (anc.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt && txt.length < 260) parts.push(txt);
+        anc = anc.parentElement;
       }
       if (el.getAttribute('aria-label')) parts.push(el.getAttribute('aria-label'));
       if (el.getAttribute('name')) parts.push(el.getAttribute('name'));
       if (el.id) parts.push(el.id);
       return {
-        descriptor: parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 200),
+        descriptor: parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 260),
         accept: el.getAttribute('accept') || '',
         disabled: Boolean(el.disabled),
         alreadyHasFile: Boolean(el.files && el.files.length > 0),
@@ -318,7 +358,7 @@ async function uploadMatchingFiles(page, localDocs) {
     });
 
     if (meta.disabled || meta.alreadyHasFile) continue;
-    const match = matchDocumentToInput(localDocs, meta.descriptor, meta.accept);
+    const match = matchDocumentToInput(localDocs, meta.descriptor, meta.accept, count);
     if (!match) {
       unmatched.push(`Upload needed: ${meta.descriptor.slice(0, 60) || 'Attachment'}`);
       continue;
@@ -590,9 +630,25 @@ async function detectPortalGates(page) {
 
     const passwordInputs = Array.from(document.querySelectorAll('input[type="password"]')).filter(isVisible);
     const bodyText = (document.body?.innerText || '').toLowerCase();
-    const captchaEl = document.querySelector(
-      'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .g-recaptcha, .h-captcha, .cf-turnstile'
+
+    const captchaEls = Array.from(
+      document.querySelectorAll(
+        'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .g-recaptcha, .h-captcha, .cf-turnstile'
+      )
     );
+    const hasAnyCaptcha = captchaEls.length > 0;
+    const hasVisibleInteractiveCaptcha = captchaEls.some((el) => {
+      if (!isVisible(el)) return false;
+      const src = (el.getAttribute('src') || '').toLowerCase();
+      const cls = String(el.className || '').toLowerCase();
+      const rect = el.getBoundingClientRect();
+      // Ignore tiny invisible reCAPTCHA v3 badge/scripts (e.g. size=invisible or badge corners)
+      if (src.includes('size=invisible') || cls.includes('badge')) return false;
+      if (el.getAttribute('data-size') === 'invisible') return false;
+      if (src.includes('bframe')) return rect.width >= 150 && rect.height >= 150;
+      return rect.width >= 120 && rect.height >= 45;
+    });
+
     const isInterstitial =
       bodyText.includes('checking your browser') ||
       bodyText.includes('verifying your browser') ||
@@ -601,7 +657,8 @@ async function detectPortalGates(page) {
       bodyText.includes('just a moment...') ||
       bodyText.includes('enable javascript and cookies');
     const hasVerifyHumanText = bodyText.includes('verify you are human');
-    const hasCaptcha = Boolean(captchaEl) || isInterstitial || hasVerifyHumanText;
+    const hasCaptcha = hasAnyCaptcha || isInterstitial || hasVerifyHumanText;
+    const visibleCaptchaChallenge = isInterstitial || hasVisibleInteractiveCaptcha || hasVerifyHumanText;
 
     const visibleFormInputs = Array.from(
       document.querySelectorAll('input, textarea, select')
@@ -613,32 +670,33 @@ async function detectPortalGates(page) {
       return !['hidden', 'submit', 'button', 'reset', 'image', 'password', 'search', 'checkbox', 'radio'].includes(t);
     });
 
-    // Only treat CAPTCHA as a full blocker when an interstitial hides the form
-    // or there are fewer than 2 visible application inputs to fill.
-    // Accessible forms with an in-form or invisible reCAPTCHA v3 badge can still be filled
-    // and paused before Submit so the user completes the check themselves.
     const blockingCaptcha =
-      isInterstitial || ((Boolean(captchaEl) || hasVerifyHumanText) && visibleFormInputs.length < 2);
+      isInterstitial || (visibleCaptchaChallenge && visibleFormInputs.length < 2);
 
-    const hasExplicitLoginHeading = Array.from(document.querySelectorAll('h1, h2, form button'))
+    const hasExplicitLoginHeading = Array.from(document.querySelectorAll('h1, h2'))
       .filter(isVisible)
-      .some((el) => /^(sign in|log in|login|sign in to continue|sign in to apply)$/i.test((el.textContent || '').trim()));
-    const visibleTextInputs = Array.from(
-      document.querySelectorAll('input[type="email"], input[type="text"], input:not([type])')
-    ).filter((el) => isVisible(el) && el.getAttribute('type') !== 'search');
+      .some((el) => /^(sign in|log in|login|sign in to continue|sign in to apply|create an account to apply)$/i.test((el.textContent || '').trim()));
+    const hasRichApplicationFields =
+      document.querySelectorAll('textarea, input[type="file"]').length > 0 || visibleFormInputs.length >= 3;
 
     const requiresLogin =
-      passwordInputs.length > 0 || (hasExplicitLoginHeading && visibleTextInputs.length <= 2);
+      !hasRichApplicationFields &&
+      (passwordInputs.length > 0 || (hasExplicitLoginHeading && visibleFormInputs.length <= 2));
+
+    // Never falsely report a live open form as "closed" due to FAQ text elsewhere on the page!
+    const portalClosed =
+      visibleFormInputs.length < 2 &&
+      /\b(applications? (are |is )?(now )?closed|deadline has passed|no longer accepting|this position has been filled)\b/i.test(
+        bodyText
+      );
 
     return {
       requiresLogin,
       hasCaptcha,
+      visibleCaptchaChallenge,
       blockingCaptcha,
       pageTitle: (document.title || '').trim(),
-      portalClosed:
-        /\b(applications? (are |is )?(now )?closed|deadline has passed|no longer accepting|this position has been filled)\b/i.test(
-          bodyText
-        ),
+      portalClosed,
     };
   });
 }
@@ -717,8 +775,11 @@ async function findSafeNextButton(page) {
 }
 
 function isSafeSubmitLabel(rawText) {
-  const text = String(rawText || '').replace(/\s+/g, ' ').trim();
-  if (!text || text.length > 48) return false;
+  const text = String(rawText || '')
+    .replace(/[→›»►✓✔]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text || text.length > 52) return false;
   if (
     /\b(save|draft|cancel|back|prev|previous|reset|clear|delete|remove|next|continue|search|filter|log ?in|sign ?in|register|subscribe|cookie|accept|close|skip)\b/i.test(
       text
@@ -726,7 +787,7 @@ function isSafeSubmitLabel(rawText) {
   ) {
     return false;
   }
-  return /^(submit|submit application|submit form|send application|complete application|finish application|finish & submit|apply now|apply|confirm & submit|send)$/i.test(
+  return /^(submit|submit now|submit application|submit my application|submit form|send application|send my application|complete application|complete & submit|finish application|finish & submit|apply now|apply|confirm & submit|send)$/i.test(
     text
   );
 }
@@ -778,13 +839,24 @@ async function fillVisibleFields(page, rules) {
           const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
           if (lbl?.textContent) parts.push(lbl.textContent);
         }
+        const labelledBy = el.getAttribute('aria-labelledby');
+        if (labelledBy) {
+          for (const id of labelledBy.split(/\s+/).filter(Boolean)) {
+            const refEl = document.getElementById(id);
+            if (refEl?.textContent) parts.push(refEl.textContent);
+          }
+        }
         const parentLabel = el.closest('label');
         if (parentLabel?.textContent) parts.push(parentLabel.textContent);
+        if (el.previousElementSibling && /^(label|span|p|div)$/i.test(el.previousElementSibling.tagName)) {
+          const sibText = (el.previousElementSibling.textContent || '').trim();
+          if (sibText && sibText.length <= 80) parts.push(sibText);
+        }
         if (el.getAttribute('aria-label')) parts.push(el.getAttribute('aria-label'));
         if (el.getAttribute('placeholder')) parts.push(el.getAttribute('placeholder'));
         if (el.getAttribute('name')) parts.push(el.getAttribute('name'));
         if (el.id) parts.push(el.id);
-        return parts.join(' ').replace(/\s+/g, ' ').trim();
+        return parts.join(' ').replace(/\s+/g, ' ').replace(/\*/g, ' ').trim();
       };
 
       const isVisible = (el) => {
@@ -842,11 +914,13 @@ async function fillVisibleFields(page, rules) {
         if (tag === 'select') {
           const needle = String(rule.value).trim().toLowerCase();
           if (!needle) continue;
+          const opts = Array.from(el.options).filter((o) => o.value !== '');
           const option =
-            Array.from(el.options).find((o) => o.value.trim().toLowerCase() === needle) ||
-            Array.from(el.options).find((o) => o.text.trim().toLowerCase() === needle) ||
-            Array.from(el.options).find((o) => o.text.trim().length > 0 && o.text.toLowerCase().includes(needle));
-          if (option && option.value !== '') {
+            opts.find((o) => o.value.trim().toLowerCase() === needle) ||
+            opts.find((o) => o.text.trim().toLowerCase() === needle) ||
+            opts.find((o) => o.text.trim().length > 0 && o.text.toLowerCase().includes(needle)) ||
+            opts.find((o) => o.text.trim().length >= 3 && needle.includes(o.text.trim().toLowerCase()));
+          if (option) {
             el.value = option.value;
             triggerEvents(el);
             el.style.outline = '2px solid #0d6969';
@@ -1212,11 +1286,11 @@ async function runCloudMode() {
 
         // Strictly gated user-approved submission path
         if (job.mode === 'submit_approved' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
-          if (gates.hasCaptcha) {
+          if (gates.visibleCaptchaChallenge) {
             submitErrorReason =
-              'Stopped before Submit because the form has a verification check (reCAPTCHA). Vigil never bypasses CAPTCHAs — finish and submit on your device.';
+              'Stopped before Submit because the form has a visible verification check (reCAPTCHA). Vigil never bypasses CAPTCHAs — finish and submit on your device.';
           } else if (missingRequiredFields.length > 0) {
-            submitErrorReason = `Stopped before Submit because ${missingRequiredFields.length} required field${missingRequiredFields.length === 1 ? ' is' : 's are'} still empty.`;
+            submitErrorReason = `Stopped before Submit because ${missingRequiredFields.length} required field${missingRequiredFields.length === 1 ? ' is' : 's are'} still empty: ${missingRequiredFields.map((f) => f.l).slice(0, 4).join(', ')}.`;
           } else if (filled.length === 0 && uploadedFiles.length === 0) {
             submitErrorReason = 'Stopped before Submit because no matching form fields were filled.';
           } else {
@@ -1226,7 +1300,7 @@ async function runCloudMode() {
               for (const el of els) {
                 if (el.disabled || el.type === 'hidden') continue;
                 const rect = el.getBoundingClientRect();
-                if (rect.width === 0 || rect.height === 0) continue;
+                if (el.type !== 'file' && (rect.width === 0 || rect.height === 0)) continue;
                 if (typeof el.checkValidity === 'function' && !el.checkValidity()) {
                   let label = '';
                   if (el.id) {
@@ -1272,8 +1346,10 @@ async function runCloudMode() {
                     const bodyText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
                     const lower = bodyText.toLowerCase();
                     const confirmMatch = bodyText.match(
-                      /([^.!?\n]{0,60}(?:thank you|application (?:has been )?(?:received|submitted|complete)|successfully submitted|we (?:have )?received your|submission confirmed|confirmation (?:number|id|code))[^.!?\n]{0,110})/i
+                      /([^.!?\n]{0,60}(?:thank you|thanks for applying|application (?:has been )?(?:received|submitted|complete)|successfully submitted|submitted successfully|we(?:'ve| have) received your|been sent|submission confirmed|confirmation (?:number|id|code))[^.!?\n]{0,110})/i
                     );
+                    const hitCaptchaOnSubmit =
+                      /(?:complete|verify|solve|failed).{0,30}(?:captcha|recaptcha|human)/i.test(lower);
                     const hasValidationError =
                       /please (?:fill|enter|complete|provide|fix|check).{0,40}(?:required|valid|field|error)/i.test(lower) ||
                       document.querySelectorAll('[aria-invalid="true"], .error-message:not(:empty)').length > 0;
@@ -1285,6 +1361,7 @@ async function runCloudMode() {
                     }).length;
                     return {
                       confirmSnippet: confirmMatch ? confirmMatch[1].trim().slice(0, 220) : '',
+                      hitCaptchaOnSubmit,
                       hasValidationError,
                       visibleFields,
                       title: document.title || '',
@@ -1297,11 +1374,13 @@ async function runCloudMode() {
                   if (postCheck.confirmSnippet) {
                     submitted = true;
                     confirmationText = postCheck.confirmSnippet;
-                  } else if (!postCheck.hasValidationError && (urlLooksConfirmed || (postUrl !== preUrl && formCleared))) {
+                  } else if (postCheck.hitCaptchaOnSubmit) {
+                    submitErrorReason = 'The portal requested a verification check (CAPTCHA) on Submit. Vigil never bypasses CAPTCHAs — finish manually on your device.';
+                  } else if (!postCheck.hasValidationError && (urlLooksConfirmed || (postUrl !== preUrl && formCleared) || formCleared)) {
                     submitted = true;
                     confirmationText = postCheck.title
                       ? `Redirected to confirmation page: ${postCheck.title}`
-                      : 'Redirected after submission — check your email for the receipt.';
+                      : 'Form submitted — check your email for the receipt.';
                   } else if (postCheck.hasValidationError) {
                     submitErrorReason = 'The portal reported validation errors after clicking Submit. Open the screenshot to see which field needs fixing.';
                   } else {
@@ -1326,7 +1405,7 @@ async function runCloudMode() {
 
         const checklist = (job.payload?.checklist || []).map((c) => `Attach: ${c}`);
         const captchaReminder =
-          gates.hasCaptcha && !gates.blockingCaptcha
+          gates.visibleCaptchaChallenge && !gates.blockingCaptcha && !submitted
             ? ['Complete the verification check (reCAPTCHA) yourself before clicking Submit.']
             : [];
         const manualItems = [

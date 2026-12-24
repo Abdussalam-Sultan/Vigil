@@ -37,6 +37,7 @@ self.addEventListener('push', (event) => {
     requireInteraction: payload.level === 'action' || payload.level === 'error',
     data: {
       url: typeof payload.url === 'string' ? payload.url : '/',
+      opportunityId: typeof payload.opportunityId === 'string' ? payload.opportunityId : '',
     },
   };
 
@@ -47,15 +48,31 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl =
-    event.notification.data && typeof event.notification.data.url === 'string'
-      ? event.notification.data.url
-      : '/';
+  const data = event.notification.data || {};
+  const targetUrl = typeof data.url === 'string' && data.url ? data.url : '/';
+  let opportunityId = typeof data.opportunityId === 'string' ? data.opportunityId : '';
+  if (!opportunityId) {
+    try {
+      const parsed = new URL(targetUrl, self.location.origin);
+      opportunityId = parsed.searchParams.get('open') || '';
+    } catch {
+      opportunityId = '';
+    }
+  }
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if ('focus' in client) {
+          if (opportunityId && typeof client.postMessage === 'function') {
+            client.postMessage({
+              type: 'VIGIL_OPEN_OPPORTUNITY',
+              opportunityId,
+              url: targetUrl,
+            });
+          } else if (typeof client.navigate === 'function' && targetUrl !== '/') {
+            return client.navigate(targetUrl).then(() => client.focus()).catch(() => client.focus());
+          }
           return client.focus();
         }
       }
