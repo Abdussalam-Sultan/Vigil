@@ -12,7 +12,6 @@ export interface NotificationDeliveryStatus {
   inApp: true;
   webPushConfigured: boolean;
   webPushSubscriptions: number;
-  webhookConfigured: boolean;
   emailConfigured: boolean;
   emailProvider: 'brevo' | null;
 }
@@ -125,19 +124,14 @@ export function removeWebPushSubscription(endpoint: string): { ok: true; count: 
 export function getNotificationDeliveryStatus(): NotificationDeliveryStatus {
   const store = readStore();
   const subCount = (store.webPush?.subscriptions || []).length;
-  const webhookUrl = process.env.NOTIFICATION_WEBHOOK_URL?.trim() || '';
   const brevoKey = process.env.BREVO_API_KEY?.trim() || '';
   const notifyEmail = process.env.NOTIFY_EMAIL?.trim() || '';
   const validEmail = /\S+@\S+\.\S+/.test(notifyEmail);
-  const webhookValid =
-    /^https:\/\//i.test(webhookUrl) ||
-    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(webhookUrl);
   const emailProvider: 'brevo' | null = validEmail && brevoKey ? 'brevo' : null;
   return {
     inApp: true,
     webPushConfigured: subCount > 0,
     webPushSubscriptions: subCount,
-    webhookConfigured: webhookValid,
     emailConfigured: emailProvider !== null,
     emailProvider,
   };
@@ -255,64 +249,6 @@ export async function sendTestWebPush(): Promise<{ sent: number; removed: number
   });
 }
 
-async function sendWebhookNotification(note: ServerNotification): Promise<void> {
-  const rawUrl = process.env.NOTIFICATION_WEBHOOK_URL?.trim() || '';
-  if (!rawUrl) return;
-  if (
-    !/^https:\/\//i.test(rawUrl) &&
-    !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(rawUrl)
-  ) {
-    return;
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8_000);
-  try {
-    const appUrl = process.env.APP_URL?.trim().replace(/\/+$/, '') || '';
-    const isNtfy = /ntfy\.sh/i.test(rawUrl);
-    const isDiscord = /discord(app)?\.com\/api\/webhooks/i.test(rawUrl);
-
-    if (isNtfy) {
-      await fetch(rawUrl, {
-        method: 'POST',
-        headers: {
-          Title: note.title.slice(0, 120),
-          Priority: note.level === 'action' || note.level === 'error' ? 'high' : 'default',
-          Tags: note.level === 'action' ? 'warning' : note.level === 'error' ? 'x' : 'white_check_mark',
-          ...(appUrl ? { Click: appUrl } : {}),
-        },
-        body: note.body.slice(0, 600),
-        signal: controller.signal,
-      });
-      return;
-    }
-
-    const payload = isDiscord
-      ? {
-          content: `**${note.title}**\n${note.body}${appUrl ? `\n${appUrl}` : ''}`.slice(0, 1900),
-        }
-      : {
-          text: `${note.title} — ${note.body}${appUrl ? ` (${appUrl})` : ''}`,
-          source: 'vigil',
-          notification: note,
-        };
-
-    await fetch(rawUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-  } catch (err) {
-    console.warn(
-      '[Vigil Notifications] Webhook delivery failed:',
-      err instanceof Error ? err.message : err
-    );
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 function parseSender(raw: string, fallbackEmail: string): { name: string; email: string } {
   const trimmed = raw.trim();
   const match = trimmed.match(/^(.*?)<([^>]+)>$/);
@@ -411,7 +347,6 @@ export function createServerNotification(
   if (input.dispatchOutbound !== false) {
     void Promise.allSettled([
       sendWebPushNotifications(note),
-      sendWebhookNotification(note),
       sendEmailNotification(note),
     ]);
   }

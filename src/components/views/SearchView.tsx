@@ -4,12 +4,10 @@ import {
   ArrowUpRight,
   Check,
   ChevronDown,
-  ChevronRight,
   Loader2,
   Plus,
   Search,
   SlidersHorizontal,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -180,7 +178,7 @@ export function SearchView({
     <div className="mx-auto max-w-[780px]">
       {/* Minimal Header */}
       <div className="mb-[18px] flex items-center justify-between gap-[12px]">
-        <h1 className="font-display m-0 text-[28px] font-bold tracking-[-0.025em] sm:text-[32px]">
+        <h1 className="font-display m-0 text-[27px] font-bold tracking-[-0.028em] sm:text-[31px]">
           Search
         </h1>
         <div className="flex items-center gap-[8px]">
@@ -188,7 +186,7 @@ export function SearchView({
             <button
               type="button"
               onClick={onOpenSources}
-              className="vigil-press inline-flex min-h-[38px] cursor-pointer items-center gap-[5px] rounded-full border border-[var(--bd)] bg-transparent px-[12px] text-[12.5px] font-medium text-[var(--warn-tx)] whitespace-nowrap hover:bg-[var(--s2)]/60"
+              className="vigil-press inline-flex min-h-[38px] cursor-pointer items-center gap-[5px] rounded-[10px] border border-[var(--warn-bd)] bg-[var(--warn-bg)] px-[12px] text-[12.5px] font-medium text-[var(--warn-tx)] whitespace-nowrap hover:opacity-90"
             >
               <AlertCircle className="h-[14px] w-[14px]" />
               <span>Retry check</span>
@@ -198,15 +196,15 @@ export function SearchView({
             type="button"
             onClick={onOpenAddUrl}
             aria-label="Add opportunity from link"
-            className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--pr)] text-[var(--pt)] shrink-0 hover:opacity-92 lg:hidden"
+            className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-[10px] border-0 bg-[var(--pr)] text-[var(--pt)] shrink-0 hover:opacity-90 lg:hidden"
           >
-            <Plus className="h-[18px] w-[18px]" strokeWidth={2.4} />
+            <Plus className="h-[18px] w-[18px]" strokeWidth={2.3} />
           </button>
         </div>
       </div>
 
       {/* Primary Open-Web Search */}
-      <section className="vigil-card mb-[24px] rounded-[14px] p-[14px] sm:p-[16px]">
+      <section className="vigil-card mb-[26px] rounded-[14px] p-[14px] sm:p-[16px]">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -232,7 +230,7 @@ export function SearchView({
                 type="button"
                 onClick={() => onUpdateQuery('')}
                 aria-label="Clear focus keywords"
-                className="absolute top-1/2 right-[6px] flex h-[30px] w-[30px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+                className="absolute top-1/2 right-[6px] flex h-[28px] w-[28px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
               >
                 <X className="h-[14px] w-[14px]" />
               </button>
@@ -268,31 +266,30 @@ export function SearchView({
           ) : (
             <button
               type="submit"
-              className="vigil-press inline-flex min-h-[42px] shrink-0 cursor-pointer items-center justify-center gap-[6px] rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-92"
+              className="vigil-press inline-flex min-h-[42px] shrink-0 cursor-pointer items-center justify-center gap-[6px] rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-90"
             >
-              <Sparkles className="h-[14px] w-[14px]" />
               <span>Find</span>
             </button>
           )}
         </form>
 
         {busy && (
-          <p className="m-0 mt-[10px] flex items-center gap-[8px] text-[13px] text-[var(--mu)]">
-            <Loader2 className="h-[14px] w-[14px] shrink-0 animate-spin text-[var(--pr)]" />
-            <span className="truncate">{scanMessage || 'Searching the web…'}</span>
+          <p className="m-0 mt-[12px] flex items-start gap-[8px] text-[13px] leading-[1.45] text-[var(--mu)]">
+            <Loader2 className="mt-[2px] h-[14px] w-[14px] shrink-0 animate-spin text-[var(--pr)]" />
+            <span className="min-w-0 [overflow-wrap:anywhere]">{scanMessage || 'Searching the web…'}</span>
           </p>
         )}
 
         {!busy && lastRun && lastRun.status === 'ok' && (
-          <div className="mt-[10px] flex items-center justify-between gap-[8px] text-[12.5px] text-[var(--mu)]">
-            <span>
+          <div className="mt-[12px] flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[4px] text-[12.5px] leading-[1.45] text-[var(--mu)]">
+            <span className="tabular-nums">
               Last run {formatRelativeTime(lastRun.finishedAt)} · {lastRun.newCount} new
               {enabledSourcesCount > 0 ? ` · ${enabledSourcesCount} sources` : ''}
             </span>
             <button
               type="button"
               onClick={onOpenSources}
-              className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--pr)] hover:underline"
+              className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-semibold text-[var(--pr)] hover:underline"
             >
               Sources
             </button>
@@ -300,16 +297,16 @@ export function SearchView({
         )}
 
         {!busy && (!lastRun || lastRun.status === 'error') && (
-          <div className="mt-[10px] flex items-center justify-between gap-[8px] text-[12.5px] text-[var(--mu)]">
-            <span className="truncate">
+          <div className="mt-[12px] flex items-start justify-between gap-[12px] text-[12.5px] leading-[1.45] text-[var(--mu)]">
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
               {lastRun?.status === 'error'
                 ? lastRun.error || 'Last search had a hiccup.'
-                : 'Open-web search across live boards and feeds'}
+                : 'Live search across public scholarship boards and feeds'}
             </span>
             <button
               type="button"
               onClick={onOpenSources}
-              className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--pr)] hover:underline"
+              className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-semibold text-[var(--pr)] hover:underline"
             >
               Sources
             </button>
@@ -497,8 +494,8 @@ export function SearchView({
                     >
                       {opt.label}
                       <span
-                        className={`tabular-nums ml-[4px] ${
-                          active ? 'text-[var(--pt)]/75' : 'text-[var(--mu)]/70'
+                        className={`tabular-nums ml-[5px] ${
+                          active ? 'text-[var(--pt)]/80' : 'text-[var(--mu)]'
                         }`}
                       >
                         {count}
@@ -521,29 +518,29 @@ export function SearchView({
         )}
 
         {state.items.length === 0 ? (
-          <div className="rounded-[20px] border border-[var(--bd)]/60 bg-[var(--s)]/60 px-[22px] py-[36px] text-center">
-            <p className="m-0 text-[14.5px] text-[var(--mu)]">
+          <div className="vigil-card rounded-[14px] px-[24px] py-[44px] text-center">
+            <p className="m-0 text-[14.5px] leading-[1.55] text-[var(--mu)]">
               Nothing saved yet. Run a search above or paste a link directly.
             </p>
-            <div className="mt-[14px] flex justify-center gap-[10px]">
+            <div className="mt-[16px] flex justify-center gap-[10px]">
               <button
                 type="button"
                 onClick={onOpenAddUrl}
-                className="min-h-[40px] cursor-pointer rounded-[11px] border border-[var(--bd)] bg-[var(--s)] px-[16px] text-[13.5px] font-semibold text-[var(--tx)]"
+                className="vigil-press min-h-[42px] cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[16px] text-[13.5px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
               >
                 Paste a link
               </button>
             </div>
           </div>
         ) : results.length === 0 ? (
-          <div className="rounded-[20px] border border-[var(--bd)]/60 bg-[var(--s)]/60 px-[22px] py-[32px] text-center">
-            <p className="m-0 mb-[12px] text-[14px] text-[var(--mu)]">
+          <div className="vigil-card rounded-[14px] px-[24px] py-[38px] text-center">
+            <p className="m-0 mb-[14px] text-[14px] text-[var(--mu)]">
               No saved items match those filters.
             </p>
             <button
               type="button"
               onClick={clearLocalFilters}
-              className="min-h-[38px] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-[13px] font-semibold text-[var(--pt)]"
+              className="vigil-press min-h-[40px] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)]"
             >
               Clear filters
             </button>
@@ -558,62 +555,64 @@ export function SearchView({
                 <div
                   key={item.id}
                   style={{ '--stagger': idx } as CSSProperties}
-                  className="group anim-stagger-item flex items-center gap-[8px] px-[16px] py-[13px] transition-colors hover:bg-[var(--bg)]/55"
+                  className="group anim-stagger-item flex items-start gap-[10px] px-[16px] py-[15px] transition-colors hover:bg-[var(--s2)]/55 sm:px-[20px]"
                 >
                   <button
                     type="button"
                     onClick={() => onOpenItem(item)}
-                    className="flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between gap-[10px] border-0 bg-transparent p-0 text-left"
+                    className="flex min-h-[44px] min-w-0 flex-1 cursor-pointer flex-col items-start border-0 bg-transparent p-0 text-left"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-baseline justify-between gap-[10px]">
-                        <h3 className="font-display m-0 truncate text-[15px] font-bold text-[var(--tx)] transition-colors group-hover:text-[var(--pr)]">
-                          {item.title}
-                        </h3>
-                        <span className="tabular-nums shrink-0 text-[12.5px] font-semibold text-[var(--pr)]">
-                          {Number(item.match) || 0}%
-                        </span>
-                      </div>
-                      <p className="m-0 mt-[2px] truncate text-[13px] text-[var(--mu)]">
+                    <h3 className="font-display m-0 line-clamp-2 text-[15px] font-semibold leading-[1.35] text-[var(--tx)] transition-colors group-hover:text-[var(--pr)] [overflow-wrap:anywhere]">
+                      {item.title}
+                    </h3>
+                    <div className="mt-[4px] flex flex-wrap items-center gap-x-[6px] gap-y-[2px] text-[13px] leading-[1.4] text-[var(--mu)]">
+                      <span className="max-w-[240px] truncate sm:max-w-[320px]">
                         {item.provider}
-                        {' · '}
-                        <span
-                          className={
-                            item.st === 'ready'
-                              ? 'text-[var(--pr)]'
-                              : item.st === 'need'
-                                ? 'text-[var(--warn-tx)]'
-                                : ''
-                          }
-                        >
-                          {STATUS_LABELS[item.st]}
-                        </span>
-                        {d !== null && (
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={
+                          item.st === 'ready'
+                            ? 'font-medium text-[var(--pr)]'
+                            : item.st === 'need'
+                              ? 'font-medium text-[var(--am)]'
+                              : ''
+                        }
+                      >
+                        {STATUS_LABELS[item.st]}
+                      </span>
+                      {d !== null && (
+                        <>
+                          <span aria-hidden="true">·</span>
                           <span
                             className={`tabular-nums ${
-                              isUrgent ? 'text-[var(--rd)]' : isClosed ? 'opacity-65' : ''
+                              isUrgent ? 'font-medium text-[var(--rd)]' : isClosed ? 'text-[var(--mu)]' : ''
                             }`}
                           >
-                            {' · '}
                             {isClosed ? 'Closed' : `${d}d left`}
                           </span>
-                        )}
-                      </p>
+                        </>
+                      )}
                     </div>
-                    <ChevronRight className="h-[16px] w-[16px] shrink-0 text-[var(--mu)]/45 transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
                   </button>
 
-                  {isSafeHttpsUrl(item.url) && (
-                    <a
-                      href={item.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label={`Open official page for ${item.title}`}
-                      className="vigil-press flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-[10px] text-[var(--mu)] hover:bg-[var(--s2)]/70 hover:text-[var(--pr)]"
-                    >
-                      <ArrowUpRight className="h-[15px] w-[15px]" />
-                    </a>
-                  )}
+                  <div className="flex shrink-0 items-center gap-[4px] pt-[1px]">
+                    <span className="tabular-nums pr-[2px] text-[13px] font-semibold text-[var(--pr)]">
+                      {Number(item.match) || 0}%
+                    </span>
+                    {isSafeHttpsUrl(item.url) && (
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`Open official page for ${item.title}`}
+                        title="Open official page"
+                        className="vigil-press flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[8px] text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+                      >
+                        <ArrowUpRight className="h-[15px] w-[15px]" />
+                      </a>
+                    )}
+                  </div>
                 </div>
               );
             })}

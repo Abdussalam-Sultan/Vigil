@@ -26,12 +26,12 @@ export function TopBar({
   onCancelScan,
 }: TopBarProps) {
   return (
-    <header className="sticky top-0 z-20 -mx-[16px] mb-[16px] flex min-h-[52px] items-center justify-between gap-6 border-b border-[var(--bd)]/70 bg-[var(--nav-bg)] px-[16px] py-[6px] backdrop-blur-md transition-colors duration-200 lg:static lg:mx-0 lg:mb-[22px] lg:min-h-[56px] lg:bg-transparent lg:px-0 lg:py-0 lg:pb-[10px] lg:backdrop-blur-none">
+    <header className="sticky top-0 z-20 -mx-[16px] mb-[18px] flex min-h-[52px] items-center justify-between gap-6 border-b border-[var(--bd)] bg-[var(--nav-bg)] px-[16px] py-[6px] backdrop-blur-md transition-colors duration-200 lg:static lg:mx-0 lg:mb-[26px] lg:min-h-[56px] lg:bg-transparent lg:px-0 lg:py-0 lg:pb-[10px] lg:backdrop-blur-none">
       {/* Zone 1: Brand wordmark */}
       <button
         type="button"
         onClick={() => onSelectTab('today')}
-        className="vigil-press font-display flex min-h-[40px] cursor-pointer items-center border-0 bg-transparent p-0 text-[22px] font-bold tracking-[-0.035em] text-[var(--tx)] whitespace-nowrap shrink-0 hover:opacity-80"
+        className="vigil-press font-display flex min-h-[40px] cursor-pointer items-center border-0 bg-transparent p-0 text-[21px] font-bold tracking-[-0.035em] text-[var(--tx)] whitespace-nowrap shrink-0 hover:opacity-80"
       >
         Vigil
       </button>
@@ -51,7 +51,7 @@ export function TopBar({
               aria-current={isActive ? 'page' : undefined}
               className={`group relative flex min-h-[42px] cursor-pointer items-center gap-[6px] border-0 bg-transparent px-0 py-[6px] text-[14px] whitespace-nowrap shrink-0 transition-colors duration-150 ${
                 isActive
-                  ? 'font-semibold text-[var(--pr)]'
+                  ? 'font-semibold text-[var(--tx)]'
                   : 'font-medium text-[var(--mu)] hover:text-[var(--tx)]'
               }`}
             >
@@ -74,7 +74,7 @@ export function TopBar({
             type="button"
             onClick={onCancelScan}
             aria-label="Cancel search"
-            className="vigil-press anim-pop inline-flex min-h-[36px] cursor-pointer items-center gap-[6px] rounded-[9px] border border-[var(--bd)] bg-[var(--s)] px-[10px] text-[12.5px] font-semibold text-[var(--mu)] whitespace-nowrap shrink-0 hover:border-[var(--rd)]/45 hover:text-[var(--rd)]"
+            className="vigil-press anim-pop inline-flex min-h-[36px] cursor-pointer items-center gap-[6px] rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[11px] text-[12.5px] font-semibold text-[var(--mu)] whitespace-nowrap shrink-0 hover:border-[var(--rd)]/50 hover:text-[var(--rd)]"
           >
             <Loader2 className="h-[13px] w-[13px] animate-spin text-[var(--pr)]" />
             <span>Cancel</span>
@@ -87,18 +87,18 @@ export function TopBar({
           onClick={() => onSelectTab('inbox')}
           aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}
           title="Notifications"
-          className={`vigil-press relative flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-[10px] border bg-transparent transition-colors hover:bg-[var(--s2)]/75 ${
+          className={`vigil-press relative flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-[10px] border transition-colors ${
             activeTab === 'inbox'
-              ? 'border-[var(--pr)]/40 text-[var(--pr)]'
-              : 'border-transparent text-[var(--tx)] lg:border-[var(--bd)] lg:bg-[var(--s)]'
+              ? 'border-[var(--pr)] bg-[var(--pl)] text-[var(--pr)]'
+              : 'border-transparent bg-transparent text-[var(--tx)] hover:bg-[var(--s2)] lg:border-[var(--bd)] lg:bg-[var(--s)] lg:hover:border-[var(--bd-strong)] lg:hover:bg-[var(--s)]'
           }`}
         >
           <Bell
-            className="h-[18px] w-[18px]"
+            className="h-[17px] w-[17px]"
             strokeWidth={activeTab === 'inbox' ? 2.15 : 1.85}
           />
           {unreadCount > 0 && (
-            <span className="tabular-nums anim-pop absolute top-[4px] right-[4px] flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-[var(--rd)] px-[3px] text-[9px] font-bold leading-none text-white">
+            <span className="tabular-nums anim-pop absolute top-[4px] right-[4px] flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-[var(--rd)] px-[3.5px] text-[9.5px] font-bold leading-none text-white ring-2 ring-[var(--s)]">
               {unreadCount > 9 ? '9+' : unreadCount}
             </span>
           )}
@@ -108,9 +108,9 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenAddUrl}
-          className="vigil-press hidden min-h-[38px] cursor-pointer items-center gap-[6px] rounded-[10px] border-0 bg-[var(--pr)] px-[14px] py-[7px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap shrink-0 hover:opacity-92 lg:inline-flex"
+          className="vigil-press hidden min-h-[38px] cursor-pointer items-center gap-[6px] rounded-[10px] border-0 bg-[var(--pr)] px-[14px] py-[7px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap shrink-0 hover:opacity-90 lg:inline-flex"
         >
-          <Plus className="h-[15px] w-[15px]" strokeWidth={2.4} />
+          <Plus className="h-[15px] w-[15px]" strokeWidth={2.3} />
           <span>Add link</span>
         </button>
       </div>

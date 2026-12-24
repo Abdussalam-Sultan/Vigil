@@ -118,11 +118,11 @@ export function OnboardingView({
           placeholder="e.g. Computer Engineering, 300 level"
         />
 
-        <div className="mt-[18px] flex gap-[10px]">
+        <div className="mt-[22px] flex gap-[10px]">
           <button
             type="button"
             onClick={() => onGoStep(1)}
-            className="flex-[2] cursor-pointer rounded-[16px] border-0 bg-[var(--pr)] p-[15px] text-center text-[16px] font-semibold text-[var(--pt)] transition-all duration-150 hover:opacity-95 active:scale-[0.97]"
+            className="vigil-press min-h-[46px] flex-[2] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-center text-[15px] font-semibold text-[var(--pt)] hover:opacity-90"
           >
             Continue
           </button>
@@ -177,18 +177,18 @@ export function OnboardingView({
           placeholder="e.g. fully funded, engineering or AI, no application fee"
         />
 
-        <div className="mt-[18px] flex gap-[10px]">
+        <div className="mt-[22px] flex gap-[10px]">
           <button
             type="button"
             onClick={() => onGoStep(0)}
-            className="flex-1 cursor-pointer rounded-[16px] border-[1.5px] border-[var(--bd)] bg-transparent p-[15px] text-center text-[16px] font-semibold text-[var(--tx)] transition-all duration-150 hover:bg-[var(--s2)] active:scale-[0.97]"
+            className="vigil-press min-h-[46px] flex-1 cursor-pointer rounded-[10px] border border-[var(--bd)] bg-transparent px-[16px] text-center text-[15px] font-semibold text-[var(--tx)] hover:bg-[var(--s2)]"
           >
             Back
           </button>
           <button
             type="button"
             onClick={() => onGoStep(2)}
-            className="flex-[2] cursor-pointer rounded-[16px] border-0 bg-[var(--pr)] p-[15px] text-center text-[16px] font-semibold text-[var(--pt)] transition-all duration-150 hover:opacity-95 active:scale-[0.97]"
+            className="vigil-press min-h-[46px] flex-[2] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-center text-[15px] font-semibold text-[var(--pt)] hover:opacity-90"
           >
             Continue
           </button>
@@ -228,30 +228,30 @@ export function OnboardingView({
       <button
         type="button"
         onClick={onToggleNotif}
-        className={`w-full cursor-pointer rounded-[16px] border-0 p-[15px] text-center text-[16px] font-semibold transition-all duration-150 active:scale-[0.97] ${
+        className={`vigil-press min-h-[46px] w-full cursor-pointer rounded-[10px] border px-[16px] text-center text-[14.5px] font-semibold ${
           state.notif
-            ? 'bg-[var(--pr)] text-[var(--pt)]'
-            : 'bg-[var(--s2)] text-[var(--tx)] hover:opacity-90'
+            ? 'border-[var(--pr)] bg-[var(--pl)] text-[var(--pr)]'
+            : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--bd-strong)]'
         }`}
       >
         {state.notif ? 'Alerts on' : 'Turn on alerts'}
       </button>
-      <p className="mt-[8px] text-[14px] text-[var(--mu)]">
+      <p className="mt-[8px] text-[13px] leading-[1.48] text-[var(--mu)]">
         You’ll also get alerts inside the app, even if browser alerts are blocked.
       </p>
 
-      <div className="mt-[18px] flex gap-[10px]">
+      <div className="mt-[22px] flex gap-[10px]">
         <button
           type="button"
           onClick={() => onGoStep(1)}
-          className="flex-1 cursor-pointer rounded-[16px] border-[1.5px] border-[var(--bd)] bg-transparent p-[15px] text-center text-[16px] font-semibold text-[var(--tx)] transition-all duration-150 hover:bg-[var(--s2)] active:scale-[0.97]"
+          className="vigil-press min-h-[46px] flex-1 cursor-pointer rounded-[10px] border border-[var(--bd)] bg-transparent px-[16px] text-center text-[15px] font-semibold text-[var(--tx)] hover:bg-[var(--s2)]"
         >
           Back
         </button>
         <button
           type="button"
           onClick={onStartSearching}
-          className="flex-[2] cursor-pointer rounded-[16px] border-0 bg-[var(--pr)] p-[15px] text-center text-[16px] font-semibold text-[var(--pt)] transition-all duration-150 hover:opacity-95 active:scale-[0.97]"
+          className="vigil-press min-h-[46px] flex-[2] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-center text-[15px] font-semibold text-[var(--pt)] hover:opacity-90"
         >
           Start searching
         </button>

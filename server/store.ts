@@ -150,6 +150,20 @@ export interface AutomationJobReport {
   error?: string;
 }
 
+export interface AutomationJobProgressLogEntry {
+  at: string;
+  message: string;
+}
+
+export interface AutomationJobProgress {
+  stage: string;
+  stepIndex: number;
+  totalSteps: number;
+  detail: string;
+  updatedAt: string;
+  log: AutomationJobProgressLogEntry[];
+}
+
 export interface AutomationJob {
   id: string;
   opportunityId: string;
@@ -164,6 +178,7 @@ export interface AutomationJob {
   updatedAt: string;
   dispatchedAt?: string;
   notified?: boolean;
+  progress?: AutomationJobProgress;
   payload: {
     profile: Record<string, string | undefined>;
     extra: Array<{ label: string; value: string }>;

@@ -229,6 +229,7 @@ export function ProfileView({
   const [editingEssayId, setEditingEssayId] = useState<string | null>(null);
   const [essayTitle, setEssayTitle] = useState('');
   const [essayBody, setEssayBody] = useState('');
+  const [expandedEssays, setExpandedEssays] = useState<Record<string, boolean>>({});
 
   // Vault: Referees
   const [showRefForm, setShowRefForm] = useState(false);
@@ -544,17 +545,17 @@ export function ProfileView({
                       placeholder={field.placeholder || ''}
                     />
                     {fieldVariants.length > 0 && (
-                      <div className="mt-[6px] flex flex-col divide-y divide-[var(--bd)] rounded-[10px] border border-[var(--bd)] bg-[var(--bg)] px-[10px]">
+                      <div className="mt-[6px] flex flex-col divide-y divide-[var(--bd)] rounded-[10px] border border-[var(--bd)] bg-[var(--bg)]/60 px-[12px]">
                         {fieldVariants.map((variant) => (
                           <div
                             key={variant.id}
-                            className="flex min-h-[38px] items-center justify-between gap-[8px] py-[6px]"
+                            className="flex items-start justify-between gap-[10px] py-[8px]"
                           >
                             <div className="min-w-0 flex-1">
-                              <span className="mr-[6px] text-[12px] font-semibold text-[var(--mu)]">
+                              <span className="block text-[11.5px] font-semibold text-[var(--mu)]">
                                 {variant.label}
                               </span>
-                              <span className="truncate text-[13px] text-[var(--tx)]">
+                              <span className="mt-[1px] block text-[13px] leading-[1.42] text-[var(--tx)] [overflow-wrap:anywhere]">
                                 {variant.value}
                               </span>
                             </div>
@@ -562,9 +563,9 @@ export function ProfileView({
                               type="button"
                               aria-label={`Remove ${variant.label}`}
                               onClick={() => onDeleteVariant(variant.id)}
-                              className="flex h-[26px] w-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--rd)]"
+                              className="flex h-[28px] w-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--rd)]"
                             >
-                              <Trash2 className="h-[12.5px] w-[12.5px]" />
+                              <Trash2 className="h-[13px] w-[13px]" />
                             </button>
                           </div>
                         ))}
@@ -756,45 +757,67 @@ export function ProfileView({
               </p>
             ) : (
               <div className="flex flex-col divide-y divide-[var(--bd)]">
-                {state.essays.map((essay) => (
-                  <div key={essay.id} className="py-[12px] first:pt-0 last:pb-0">
-                    <div className="mb-[4px] flex items-center justify-between gap-[8px]">
-                      <b className="truncate text-[14.5px] font-semibold text-[var(--tx)]">
-                        {essay.title}
-                      </b>
-                      <div className="flex shrink-0 items-center gap-[4px]">
-                        <CopyButton
-                          value={essay.body}
-                          onError={() => onNotify('Copy blocked. Select text manually.')}
-                        />
-                        <button
-                          type="button"
-                          aria-label={`Edit ${essay.title}`}
-                          onClick={() => {
-                            setEditingEssayId(essay.id);
-                            setEssayTitle(essay.title);
-                            setEssayBody(essay.body);
-                            setShowEssayForm(true);
-                          }}
-                          className="flex h-[32px] w-[32px] cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
-                        >
-                          <Pencil className="h-[14px] w-[14px]" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Remove ${essay.title}`}
-                          onClick={() => onDeleteEssay(essay.id)}
-                          className="flex h-[32px] w-[32px] cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--rd)]"
-                        >
-                          <Trash2 className="h-[14px] w-[14px]" />
-                        </button>
+                {state.essays.map((essay) => {
+                  const isLong = essay.body.length > 220;
+                  const isExpanded = Boolean(expandedEssays[essay.id]);
+                  return (
+                    <div key={essay.id} className="py-[14px] first:pt-0 last:pb-0">
+                      <div className="mb-[5px] flex items-start justify-between gap-[8px]">
+                        <b className="min-w-0 flex-1 pt-[2px] text-[14.5px] font-semibold leading-[1.35] text-[var(--tx)] [overflow-wrap:anywhere]">
+                          {essay.title}
+                        </b>
+                        <div className="flex shrink-0 items-center gap-[4px]">
+                          <CopyButton
+                            value={essay.body}
+                            onError={() => onNotify('Copy blocked. Select text manually.')}
+                          />
+                          <button
+                            type="button"
+                            aria-label={`Edit ${essay.title}`}
+                            onClick={() => {
+                              setEditingEssayId(essay.id);
+                              setEssayTitle(essay.title);
+                              setEssayBody(essay.body);
+                              setShowEssayForm(true);
+                            }}
+                            className="flex h-[32px] w-[32px] cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+                          >
+                            <Pencil className="h-[14px] w-[14px]" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${essay.title}`}
+                            onClick={() => onDeleteEssay(essay.id)}
+                            className="flex h-[32px] w-[32px] cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--rd)]"
+                          >
+                            <Trash2 className="h-[14px] w-[14px]" />
+                          </button>
+                        </div>
                       </div>
+                      <p
+                        className={`m-0 max-w-[65ch] whitespace-pre-wrap text-[13.5px] leading-[1.58] text-[var(--mu)] [overflow-wrap:anywhere] ${
+                          isLong && !isExpanded ? 'line-clamp-3' : ''
+                        }`}
+                      >
+                        {essay.body}
+                      </p>
+                      {isLong && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedEssays((prev) => ({
+                              ...prev,
+                              [essay.id]: !isExpanded,
+                            }))
+                          }
+                          className="mt-[5px] cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-semibold text-[var(--pr)] hover:underline"
+                        >
+                          {isExpanded ? 'Show less' : 'Show more'}
+                        </button>
+                      )}
                     </div>
-                    <p className="m-0 whitespace-pre-wrap text-[13.5px] leading-[1.5] text-[var(--mu)] [overflow-wrap:anywhere]">
-                      {essay.body}
-                    </p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1048,7 +1071,7 @@ export function ProfileView({
 
             <div className={`flex flex-col gap-[10px] ${state.docs.length > 0 ? 'border-t border-[var(--bd)] pt-[14px]' : ''}`}>
               <label className="block text-[12.5px] font-medium text-[var(--mu)]">
-                Upload PDF, DOC, DOCX, TXT, or image (max 8 MB)
+                Upload PDF, DOC, DOCX, TXT, or image (max 8 MB) — saved on this device and auto-synced before each run.
               </label>
               <ClearableInput
                 value={docName}
@@ -1146,11 +1169,15 @@ export function ProfileView({
                               : 'Queue'}
                         </button>
                       </div>
-                      {job.report?.summary && (
-                        <p className="m-0 mt-[5px] text-[13px] text-[var(--mu)]">
+                      {job.status === 'running' && job.progress?.detail ? (
+                        <p className="m-0 mt-[5px] text-[13px] text-[var(--tx)] [overflow-wrap:anywhere]">
+                          {job.progress.detail}
+                        </p>
+                      ) : job.report?.summary ? (
+                        <p className="m-0 mt-[5px] text-[13px] text-[var(--mu)] [overflow-wrap:anywhere]">
                           {job.report.summary}
                         </p>
-                      )}
+                      ) : null}
                       <div className="mt-[6px] flex flex-wrap items-center gap-[12px]">
                         {job.report?.artifactRunUrl &&
                           isSafeHttpsUrl(job.report.artifactRunUrl) && (
@@ -1529,18 +1556,6 @@ export function ProfileView({
                       {notificationDelivery?.emailConfigured ? 'Connected' : 'Not set'}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between gap-[10px]">
-                    <span className="text-[var(--tx)]">Webhook</span>
-                    <span
-                      className={
-                        notificationDelivery?.webhookConfigured
-                          ? 'font-medium text-[var(--pr)]'
-                          : 'text-[var(--mu)]'
-                      }
-                    >
-                      {notificationDelivery?.webhookConfigured ? 'Connected' : 'Not set'}
-                    </span>
-                  </div>
                 </div>
                 {typeof navigator !== 'undefined' &&
                   /iphone|ipad|ipod/i.test(navigator.userAgent) &&
@@ -1657,7 +1672,7 @@ export function ProfileView({
                     <span className="tabular-nums text-[13px] text-[var(--mu)]">
                       {meta}
                     </span>
-                    <ChevronRight className="h-[15px] w-[15px] text-[var(--mu)]/55 transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
+                    <ChevronRight className="h-[15px] w-[15px] text-[var(--mu)] transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
                   </div>
                 </button>
               ))}
@@ -1671,7 +1686,7 @@ export function ProfileView({
             <button
               type="button"
               onClick={onOpenInbox}
-              className="group flex min-h-[54px] w-full cursor-pointer items-center justify-between gap-[12px] border-0 bg-transparent px-[16px] py-[12px] text-left transition-colors duration-150 hover:bg-[var(--s2)]/65"
+              className="group flex min-h-[54px] w-full cursor-pointer items-center justify-between gap-[12px] border-0 bg-transparent px-[16px] py-[12px] text-left transition-colors duration-150 hover:bg-[var(--s2)]/55"
             >
               <div className="flex min-w-0 items-center gap-[12px]">
                 <Bell className="h-[16px] w-[16px] shrink-0 text-[var(--mu)] transition-colors group-hover:text-[var(--pr)]" strokeWidth={1.9} />
@@ -1687,7 +1702,7 @@ export function ProfileView({
                 >
                   {unreadCount > 0 ? `${unreadCount} unread` : 'All read'}
                 </span>
-                <ChevronRight className="h-[15px] w-[15px] text-[var(--mu)]/55 transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
+                <ChevronRight className="h-[15px] w-[15px] text-[var(--mu)] transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
               </div>
             </button>
           </div>

@@ -31,9 +31,13 @@ jobs:
         env:
           VIGIL_API_URL: ${{ secrets.VIGIL_API_URL }}
           VIGIL_AUTOMATION_SECRET: ${{ secrets.VIGIL_AUTOMATION_SECRET }}
+          JOB_ID: ${{ github.event.inputs.job_id }}
         run: |
           if [ -z "$VIGIL_API_URL" ] || [ -z "$VIGIL_AUTOMATION_SECRET" ]; then
-            echo "Set VIGIL_API_URL and VIGIL_AUTOMATION_SECRET in GitHub Actions secrets to enable scheduled Playwright runs."
+            echo "::error::Set VIGIL_API_URL and VIGIL_AUTOMATION_SECRET in GitHub Actions secrets to enable Playwright runs."
+            if [ -n "$JOB_ID" ]; then
+              exit 1
+            fi
             exit 0
           fi
           npm install --no-save playwright
@@ -50,6 +54,25 @@ jobs:
             exit 0
           fi
           node scripts/playwright-scheduled-runner.mjs --mode=cloud
+
+      - name: Report failure back to Vigil
+        if: failure() && github.event.inputs.job_id != ''
+        env:
+          VIGIL_API_URL: ${{ secrets.VIGIL_API_URL }}
+          VIGIL_AUTOMATION_SECRET: ${{ secrets.VIGIL_AUTOMATION_SECRET }}
+          JOB_ID: ${{ github.event.inputs.job_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$VIGIL_API_URL" ] || [ -z "$VIGIL_AUTOMATION_SECRET" ]; then
+            exit 0
+          fi
+          BASE_URL="${VIGIL_API_URL%/}"
+          PAYLOAD=$(node -e "console.log(JSON.stringify({jobId:process.env.JOB_ID,status:'error',report:{filledCount:0,filledFields:[],uploadedFiles:[],manualItems:[],requiresLogin:false,hasCaptcha:false,portalOpen:false,summary:'The GitHub Actions browser runner failed before finishing. Open the run logs to see the exact error.',error:'Workflow step failed before completing.',artifactRunUrl:process.env.RUN_URL}}))")
+          curl -fsS --retry 2 --retry-delay 2 --max-time 20 \
+            -X POST "${BASE_URL}/api/automation/callback" \
+            -H "Authorization: Bearer ${VIGIL_AUTOMATION_SECRET}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" || true
 
       - name: Upload review screenshots and reports
         if: always()

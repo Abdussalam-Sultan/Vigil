@@ -212,7 +212,6 @@ export interface NotificationDeliveryStatus {
   inApp: true;
   webPushConfigured?: boolean;
   webPushSubscriptions?: number;
-  webhookConfigured: boolean;
   emailConfigured: boolean;
   emailProvider?: 'brevo' | null;
 }
@@ -283,6 +282,20 @@ export interface AutomationJobReport {
   error?: string;
 }
 
+export interface AutomationJobProgressLogEntry {
+  at: string;
+  message: string;
+}
+
+export interface AutomationJobProgress {
+  stage: string;
+  stepIndex: number;
+  totalSteps: number;
+  detail: string;
+  updatedAt: string;
+  log: AutomationJobProgressLogEntry[];
+}
+
 export interface AutomationJobSummary {
   id: string;
   opportunityId: string;
@@ -296,6 +309,7 @@ export interface AutomationJobSummary {
   createdAt: string;
   updatedAt: string;
   dispatchedAt?: string;
+  progress?: AutomationJobProgress;
   report?: AutomationJobReport;
 }
 

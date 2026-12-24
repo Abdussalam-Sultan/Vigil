@@ -1,8 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
   ArrowUpRight,
   CalendarClock,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   Download,
   Loader2,
   Play,
@@ -52,7 +58,15 @@ function getFieldPlaceholder(req: RequirementField): string {
   return '';
 }
 
-type SheetTab = 'draft' | 'details' | 'schedule';
+type SheetTab = 'apply' | 'copy';
+
+const RUN_STAGES = [
+  'Sent',
+  'Browser',
+  'Scan',
+  'Fill',
+  'Review',
+] as const;
 
 interface ApplicationSheetProps {
   item: Opportunity | null;
@@ -99,12 +113,12 @@ function CopyFieldRow({
 }) {
   if (!value) return null;
   return (
-    <div className="rounded-[14px] bg-[var(--bg)] px-[14px] py-[12px]">
-      <div className="mb-[4px] flex items-center justify-between gap-[8px] text-[12px] font-medium text-[var(--mu)]">
-        <span className="truncate">{label}</span>
+    <div className="py-[12px] first:pt-0 last:pb-0">
+      <div className="mb-[4px] flex items-center justify-between gap-[10px] text-[12px] font-medium text-[var(--mu)]">
+        <span className="min-w-0 leading-[1.35] [overflow-wrap:anywhere]">{label}</span>
         <CopyButton value={value} onError={onCopyError} />
       </div>
-      <div className="whitespace-pre-wrap text-[14.5px] leading-[1.45] text-[var(--tx)] [overflow-wrap:anywhere]">
+      <div className="max-w-[65ch] whitespace-pre-wrap text-[14px] leading-[1.58] text-[var(--tx)] [overflow-wrap:anywhere]">
         {value}
       </div>
     </div>
@@ -130,15 +144,21 @@ function defaultScheduleDate(deadline?: string): Date {
   return tomorrow;
 }
 
-const JOB_STATUS_LABELS: Record<AutomationJobSummary['status'], string> = {
-  scheduled: 'Scheduled',
-  running: 'Running…',
-  ready_for_review: 'Review ready',
-  action_needed: 'Action needed',
-  completed: 'Done',
-  cancelled: 'Cancelled',
-  error: 'Failed',
-};
+function formatElapsed(startIso: string | undefined, nowMs: number): string {
+  if (!startIso) return '';
+  const startMs = new Date(startIso).getTime();
+  if (Number.isNaN(startMs)) return '';
+  const totalSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return min > 0 ? `${min}m ${String(sec).padStart(2, '0')}s` : `${sec}s`;
+}
+
+function formatShortTime(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
 
 export function ApplicationSheet({
   item,
@@ -167,7 +187,7 @@ export function ApplicationSheet({
   onNotify,
 }: ApplicationSheetProps) {
   const [closing, setClosing] = useState(false);
-  const [activeTab, setActiveTab] = useState<SheetTab>('draft');
+  const [activeTab, setActiveTab] = useState<SheetTab>('apply');
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [files, setFiles] = useState<Record<string, File>>({});
   const [extraLabel, setExtraLabel] = useState('');
@@ -176,8 +196,12 @@ export function ApplicationSheet({
   const [scheduleInput, setScheduleInput] = useState('');
   const [scheduleMode, setScheduleMode] = useState<AutomationMode>('fill_and_review');
   const [scheduleBusy, setScheduleBusy] = useState(false);
+  const [showScheduleEditor, setShowScheduleEditor] = useState(false);
+  const [showActivityLog, setShowActivityLog] = useState(false);
+  const [showVariantPanel, setShowVariantPanel] = useState(false);
   const [inspectBusy, setInspectBusy] = useState(false);
   const [customEntryKeys, setCustomEntryKeys] = useState<Record<string, boolean>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     setAnswers({});
@@ -187,8 +211,11 @@ export function ApplicationSheet({
     setSaveToProfile(true);
     setClosing(false);
     setScheduleBusy(false);
+    setShowScheduleEditor(false);
+    setShowActivityLog(false);
+    setShowVariantPanel(false);
     setCustomEntryKeys({});
-    setActiveTab('draft');
+    setActiveTab('apply');
   }, [item?.id]);
 
   useEffect(() => {
@@ -200,6 +227,15 @@ export function ApplicationSheet({
     );
     setScheduleMode(scheduledJob?.mode || 'fill_and_review');
   }, [item?.id, scheduledJob?.id, scheduledJob?.scheduledFor]);
+
+  // Smooth elapsed timer while a browser run is active
+  const isJobRunning = scheduledJob?.status === 'running';
+  useEffect(() => {
+    if (!isJobRunning) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isJobRunning]);
 
   useEffect(() => {
     if (!item) return;
@@ -236,6 +272,7 @@ export function ApplicationSheet({
   const isReadyOrDone = item.st === 'ready' || item.st === 'done';
   const pack = item.pack || { statement: '', answers: [], checklist: [] };
   const resolvedProfile = resolveProfileForItem(state, item);
+  const hasActiveJob = Boolean(scheduledJob && scheduledJob.status !== 'cancelled');
 
   // Build list of fields/docs where user has 2+ saved options to choose from for THIS application
   const candidateKeys = Array.from(
@@ -275,59 +312,96 @@ export function ApplicationSheet({
     })
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
-  const renderVariantPickers = () => {
-    if (multiOptionFields.length === 0 && multiDocReqs.length === 0) return null;
+  const totalVariants = multiOptionFields.length + multiDocReqs.length;
+
+  const renderVariantPickers = (collapsible = false) => {
+    if (totalVariants === 0) return null;
+    const controls = (
+      <div className="flex flex-col gap-[10px]">
+        {multiOptionFields.map(({ key, label, choices }) => {
+          const activeVal = item.ans?.[key]?.trim() || choices[0].value;
+          const matchedValue = choices.some((c) => c.value === activeVal)
+            ? activeVal
+            : choices[0].value;
+          return (
+            <div key={key}>
+              <label className="mb-[4px] block text-[12px] font-medium text-[var(--mu)]">
+                {label}
+              </label>
+              <CustomSelect
+                value={matchedValue}
+                onChange={(val) => onSelectFieldChoice(item.id, key, String(val))}
+                ariaLabel={`Choose ${label} for this application`}
+                options={choices.map((c) => ({
+                  value: c.value,
+                  label: `${c.label} · ${c.value}`,
+                }))}
+              />
+            </div>
+          );
+        })}
+        {multiDocReqs.map(({ req, docs }) => {
+          const activeDocId = item.docChoices?.[req.k] || docs[0].id;
+          const matchedDocId = docs.some((d) => d.id === activeDocId)
+            ? activeDocId
+            : docs[0].id;
+          return (
+            <div key={`doc-${req.k}`}>
+              <label className="mb-[4px] block text-[12px] font-medium text-[var(--mu)]">
+                {req.l}
+              </label>
+              <CustomSelect
+                value={matchedDocId}
+                onChange={(val) => onSelectDocChoice(item.id, req.k, String(val))}
+                ariaLabel={`Choose ${req.l} file for this application`}
+                options={docs.map((d) => ({
+                  value: d.id,
+                  label: `${d.l} (${d.n})`,
+                }))}
+              />
+            </div>
+          );
+        })}
+      </div>
+    );
+
+    if (!collapsible) {
+      return (
+        <div className="rounded-[12px] border border-[var(--bd)] bg-[var(--bg)]/60 p-[14px]">
+          <div className="mb-[10px] text-[12px] font-semibold text-[var(--mu)]">
+            Use for this application
+          </div>
+          {controls}
+        </div>
+      );
+    }
+
     return (
-      <div className="mb-[14px] rounded-[14px] bg-[var(--bg)] p-[13px]">
-        <div className="mb-[10px] text-[12px] font-semibold text-[var(--mu)]">
-          Use for this application
-        </div>
-        <div className="flex flex-col gap-[10px]">
-          {multiOptionFields.map(({ key, label, choices }) => {
-            const activeVal = item.ans?.[key]?.trim() || choices[0].value;
-            const matchedValue = choices.some((c) => c.value === activeVal)
-              ? activeVal
-              : choices[0].value;
-            return (
-              <div key={key}>
-                <label className="mb-[4px] block text-[12px] font-medium text-[var(--mu)]">
-                  {label}
-                </label>
-                <CustomSelect
-                  value={matchedValue}
-                  onChange={(val) => onSelectFieldChoice(item.id, key, String(val))}
-                  ariaLabel={`Choose ${label} for this application`}
-                  options={choices.map((c) => ({
-                    value: c.value,
-                    label: `${c.label} · ${c.value}`,
-                  }))}
-                />
-              </div>
-            );
-          })}
-          {multiDocReqs.map(({ req, docs }) => {
-            const activeDocId = item.docChoices?.[req.k] || docs[0].id;
-            const matchedDocId = docs.some((d) => d.id === activeDocId)
-              ? activeDocId
-              : docs[0].id;
-            return (
-              <div key={`doc-${req.k}`}>
-                <label className="mb-[4px] block text-[12px] font-medium text-[var(--mu)]">
-                  {req.l}
-                </label>
-                <CustomSelect
-                  value={matchedDocId}
-                  onChange={(val) => onSelectDocChoice(item.id, req.k, String(val))}
-                  ariaLabel={`Choose ${req.l} file for this application`}
-                  options={docs.map((d) => ({
-                    value: d.id,
-                    label: `${d.l} (${d.n})`,
-                  }))}
-                />
-              </div>
-            );
-          })}
-        </div>
+      <div className="rounded-[12px] border border-[var(--bd)] bg-[var(--s)]">
+        <button
+          type="button"
+          onClick={() => setShowVariantPanel((v) => !v)}
+          className="flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-[10px] border-0 bg-transparent px-[14px] py-[10px] text-left"
+        >
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-[var(--tx)]">
+              Profile values for this application
+            </div>
+            <div className="text-[12px] text-[var(--mu)]">
+              {totalVariants} field{totalVariants === 1 ? '' : 's'} with multiple saved options
+            </div>
+          </div>
+          {showVariantPanel ? (
+            <ChevronUp className="h-[16px] w-[16px] shrink-0 text-[var(--mu)]" />
+          ) : (
+            <ChevronDown className="h-[16px] w-[16px] shrink-0 text-[var(--mu)]" />
+          )}
+        </button>
+        {showVariantPanel && (
+          <div className="border-t border-[var(--bd)] px-[14px] pt-[12px] pb-[14px]">
+            {controls}
+          </div>
+        )}
       </div>
     );
   };
@@ -471,15 +545,491 @@ export function ApplicationSheet({
       : []),
   ];
 
+  const renderAutomationCard = () => {
+    const job = hasActiveJob ? scheduledJob : null;
+    const status = job?.status;
+    const progressLog = job?.progress?.log || [];
+    const currentStepIdx =
+      status === 'ready_for_review' || status === 'action_needed' || status === 'completed'
+        ? 5
+        : status === 'running'
+          ? Math.max(1, job?.progress?.stepIndex || 1)
+          : status === 'scheduled'
+            ? 0
+            : 0;
+    const elapsed = status === 'running'
+      ? formatElapsed(job?.dispatchedAt || job?.updatedAt, nowMs)
+      : '';
+
+    const statusIcon =
+      status === 'running' ? (
+        <Loader2 className="h-[16px] w-[16px] shrink-0 animate-spin text-[var(--pr)]" />
+      ) : status === 'ready_for_review' || status === 'completed' ? (
+        <CheckCircle2 className="h-[16px] w-[16px] shrink-0 text-[var(--pr)]" />
+      ) : status === 'action_needed' ? (
+        <AlertTriangle className="h-[16px] w-[16px] shrink-0 text-[var(--warn-tx)]" />
+      ) : status === 'error' ? (
+        <AlertCircle className="h-[16px] w-[16px] shrink-0 text-[var(--rd)]" />
+      ) : status === 'scheduled' ? (
+        <Clock className="h-[16px] w-[16px] shrink-0 text-[var(--mu)]" />
+      ) : (
+        <Play className="h-[15px] w-[15px] shrink-0 text-[var(--pr)]" />
+      );
+
+    const headingText = !job
+      ? 'Auto-fill on the portal'
+      : status === 'running'
+        ? 'Filling your application…'
+        : status === 'ready_for_review'
+          ? `Filled ${job.report?.filledCount || 0} field${job.report?.filledCount === 1 ? '' : 's'} — ready to submit`
+          : status === 'action_needed'
+            ? 'Needs your check on the portal'
+            : status === 'error'
+              ? 'Auto-fill did not finish'
+              : status === 'completed'
+                ? 'Marked as submitted'
+                : `Scheduled · ${new Date(job.scheduledFor).toLocaleString([], {
+                    weekday: 'short',
+                    month: 'short',
+                    day: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}`;
+
+    const detailLine = !job
+      ? 'Opens the official portal, fills matching answers, attaches your files, saves a screenshot, and pauses right before Submit.'
+      : status === 'running'
+        ? job.progress?.detail || 'Waiting for the cloud browser to start…'
+        : job.report?.summary ||
+          (status === 'scheduled'
+            ? 'Runs automatically at the scheduled time and notifies you when done.'
+            : 'We’ll alert you as soon as this finishes or needs help.');
+
+    return (
+      <div
+        className={`rounded-[14px] border p-[15px] ${
+          status === 'error'
+            ? 'border-[var(--rd)]/35 bg-[var(--rd)]/[0.04]'
+            : status === 'action_needed'
+              ? 'border-[var(--warn-bd)] bg-[var(--warn-bg)]/50'
+              : 'border-[var(--bd)] bg-[var(--bg)]/60'
+        }`}
+      >
+        {/* Top status row */}
+        <div className="flex items-start justify-between gap-[10px]">
+          <div className="flex min-w-0 flex-1 items-start gap-[9px]">
+            <span className="mt-[2px] flex shrink-0 items-center">{statusIcon}</span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center justify-between gap-x-[8px] gap-y-[2px]">
+                <h3 className="m-0 text-[14px] font-semibold leading-[1.35] text-[var(--tx)] [overflow-wrap:anywhere]">
+                  {headingText}
+                </h3>
+                {elapsed && (
+                  <span className="tabular-nums text-[12px] font-medium text-[var(--mu)]">
+                    {elapsed}
+                  </span>
+                )}
+              </div>
+              <p className="m-0 mt-[4px] text-[13px] leading-[1.48] text-[var(--mu)] [overflow-wrap:anywhere]">
+                {detailLine}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* 5-step progress track when running or finished */}
+        {job && (status === 'running' || status === 'ready_for_review' || status === 'action_needed' || status === 'error') && (
+          <div className="mt-[13px] grid grid-cols-5 gap-[5px]">
+            {RUN_STAGES.map((stageLabel, idx) => {
+              const stepNum = idx + 1;
+              const isReached = stepNum <= currentStepIdx;
+              const isFailedHere = status === 'error' && stepNum === currentStepIdx;
+              const isCurrentRunning = status === 'running' && stepNum === currentStepIdx;
+              return (
+                <div key={stageLabel}>
+                  <div
+                    className={`h-[4px] rounded-full transition-colors duration-300 ${
+                      isFailedHere
+                        ? 'bg-[var(--rd)]'
+                        : isReached
+                          ? isCurrentRunning
+                            ? 'bg-[var(--pr)]/70 animate-pulse'
+                            : 'bg-[var(--pr)]'
+                          : 'bg-[var(--bd)]'
+                    }`}
+                  />
+                  <span
+                    className={`mt-[4px] block truncate text-[10.5px] font-medium ${
+                      isFailedHere
+                        ? 'text-[var(--rd)]'
+                        : isReached
+                          ? 'text-[var(--tx)]'
+                          : 'text-[var(--mu)]'
+                    }`}
+                  >
+                    {stageLabel}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Calm honesty note when paused before Submit */}
+        {status === 'ready_for_review' && (
+          <p className="m-0 mt-[11px] rounded-[9px] border border-[var(--bd)] bg-[var(--s)] px-[11px] py-[8px] text-[12px] leading-[1.45] text-[var(--mu)]">
+            Paused right before <span className="font-semibold text-[var(--tx)]">Submit</span> for safety — open the portal, verify everything, and click Submit to receive your confirmation email.
+          </p>
+        )}
+
+        {/* Inline error detail */}
+        {status === 'error' && job?.report?.error && (
+          <p className="m-0 mt-[10px] rounded-[9px] border border-[var(--rd)]/25 bg-[var(--s)] px-[11px] py-[8px] text-[12px] leading-[1.45] text-[var(--rd)] [overflow-wrap:anywhere]">
+            {job.report.error}
+          </p>
+        )}
+
+        {/* Expandable live activity log */}
+        {progressLog.length > 0 && (
+          <div className="mt-[10px]">
+            <button
+              type="button"
+              onClick={() => setShowActivityLog((v) => !v)}
+              className="inline-flex cursor-pointer items-center gap-[4px] border-0 bg-transparent p-0 text-[12px] font-medium text-[var(--mu)] hover:text-[var(--tx)]"
+            >
+              {showActivityLog ? (
+                <ChevronUp className="h-[13px] w-[13px]" />
+              ) : (
+                <ChevronDown className="h-[13px] w-[13px]" />
+              )}
+              <span>
+                {showActivityLog ? 'Hide' : 'Show'} activity ({progressLog.length})
+              </span>
+            </button>
+            {showActivityLog && (
+              <div className="mt-[8px] flex flex-col gap-[6px] rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[11px] py-[9px]">
+                {progressLog.map((entry, idx) => (
+                  <div
+                    key={`${entry.at}-${idx}`}
+                    className="flex items-start justify-between gap-[10px] text-[12px] leading-[1.4]"
+                  >
+                    <span className="min-w-0 flex-1 text-[var(--tx)] [overflow-wrap:anywhere]">
+                      {entry.message}
+                    </span>
+                    <span className="tabular-nums shrink-0 text-[11px] text-[var(--mu)]">
+                      {formatShortTime(entry.at)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Inline Report Details (Filled fields / Files / Missing / Manual) */}
+        {(job?.report?.filledFields || []).length > 0 && (
+          <div className="mt-[12px] border-t border-[var(--bd)] pt-[11px]">
+            <div className="tabular-nums mb-[6px] text-[12px] font-semibold text-[var(--pr)]">
+              Filled ({job!.report!.filledFields.length})
+            </div>
+            <ul className="m-0 grid list-none grid-cols-1 gap-x-[12px] gap-y-[4px] p-0 text-[12.5px] leading-[1.4] text-[var(--tx)] sm:grid-cols-2">
+              {job!.report!.filledFields.map((field, idx) => (
+                <li key={`${field}-${idx}`} className="flex items-start gap-[6px]">
+                  <Check
+                    className="mt-[2.5px] h-[12px] w-[12px] shrink-0 text-[var(--pr)]"
+                    strokeWidth={2.5}
+                  />
+                  <span className="[overflow-wrap:anywhere]">{field}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {(job?.report?.uploadedFiles || []).length > 0 && (
+          <div className="mt-[11px] border-t border-[var(--bd)] pt-[10px]">
+            <div className="tabular-nums mb-[5px] text-[12px] font-semibold text-[var(--pr)]">
+              Attached ({job!.report!.uploadedFiles!.length})
+            </div>
+            <ul className="m-0 flex list-none flex-col gap-[4px] p-0 text-[12.5px] leading-[1.4] text-[var(--tx)]">
+              {job!.report!.uploadedFiles!.map((fileLabel, idx) => (
+                <li key={`${fileLabel}-${idx}`} className="flex items-start gap-[6px]">
+                  <Check
+                    className="mt-[2.5px] h-[12px] w-[12px] shrink-0 text-[var(--pr)]"
+                    strokeWidth={2.5}
+                  />
+                  <span className="[overflow-wrap:anywhere]">{fileLabel}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {(job?.report?.missingRequiredFields || []).length > 0 && (
+          <div className="mt-[11px] border-t border-[var(--bd)] pt-[10px]">
+            <div className="mb-[5px] flex items-center justify-between gap-[8px]">
+              <span className="tabular-nums text-[12px] font-semibold text-[var(--warn-tx)]">
+                Missing required ({job!.report!.missingRequiredFields!.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => onReopenDetails(item.id)}
+                className="cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold text-[var(--pr)] hover:underline"
+              >
+                Answer them
+              </button>
+            </div>
+            <ul className="m-0 flex list-none flex-col gap-[3px] p-0 text-[12.5px] text-[var(--mu)]">
+              {job!.report!.missingRequiredFields!.slice(0, 6).map((f) => (
+                <li key={f.k} className="[overflow-wrap:anywhere]">
+                  • {f.l}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {(job?.report?.manualItems || []).length > 0 && (
+          <div className="mt-[11px] border-t border-[var(--bd)] pt-[10px]">
+            <div className="mb-[4px] text-[12px] font-semibold text-[var(--mu)]">
+              Left for you to finish
+            </div>
+            <ul className="m-0 flex list-none flex-col gap-[3px] p-0 text-[12.5px] text-[var(--mu)]">
+              {job!.report!.manualItems.slice(0, 6).map((manual, idx) => (
+                <li key={`${manual}-${idx}`} className="[overflow-wrap:anywhere]">
+                  • {manual}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Primary Action Row */}
+        {item.st === 'ready' && (
+          <div className="mt-[13px] flex flex-wrap items-center gap-[8px]">
+            {(job?.report?.missingRequiredFields || []).length > 0 && (
+              <button
+                type="button"
+                onClick={() => onReopenDetails(item.id)}
+                className="vigil-press inline-flex min-h-[38px] cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[10px] border border-[var(--warn-bd)] bg-[var(--warn-bg)] px-[13px] text-[12.5px] font-semibold text-[var(--warn-tx)]"
+              >
+                Answer {job!.report!.missingRequiredFields!.length} missing
+              </button>
+            )}
+
+            {status === 'scheduled' ? (
+              <button
+                type="button"
+                disabled={scheduleBusy}
+                onClick={async () => {
+                  setScheduleBusy(true);
+                  try {
+                    await onDispatchJob(job!.id);
+                  } finally {
+                    setScheduleBusy(false);
+                  }
+                }}
+                className="vigil-press inline-flex min-h-[38px] cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[10px] border-0 bg-[var(--pr)] px-[13px] text-[12.5px] font-semibold text-[var(--pt)] disabled:opacity-50"
+              >
+                <Play className="h-[12px] w-[12px]" />
+                {githubDispatchConfigured ? 'Run now' : 'Queue next'}
+              </button>
+            ) : (
+              status !== 'running' && (
+                <button
+                  type="button"
+                  disabled={scheduleBusy}
+                  onClick={async () => {
+                    setScheduleBusy(true);
+                    try {
+                      await onRunAutomationNow(item);
+                    } finally {
+                      setScheduleBusy(false);
+                    }
+                  }}
+                  className="vigil-press inline-flex min-h-[38px] cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[10px] border-0 bg-[var(--pr)] px-[13px] text-[12.5px] font-semibold text-[var(--pt)] disabled:opacity-50"
+                >
+                  <Play className="h-[12px] w-[12px]" />
+                  {status === 'error'
+                    ? 'Retry'
+                    : status === 'ready_for_review'
+                      ? 'Run again'
+                      : 'Fill form now'}
+                </button>
+              )
+            )}
+
+            {job?.report?.artifactRunUrl &&
+              isSafeHttpsUrl(job.report.artifactRunUrl) && (
+                <a
+                  href={job.report.artifactRunUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[38px] items-center whitespace-nowrap rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[12px] text-[12.5px] font-semibold text-[var(--tx)] no-underline hover:bg-[var(--s2)]"
+                >
+                  {status === 'error' ? 'Run logs' : 'Screenshot'}
+                </a>
+              )}
+
+            {job?.report?.finalUrl && isSafeHttpsUrl(job.report.finalUrl) && (
+              <a
+                href={job.report.finalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[38px] items-center gap-[4px] whitespace-nowrap rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[12px] text-[12.5px] font-semibold text-[var(--tx)] no-underline hover:bg-[var(--s2)]"
+              >
+                Open form
+                <ArrowUpRight className="h-[13px] w-[13px]" />
+              </a>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowScheduleEditor((v) => !v)}
+              className={`vigil-press inline-flex min-h-[38px] cursor-pointer items-center gap-[5px] whitespace-nowrap rounded-[10px] border px-[12px] text-[12.5px] font-semibold ${
+                showScheduleEditor
+                  ? 'border-[var(--pr)]/40 bg-[var(--pl)] text-[var(--pr)]'
+                  : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:bg-[var(--s2)]'
+              }`}
+            >
+              <CalendarClock className="h-[13px] w-[13px]" />
+              Schedule
+            </button>
+
+            {job && status !== 'completed' && (
+              <button
+                type="button"
+                disabled={scheduleBusy}
+                onClick={async () => {
+                  setScheduleBusy(true);
+                  try {
+                    await onCancelJob(job.id);
+                  } finally {
+                    setScheduleBusy(false);
+                  }
+                }}
+                className="min-h-[38px] cursor-pointer whitespace-nowrap rounded-[10px] border-0 bg-transparent px-[8px] text-[12.5px] font-medium text-[var(--mu)] hover:text-[var(--rd)] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Inline collapsible scheduler — no awkward separate tab */}
+        {showScheduleEditor && item.st === 'ready' && (
+          <div className="mt-[13px] flex flex-col gap-[12px] border-t border-[var(--bd)] pt-[13px]">
+            <label className="flex cursor-pointer items-center justify-between gap-[12px]">
+              <span className="min-w-0">
+                <span className="block text-[13px] font-semibold text-[var(--tx)]">
+                  Auto-fill when drafts finish
+                </span>
+                <span className="block text-[12px] text-[var(--mu)]">
+                  Start automatically once details are complete
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={autoRunWhenReady}
+                onChange={(e) => onToggleAutoRun(e.target.checked)}
+                className="h-[18px] w-[18px] shrink-0 cursor-pointer accent-[var(--pr)]"
+              />
+            </label>
+
+            <div>
+              <div className="mb-[6px] text-[12px] font-semibold text-[var(--mu)]">
+                Quick pick
+              </div>
+              <div className="grid grid-cols-2 gap-[7px]">
+                {presetOptions.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setScheduleInput(toLocalDateTimeValue(preset.getDate()))}
+                    className="vigil-press min-h-[38px] cursor-pointer rounded-[9px] border border-[var(--bd)] bg-[var(--s)] px-[10px] text-[12.5px] font-medium text-[var(--tx)] hover:border-[var(--pr)]"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-[4px] block text-[12px] font-semibold text-[var(--mu)]">
+                Exact date &amp; time
+              </label>
+              <input
+                type="datetime-local"
+                value={scheduleInput}
+                onChange={(e) => setScheduleInput(e.target.value)}
+                aria-label="Choose date and time for automated run"
+                className="vigil-input"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-[4px] rounded-[10px] border border-[var(--bd)] bg-[var(--s)] p-[3px]">
+              {(
+                [
+                  ['fill_and_review', 'Fill & pause'],
+                  ['scan_fields', 'Scan fields'],
+                  ['preflight_check', 'Check live'],
+                ] as const
+              ).map(([modeKey, label]) => (
+                <button
+                  key={modeKey}
+                  type="button"
+                  onClick={() => setScheduleMode(modeKey)}
+                  className={`min-h-[34px] cursor-pointer rounded-[7px] border-0 px-[6px] text-[12px] font-semibold whitespace-nowrap transition-all ${
+                    scheduleMode === modeKey
+                      ? 'bg-[var(--pl)] text-[var(--pr)]'
+                      : 'bg-transparent text-[var(--mu)] hover:text-[var(--tx)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              disabled={scheduleBusy || !scheduleInput}
+              onClick={async () => {
+                const parsed = new Date(scheduleInput);
+                if (Number.isNaN(parsed.getTime())) {
+                  onNotify('Pick a valid date and time.');
+                  return;
+                }
+                setScheduleBusy(true);
+                try {
+                  await onScheduleJob(item, parsed.toISOString(), scheduleMode);
+                  setShowScheduleEditor(false);
+                } finally {
+                  setScheduleBusy(false);
+                }
+              }}
+              className="vigil-press inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-[7px] rounded-[10px] border-0 bg-[var(--pr)] px-[14px] text-[13.5px] font-semibold text-[var(--pt)] hover:opacity-90 disabled:opacity-50"
+            >
+              <CalendarClock className="h-[15px] w-[15px]" />
+              {scheduleBusy
+                ? 'Saving…'
+                : job
+                  ? 'Update schedule'
+                  : 'Save schedule'}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderBody = () => {
     if (item.st === 'need' || item.st === 'new') {
       return (
         <div>
-          {/* Live real-form inspection bar */}
           {isSafeHttpsUrl(item.url) && (
-            <div className="mb-[14px] rounded-[14px] bg-[var(--bg)] px-[13px] py-[11px]">
-              <div className="flex flex-wrap items-center justify-between gap-[8px]">
-                <span className="min-w-0 flex-1 text-[12.5px] leading-[1.4] text-[var(--mu)]">
+            <div className="mb-[16px] rounded-[12px] border border-[var(--bd)] bg-[var(--bg)]/60 px-[14px] py-[12px]">
+              <div className="flex flex-col gap-[10px] sm:flex-row sm:items-start sm:justify-between">
+                <span className="min-w-0 flex-1 text-[12.5px] leading-[1.48] text-[var(--mu)] [overflow-wrap:anywhere]">
                   {item.formNotice ||
                     (item.req.length > 0
                       ? 'Check the live form to pull its exact fields before drafting.'
@@ -497,7 +1047,7 @@ export function ApplicationSheet({
                         setInspectBusy(false);
                       }
                     }}
-                    className="inline-flex min-h-[34px] cursor-pointer items-center gap-[5px] rounded-[9px] border border-[var(--bd)] bg-[var(--s)] px-[10px] text-[12px] font-semibold text-[var(--tx)] disabled:opacity-50"
+                    className="vigil-press inline-flex min-h-[34px] cursor-pointer items-center gap-[5px] rounded-[9px] border border-[var(--bd)] bg-[var(--s)] px-[11px] text-[12px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)] disabled:opacity-50"
                   >
                     {inspectBusy ? (
                       <Loader2 className="h-[13px] w-[13px] animate-spin text-[var(--pr)]" />
@@ -520,7 +1070,7 @@ export function ApplicationSheet({
                           setScheduleBusy(false);
                         }
                       }}
-                      className="inline-flex min-h-[34px] cursor-pointer items-center gap-[5px] rounded-[9px] border-0 bg-[var(--pl)] px-[10px] text-[12px] font-semibold text-[var(--pr)] disabled:opacity-50"
+                      className="vigil-press inline-flex min-h-[34px] cursor-pointer items-center gap-[5px] rounded-[9px] border border-[var(--bd)] bg-[var(--pl)] px-[11px] text-[12px] font-semibold text-[var(--pr)] disabled:opacity-50"
                     >
                       <Play className="h-[12px] w-[12px]" />
                       In browser
@@ -542,7 +1092,7 @@ export function ApplicationSheet({
             </div>
           )}
 
-          <p className="mt-0 mb-[16px] text-[14.5px] leading-[1.5] text-[var(--mu)]">
+          <p className="mt-0 mb-[16px] max-w-[62ch] text-[13.5px] leading-[1.52] text-[var(--mu)]">
             {missing.length > 0
               ? `Add ${missing.length} detail${missing.length === 1 ? '' : 's'} so Vigil can prepare and auto-fill this application.`
               : item.req.length > 0
@@ -568,8 +1118,8 @@ export function ApplicationSheet({
                   : 'text';
               return (
                 <div key={req.k}>
-                  <label className="mb-[5px] flex items-center justify-between gap-[8px] text-[13px] font-medium text-[var(--mu)]">
-                    <span className="min-w-0 truncate">
+                  <label className="mb-[5px] flex items-start justify-between gap-[8px] text-[13px] font-medium leading-[1.38] text-[var(--mu)]">
+                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                       {req.l}
                       {req.required && (
                         <span className="ml-[3px] text-[var(--rd)]" aria-label="required">
@@ -578,12 +1128,12 @@ export function ApplicationSheet({
                       )}
                     </span>
                     {req.t === 'file' && (
-                      <span className="shrink-0 text-[11.5px] font-normal text-[var(--mu)]">
+                      <span className="shrink-0 pt-[1px] text-[11.5px] font-normal text-[var(--mu)]">
                         File upload
                       </span>
                     )}
                     {req.t === 'url' && (
-                      <span className="shrink-0 text-[11.5px] font-normal text-[var(--mu)]">
+                      <span className="shrink-0 pt-[1px] text-[11.5px] font-normal text-[var(--mu)]">
                         Link
                       </span>
                     )}
@@ -663,7 +1213,9 @@ export function ApplicationSheet({
                   ) : savedFieldChoices.length > 0 ? (
                     <div className="flex flex-col gap-[8px]">
                       <CustomSelect
-                        value={useCustomEntry ? '__custom__' : answers[req.k] || savedFieldChoices[0].value}
+                        value={
+                          useCustomEntry ? '__custom__' : answers[req.k] || savedFieldChoices[0].value
+                        }
                         onChange={(val) => {
                           const str = String(val);
                           if (str === '__custom__') {
@@ -712,10 +1264,10 @@ export function ApplicationSheet({
             })}
           </div>
 
-          <div className="mt-[14px]">{renderVariantPickers()}</div>
+          {totalVariants > 0 && <div className="mt-[16px]">{renderVariantPickers(false)}</div>}
 
           <details className="mt-[14px]">
-            <summary className="cursor-pointer py-[8px] text-[14px] font-semibold text-[var(--pr)]">
+            <summary className="cursor-pointer py-[8px] text-[13.5px] font-semibold text-[var(--pr)]">
               + Add another detail
             </summary>
             <div className="mt-[6px] flex flex-col gap-[8px]">
@@ -732,12 +1284,12 @@ export function ApplicationSheet({
             </div>
           </details>
 
-          <label className="mt-[16px] flex min-h-[44px] cursor-pointer items-center gap-[10px] text-[14px] font-medium text-[var(--tx)]">
+          <label className="mt-[14px] flex min-h-[44px] cursor-pointer items-center gap-[10px] text-[13.5px] font-medium text-[var(--tx)]">
             <input
               type="checkbox"
               checked={saveToProfile}
               onChange={(e) => setSaveToProfile(e.target.checked)}
-              className="h-[20px] w-[20px] cursor-pointer accent-[var(--pr)]"
+              className="h-[19px] w-[19px] cursor-pointer accent-[var(--pr)]"
             />
             <span>Save these to my profile for next time</span>
           </label>
@@ -749,7 +1301,7 @@ export function ApplicationSheet({
       const currentStep = item.stp ?? 0;
       return (
         <div className="py-[10px]">
-          <p className="mt-0 mb-[16px] text-[14.5px] text-[var(--mu)]">
+          <p className="mt-0 mb-[16px] text-[14px] leading-[1.5] text-[var(--mu)]">
             Drafting your tailored statement and checking every requirement.
           </p>
           <div className="flex flex-col gap-[4px]">
@@ -759,7 +1311,7 @@ export function ApplicationSheet({
               return (
                 <div
                   key={label}
-                  className={`flex items-center gap-[12px] py-[10px] text-[15px] transition-colors duration-300 ${
+                  className={`flex items-center gap-[12px] py-[10px] text-[14.5px] transition-colors duration-300 ${
                     isReached ? 'font-medium text-[var(--tx)]' : 'text-[var(--mu)]'
                   }`}
                 >
@@ -784,125 +1336,25 @@ export function ApplicationSheet({
     }
 
     if (isReadyOrDone) {
-      if (activeTab === 'draft') {
-        const hasActiveJob = Boolean(scheduledJob && scheduledJob.status !== 'cancelled');
+      if (activeTab === 'apply') {
         return (
-          <div className="flex flex-col gap-[14px]">
-            {/* One-tap Playwright auto-fill status bar right where users land */}
-            {item.st === 'ready' && (
-              <div className="rounded-[16px] bg-[var(--bg)] p-[13px]">
-                <div className="flex items-start justify-between gap-[10px]">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13.5px] font-semibold text-[var(--tx)]">
-                      {!hasActiveJob
-                        ? 'Auto-fill on the portal'
-                        : scheduledJob?.status === 'running'
-                          ? 'Playwright is filling this form…'
-                          : scheduledJob?.status === 'ready_for_review'
-                            ? `Filled ${scheduledJob.report?.filledCount || 0} field${scheduledJob.report?.filledCount === 1 ? '' : 's'} — review to submit`
-                            : scheduledJob?.status === 'action_needed'
-                              ? 'Portal needs your sign-in or check'
-                              : scheduledJob?.status === 'error'
-                                ? 'Playwright hit a snag'
-                                : scheduledJob?.status === 'completed'
-                                  ? 'Submitted'
-                                  : 'Queued to fill automatically'}
-                    </div>
-                    <p className="m-0 mt-[2px] text-[12.5px] leading-[1.4] text-[var(--mu)]">
-                      {scheduledJob?.report?.summary ||
-                        (hasActiveJob
-                          ? 'We’ll alert you as soon as this finishes or needs help.'
-                          : 'Opens the official form, fills matching answers, saves a screenshot, and pauses before Submit.')}
-                    </p>
-                  </div>
-                </div>
-                <div className="mt-[10px] flex flex-wrap gap-[8px]">
-                  {(scheduledJob?.report?.missingRequiredFields || []).length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onReopenDetails(item.id)}
-                      className="inline-flex min-h-[38px] cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[11px] border-0 bg-[var(--warn-bg)] px-[13px] py-[7px] text-[13px] font-semibold text-[var(--warn-tx)]"
-                    >
-                      Answer {scheduledJob!.report!.missingRequiredFields!.length} missing
-                    </button>
-                  )}
-                  {(!hasActiveJob ||
-                    scheduledJob?.status === 'error' ||
-                    scheduledJob?.status === 'action_needed') && (
-                    <button
-                      type="button"
-                      disabled={scheduleBusy}
-                      onClick={async () => {
-                        setScheduleBusy(true);
-                        try {
-                          await onRunAutomationNow(item);
-                        } finally {
-                          setScheduleBusy(false);
-                        }
-                      }}
-                      className="inline-flex min-h-[38px] cursor-pointer items-center gap-[6px] whitespace-nowrap rounded-[11px] border-0 bg-[var(--pr)] px-[13px] py-[7px] text-[13px] font-semibold text-[var(--pt)] disabled:opacity-50"
-                    >
-                      <Play className="h-[13px] w-[13px]" />
-                      {scheduledJob?.status === 'error'
-                        ? 'Retry auto-fill'
-                        : 'Fill form now'}
-                    </button>
-                  )}
-                  {hasActiveJob && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('schedule')}
-                      className="min-h-[38px] cursor-pointer whitespace-nowrap rounded-[11px] border-0 bg-[var(--s2)] px-[12px] py-[7px] text-[13px] font-semibold text-[var(--tx)]"
-                    >
-                      View report
-                    </button>
-                  )}
-                  {scheduledJob?.report?.artifactRunUrl &&
-                    isSafeHttpsUrl(scheduledJob.report.artifactRunUrl) && (
-                      <a
-                        href={scheduledJob.report.artifactRunUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex min-h-[38px] items-center whitespace-nowrap rounded-[11px] bg-[var(--pl)] px-[12px] py-[7px] text-[13px] font-semibold text-[var(--pr)] no-underline"
-                      >
-                        Screenshot
-                      </a>
-                    )}
-                  {hasActiveJob &&
-                    scheduledJob &&
-                    scheduledJob.status !== 'completed' && (
-                      <button
-                        type="button"
-                        disabled={scheduleBusy}
-                        onClick={async () => {
-                          setScheduleBusy(true);
-                          try {
-                            await onCancelJob(scheduledJob.id);
-                          } finally {
-                            setScheduleBusy(false);
-                          }
-                        }}
-                        className="min-h-[38px] cursor-pointer whitespace-nowrap rounded-[11px] border-0 bg-transparent px-[10px] py-[7px] text-[13px] font-medium text-[var(--mu)] hover:text-[var(--rd)] disabled:opacity-50"
-                      >
-                        Cancel
-                      </button>
-                    )}
-                </div>
-              </div>
-            )}
+          <div className="flex flex-col gap-[16px]">
+            {renderAutomationCard()}
+
+            {renderVariantPickers(true)}
 
             <div>
               <div className="mb-[6px] flex items-center justify-between gap-[8px]">
-                <span className="text-[13px] font-semibold text-[var(--mu)]">
+                <span className="text-[12.5px] font-semibold text-[var(--mu)]">
                   Statement
                 </span>
                 <div className="flex items-center gap-[6px]">
                   <button
                     type="button"
                     onClick={() => onRegenerate(item.id)}
-                    className="inline-flex min-h-[32px] cursor-pointer items-center gap-[4px] rounded-[10px] border-0 bg-[var(--s2)] px-[10px] py-[4px] text-[12px] font-semibold text-[var(--tx)] hover:opacity-90 active:scale-95"
+                    className="vigil-press inline-flex min-h-[30px] cursor-pointer items-center gap-[4px] rounded-[8px] border border-[var(--bd)] bg-[var(--s)] px-[10px] text-[12px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
                   >
-                    <RotateCcw className="h-[12px] w-[12px]" />
+                    <RotateCcw className="h-[11.5px] w-[11.5px]" />
                     Rewrite
                   </button>
                   <CopyButton value={pack.statement} onError={handleCopyError} />
@@ -910,36 +1362,38 @@ export function ApplicationSheet({
               </div>
               <ClearableInput
                 multiline
-                minHeight={210}
+                minHeight={200}
                 value={pack.statement}
                 onChange={(val) => onUpdateStatement(item.id, val)}
-                className="bg-[var(--bg)]"
+                className="leading-[1.6]"
                 ariaLabel="Statement"
               />
             </div>
 
             {(pack.answers || []).length > 0 && (
-              <div className="flex flex-col gap-[8px]">
-                <div className="text-[13px] font-semibold text-[var(--mu)]">
+              <div className="border-t border-[var(--bd)] pt-[14px]">
+                <div className="mb-[6px] text-[12.5px] font-semibold text-[var(--mu)]">
                   Short answers
                 </div>
-                {pack.answers.map((ans, idx) => (
-                  <CopyFieldRow
-                    key={`${ans.q}-${idx}`}
-                    label={ans.q}
-                    value={ans.a}
-                    onCopyError={handleCopyError}
-                  />
-                ))}
+                <div className="flex flex-col divide-y divide-[var(--bd)]">
+                  {pack.answers.map((ans, idx) => (
+                    <CopyFieldRow
+                      key={`${ans.q}-${idx}`}
+                      label={ans.q}
+                      value={ans.a}
+                      onCopyError={handleCopyError}
+                    />
+                  ))}
+                </div>
               </div>
             )}
 
             {(pack.checklist || []).length > 0 && (
               <div className="border-t border-[var(--bd)] pt-[14px]">
-                <div className="mb-[8px] text-[13px] font-semibold text-[var(--mu)]">
+                <div className="mb-[8px] text-[12.5px] font-semibold text-[var(--mu)]">
                   Documents to attach
                 </div>
-                <ul className="m-0 flex list-none flex-col gap-[6px] p-0 text-[14px] text-[var(--tx)]">
+                <ul className="m-0 flex list-none flex-col gap-[7px] p-0 text-[13.5px] leading-[1.48] text-[var(--tx)]">
                   {pack.checklist.map((doc, idx) => (
                     <li key={`${doc}-${idx}`} className="flex items-start gap-[8px]">
                       <Check
@@ -956,13 +1410,14 @@ export function ApplicationSheet({
         );
       }
 
-      if (activeTab === 'details') {
-        return (
-          <div className="flex flex-col gap-[8px]">
-            {renderVariantPickers()}
-            <p className="m-0 mb-[4px] text-[13.5px] text-[var(--mu)]">
-              Tap Copy beside any field to paste into the portal.
-            </p>
+      // Copy sheet tab
+      return (
+        <div className="flex flex-col gap-[14px]">
+          {renderVariantPickers(false)}
+          <p className="m-0 text-[13px] leading-[1.48] text-[var(--mu)]">
+            Every saved value ready to paste into the portal. Tap Copy beside any field.
+          </p>
+          <div className="flex flex-col divide-y divide-[var(--bd)] border-t border-[var(--bd)]">
             {details.map(([label, val], idx) => (
               <CopyFieldRow
                 key={`${label}-${idx}`}
@@ -971,333 +1426,22 @@ export function ApplicationSheet({
                 onCopyError={handleCopyError}
               />
             ))}
-            {allCopyText && (
-              <CopyButton
-                value={allCopyText}
-                onError={handleCopyError}
-                label="Copy statement & answers"
-                copiedLabel="Copied ✓"
-                className="mt-[8px] min-h-[46px] w-full cursor-pointer rounded-[14px] border-0 bg-[var(--s2)] p-[12px] text-center text-[14.5px] font-semibold text-[var(--tx)]"
-              />
-            )}
           </div>
-        );
-      }
-
-      // Schedule Tab
-      return (
-        <div className="flex flex-col gap-[14px]">
-          <p className="m-0 text-[13.5px] leading-[1.5] text-[var(--mu)]">
-            Playwright opens the official portal, follows the Apply link if needed, fills matching fields, captures a screenshot, and updates your status here — pausing right before Submit.
-          </p>
-
-          <label className="flex min-h-[46px] cursor-pointer items-center justify-between gap-[12px] rounded-[14px] bg-[var(--bg)] px-[14px] py-[10px]">
-            <span className="min-w-0">
-              <span className="block text-[13.5px] font-semibold text-[var(--tx)]">
-                Auto-fill when draft is ready
-              </span>
-              <span className="block text-[12px] text-[var(--mu)]">
-                Start Playwright automatically once all info is complete
-              </span>
-            </span>
-            <input
-              type="checkbox"
-              checked={autoRunWhenReady}
-              onChange={(e) => onToggleAutoRun(e.target.checked)}
-              className="h-[20px] w-[20px] shrink-0 cursor-pointer accent-[var(--pr)]"
+          {allCopyText && (
+            <CopyButton
+              value={allCopyText}
+              onError={handleCopyError}
+              label="Copy statement & answers"
+              copiedLabel="Copied ✓"
+              className="vigil-press min-h-[42px] w-full cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--s2)] px-[14px] text-center text-[13.5px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
             />
-          </label>
-
-          {scheduledJob && scheduledJob.status !== 'cancelled' && (
-            <div className="rounded-[16px] bg-[var(--bg)] p-[14px]">
-              <div className="flex items-center justify-between gap-[8px]">
-                <span className="text-[14px] font-semibold text-[var(--tx)]">
-                  {new Date(scheduledJob.scheduledFor).toLocaleString([], {
-                    weekday: 'short',
-                    month: 'short',
-                    day: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </span>
-                <span
-                  className={`text-[12px] font-semibold ${
-                    scheduledJob.status === 'ready_for_review' ||
-                    scheduledJob.status === 'completed'
-                      ? 'text-[var(--pr)]'
-                      : scheduledJob.status === 'action_needed' || scheduledJob.status === 'error'
-                        ? 'text-[var(--warn-tx)]'
-                        : 'text-[var(--mu)]'
-                  }`}
-                >
-                  {JOB_STATUS_LABELS[scheduledJob.status]}
-                </span>
-              </div>
-
-              {/* Clean 3-step live status indicator */}
-              <div className="mt-[10px] grid grid-cols-3 gap-[6px]">
-                {(
-                  [
-                    ['Queued', true],
-                    [
-                      'Filling',
-                      scheduledJob.status === 'running' ||
-                        scheduledJob.status === 'ready_for_review' ||
-                        scheduledJob.status === 'action_needed' ||
-                        scheduledJob.status === 'completed',
-                    ],
-                    [
-                      scheduledJob.status === 'completed' ? 'Submitted' : 'Review',
-                      scheduledJob.status === 'ready_for_review' ||
-                        scheduledJob.status === 'completed',
-                    ],
-                  ] as const
-                ).map(([label, reached]) => (
-                  <div key={label}>
-                    <div
-                      className={`h-[4px] rounded-full transition-colors ${
-                        reached ? 'bg-[var(--pr)]' : 'bg-[var(--bd)]'
-                      }`}
-                    />
-                    <span className="mt-[4px] block text-[11px] font-medium text-[var(--mu)]">
-                      {label}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              {scheduledJob.report?.summary && (
-                <p className="m-0 mt-[10px] text-[13px] leading-[1.45] text-[var(--tx)]/90">
-                  {scheduledJob.report.summary}
-                </p>
-              )}
-
-              {(scheduledJob.report?.filledFields || []).length > 0 && (
-                <div className="mt-[10px] border-t border-[var(--bd)] pt-[10px]">
-                  <div className="mb-[5px] text-[11.5px] font-semibold text-[var(--pr)]">
-                    Fields filled ({scheduledJob.report!.filledFields.length})
-                  </div>
-                  <div className="flex flex-wrap gap-[5px]">
-                    {scheduledJob.report!.filledFields.map((field, idx) => (
-                      <span
-                        key={`${field}-${idx}`}
-                        className="inline-flex items-center gap-[4px] rounded-[8px] bg-[var(--pl)] px-[8px] py-[3px] text-[12px] font-medium text-[var(--pr)]"
-                      >
-                        <Check className="h-[11px] w-[11px]" strokeWidth={2.8} />
-                        {field}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {(scheduledJob.report?.uploadedFiles || []).length > 0 && (
-                <div className="mt-[10px] border-t border-[var(--bd)] pt-[10px]">
-                  <div className="mb-[5px] text-[11.5px] font-semibold text-[var(--pr)]">
-                    Files attached ({scheduledJob.report!.uploadedFiles!.length})
-                  </div>
-                  <div className="flex flex-wrap gap-[5px]">
-                    {scheduledJob.report!.uploadedFiles!.map((fileLabel, idx) => (
-                      <span
-                        key={`${fileLabel}-${idx}`}
-                        className="inline-flex items-center gap-[4px] rounded-[8px] bg-[var(--pl)] px-[8px] py-[3px] text-[12px] font-medium text-[var(--pr)]"
-                      >
-                        <Check className="h-[11px] w-[11px]" strokeWidth={2.8} />
-                        {fileLabel}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {(scheduledJob.report?.missingRequiredFields || []).length > 0 && (
-                <div className="mt-[10px] border-t border-[var(--bd)] pt-[10px]">
-                  <div className="mb-[5px] flex items-center justify-between gap-[8px]">
-                    <span className="text-[11.5px] font-semibold text-[var(--warn-tx)]">
-                      Required fields still missing ({scheduledJob.report!.missingRequiredFields!.length})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onReopenDetails(item.id)}
-                      className="cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold text-[var(--pr)] hover:underline"
-                    >
-                      Answer them
-                    </button>
-                  </div>
-                  <ul className="m-0 flex list-none flex-col gap-[3px] p-0 text-[12.5px] text-[var(--mu)]">
-                    {scheduledJob.report!.missingRequiredFields!.slice(0, 6).map((f) => (
-                      <li key={f.k} className="[overflow-wrap:anywhere]">
-                        • {f.l}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {(scheduledJob.report?.manualItems || []).length > 0 && (
-                <div className="mt-[10px] border-t border-[var(--bd)] pt-[10px]">
-                  <div className="mb-[4px] text-[11.5px] font-semibold text-[var(--mu)]">
-                    Left for you to finish
-                  </div>
-                  <ul className="m-0 flex list-none flex-col gap-[3px] p-0 text-[12.5px] text-[var(--mu)]">
-                    {scheduledJob.report!.manualItems.slice(0, 6).map((manual, idx) => (
-                      <li key={`${manual}-${idx}`} className="[overflow-wrap:anywhere]">
-                        • {manual}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              <div className="mt-[12px] flex flex-wrap gap-[8px]">
-                <button
-                  type="button"
-                  disabled={scheduleBusy || scheduledJob.status === 'running'}
-                  onClick={async () => {
-                    setScheduleBusy(true);
-                    try {
-                      await onDispatchJob(scheduledJob.id);
-                    } finally {
-                      setScheduleBusy(false);
-                    }
-                  }}
-                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-[6px] rounded-[12px] border-0 bg-[var(--pl)] px-[13px] py-[8px] text-[13px] font-semibold text-[var(--pr)] disabled:opacity-50"
-                >
-                  <Play className="h-[13px] w-[13px]" />
-                  {scheduledJob.status === 'error'
-                    ? 'Retry now'
-                    : githubDispatchConfigured
-                      ? 'Run now'
-                      : 'Queue next'}
-                </button>
-                {scheduledJob.report?.artifactRunUrl &&
-                  isSafeHttpsUrl(scheduledJob.report.artifactRunUrl) && (
-                    <a
-                      href={scheduledJob.report.artifactRunUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex min-h-[40px] items-center rounded-[12px] bg-[var(--s2)] px-[13px] py-[8px] text-[13px] font-semibold text-[var(--tx)] no-underline"
-                    >
-                      View screenshot
-                    </a>
-                  )}
-                {scheduledJob.report?.finalUrl &&
-                  isSafeHttpsUrl(scheduledJob.report.finalUrl) && (
-                    <a
-                      href={scheduledJob.report.finalUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex min-h-[40px] items-center gap-[4px] rounded-[12px] bg-[var(--s2)] px-[13px] py-[8px] text-[13px] font-semibold text-[var(--tx)] no-underline"
-                    >
-                      Open form
-                      <ArrowUpRight className="h-[14px] w-[14px]" />
-                    </a>
-                  )}
-                <button
-                  type="button"
-                  disabled={scheduleBusy}
-                  onClick={async () => {
-                    setScheduleBusy(true);
-                    try {
-                      await onCancelJob(scheduledJob.id);
-                    } finally {
-                      setScheduleBusy(false);
-                    }
-                  }}
-                  className="min-h-[40px] cursor-pointer rounded-[12px] border-0 bg-transparent px-[10px] py-[8px] text-[13px] font-medium text-[var(--mu)] hover:text-[var(--rd)]"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
           )}
-
-          <div>
-            <div className="mb-[6px] text-[12.5px] font-semibold text-[var(--mu)]">
-              Quick time
-            </div>
-            <div className="grid grid-cols-2 gap-[8px]">
-              {presetOptions.map((preset) => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => setScheduleInput(toLocalDateTimeValue(preset.getDate()))}
-                  className="min-h-[42px] cursor-pointer rounded-[12px] border border-[var(--bd)] bg-[var(--s)] px-[10px] py-[8px] text-[13px] font-medium text-[var(--tx)] transition-colors hover:border-[var(--pr)] active:scale-[0.97]"
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-[5px] block text-[12.5px] font-semibold text-[var(--mu)]">
-              Exact date &amp; time
-            </label>
-            <input
-              type="datetime-local"
-              value={scheduleInput}
-              onChange={(e) => setScheduleInput(e.target.value)}
-              aria-label="Choose date and time for automated run"
-              className="min-h-[48px] w-full rounded-[14px] border-[1.5px] border-transparent bg-[var(--bg)] px-[14px] py-[10px] text-[16px] text-[var(--tx)] focus:border-[var(--pr)] focus:bg-[var(--s)] focus:outline-none"
-            />
-          </div>
-
-          <div className="grid grid-cols-3 gap-[4px] rounded-[12px] bg-[var(--bg)] p-[4px]">
-            {(
-              [
-                ['fill_and_review', 'Fill & pause'],
-                ['scan_fields', 'Scan fields'],
-                ['preflight_check', 'Check live'],
-              ] as const
-            ).map(([modeKey, label]) => (
-              <button
-                key={modeKey}
-                type="button"
-                onClick={() => setScheduleMode(modeKey)}
-                className={`min-h-[40px] cursor-pointer rounded-[9px] border-0 px-[6px] py-[6px] text-[12.5px] font-semibold whitespace-nowrap transition-all ${
-                  scheduleMode === modeKey
-                    ? 'bg-[var(--s)] text-[var(--pr)] shadow-sm'
-                    : 'bg-transparent text-[var(--mu)]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            disabled={scheduleBusy || !scheduleInput}
-            onClick={async () => {
-              const parsed = new Date(scheduleInput);
-              if (Number.isNaN(parsed.getTime())) {
-                onNotify('Pick a valid date and time.');
-                return;
-              }
-              setScheduleBusy(true);
-              try {
-                await onScheduleJob(item, parsed.toISOString(), scheduleMode);
-              } finally {
-                setScheduleBusy(false);
-              }
-            }}
-            className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-[8px] rounded-[14px] border-0 bg-[var(--pr)] px-[16px] py-[12px] text-[15px] font-semibold text-[var(--pt)] disabled:opacity-50"
-          >
-            <CalendarClock className="h-[17px] w-[17px]" />
-            {scheduleBusy
-              ? 'Saving…'
-              : scheduledJob && scheduledJob.status !== 'cancelled'
-                ? 'Update schedule'
-                : 'Schedule run'}
-          </button>
-
           <button
             type="button"
             onClick={handleDownloadPack}
-            className="inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-[7px] rounded-[12px] border border-[var(--bd)] bg-transparent px-[12px] py-[8px] text-[13px] font-medium text-[var(--mu)] hover:bg-[var(--s2)]/60 hover:text-[var(--tx)]"
+            className="vigil-press inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-[7px] rounded-[10px] border border-[var(--bd)] bg-transparent px-[12px] text-[13px] font-medium text-[var(--mu)] hover:bg-[var(--s2)]/60 hover:text-[var(--tx)]"
           >
-            <Download className="h-[15px] w-[15px]" />
+            <Download className="h-[14px] w-[14px]" />
             Download desktop autofill pack
           </button>
         </div>
@@ -1307,7 +1451,7 @@ export function ApplicationSheet({
     // Skipped state
     return (
       <div className="py-[12px]">
-        <p className="m-0 text-[15px] text-[var(--mu)]">
+        <p className="m-0 text-[14.5px] leading-[1.55] text-[var(--mu)]">
           You skipped this opportunity. Move it back to Matches whenever you’d like to apply.
         </p>
       </div>
@@ -1321,7 +1465,7 @@ export function ApplicationSheet({
           <button
             type="button"
             onClick={() => onCancelGenerate(item.id)}
-            className="min-h-[46px] w-full cursor-pointer rounded-[13px] border border-[var(--bd)] bg-transparent px-[14px] text-[14.5px] font-semibold text-[var(--tx)] transition-colors hover:border-[var(--rd)]/50 hover:text-[var(--rd)]"
+            className="vigil-press min-h-[44px] w-full cursor-pointer rounded-[10px] border border-[var(--bd)] bg-transparent px-[14px] text-[14px] font-semibold text-[var(--tx)] hover:border-[var(--rd)]/50 hover:text-[var(--rd)]"
           >
             Cancel drafting
           </button>
@@ -1335,14 +1479,14 @@ export function ApplicationSheet({
           <button
             type="button"
             onClick={handleClose}
-            className="min-h-[48px] flex-1 cursor-pointer rounded-[13px] border border-[var(--bd)] bg-transparent px-[14px] text-[15px] font-semibold text-[var(--tx)] transition-colors hover:bg-[var(--s2)]"
+            className="vigil-press min-h-[44px] flex-1 cursor-pointer rounded-[10px] border border-[var(--bd)] bg-transparent px-[14px] text-[14px] font-semibold text-[var(--tx)] hover:bg-[var(--s2)]"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={handlePrepareSubmit}
-            className="min-h-[48px] flex-[2] cursor-pointer rounded-[13px] border-0 bg-[var(--pr)] px-[14px] text-[15px] font-semibold text-[var(--pt)]"
+            className="vigil-press min-h-[44px] flex-[2] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[14px] text-[14px] font-semibold text-[var(--pt)] hover:opacity-90"
           >
             Prepare draft
           </button>
@@ -1357,14 +1501,14 @@ export function ApplicationSheet({
             type="button"
             onClick={() => onRemove(item.id)}
             aria-label="Remove opportunity"
-            className="flex min-h-[48px] min-w-[48px] cursor-pointer items-center justify-center rounded-[14px] border-0 bg-[var(--s2)] text-[var(--mu)] hover:text-[var(--rd)]"
+            className="vigil-press flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-[10px] border border-[var(--bd)] bg-transparent text-[var(--mu)] hover:text-[var(--rd)]"
           >
-            <Trash2 className="h-[18px] w-[18px]" />
+            <Trash2 className="h-[17px] w-[17px]" />
           </button>
           <button
             type="button"
             onClick={() => onRestore(item.id)}
-            className="min-h-[48px] flex-1 cursor-pointer rounded-[14px] border-0 bg-[var(--pr)] px-[14px] text-[15px] font-semibold text-[var(--pt)]"
+            className="vigil-press min-h-[44px] flex-1 cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[14px] text-[14px] font-semibold text-[var(--pt)] hover:opacity-90"
           >
             Move back to Matches
           </button>
@@ -1380,17 +1524,17 @@ export function ApplicationSheet({
             href={item.url}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-[5px] rounded-[14px] bg-[var(--s2)] px-[14px] text-[14.5px] font-semibold text-[var(--tx)] no-underline"
+            className="vigil-press inline-flex min-h-[44px] flex-1 items-center justify-center gap-[5px] rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[14px] text-[14px] font-semibold text-[var(--tx)] no-underline hover:bg-[var(--s2)]"
           >
             Open portal
-            <ArrowUpRight className="h-[16px] w-[16px]" />
+            <ArrowUpRight className="h-[15px] w-[15px]" />
           </a>
         )}
         {item.st === 'ready' ? (
           <button
             type="button"
             onClick={() => onMarkSubmitted(item.id)}
-            className="min-h-[48px] flex-1 cursor-pointer rounded-[14px] border-0 bg-[var(--pr)] px-[14px] text-[14.5px] font-semibold text-[var(--pt)]"
+            className="vigil-press min-h-[44px] flex-1 cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[14px] text-[14px] font-semibold text-[var(--pt)] hover:opacity-90"
           >
             Mark submitted
           </button>
@@ -1398,7 +1542,7 @@ export function ApplicationSheet({
           <button
             type="button"
             onClick={() => onRemove(item.id)}
-            className="inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-[6px] rounded-[14px] border-0 bg-[var(--s2)] px-[16px] text-[14px] font-semibold text-[var(--mu)] hover:text-[var(--rd)]"
+            className="vigil-press inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-[6px] rounded-[10px] border border-[var(--bd)] bg-transparent px-[16px] text-[13.5px] font-semibold text-[var(--mu)] hover:border-[var(--rd)]/45 hover:text-[var(--rd)]"
           >
             <Trash2 className="h-[15px] w-[15px]" />
             Remove
@@ -1421,21 +1565,22 @@ export function ApplicationSheet({
       }`}
     >
       <div
-        className={`flex max-h-[92vh] w-full max-w-[560px] flex-col rounded-t-[26px] bg-[var(--s)] lg:h-full lg:max-h-full lg:w-[500px] lg:max-w-[90vw] lg:rounded-none lg:rounded-l-[26px] ${
+        className={`flex max-h-[92vh] w-full max-w-[560px] flex-col rounded-t-[20px] border border-[var(--bd)] bg-[var(--s)] lg:h-full lg:max-h-full lg:w-[520px] lg:max-w-[90vw] lg:rounded-none lg:rounded-l-[20px] lg:border-y-0 lg:border-r-0 ${
           closing ? 'anim-sheet-down' : 'anim-sheet-up'
         }`}
+        style={{ boxShadow: 'var(--sh-menu)' }}
       >
         {/* Drag handle (mobile) */}
         <div
           aria-hidden="true"
-          className="mx-auto mt-[10px] mb-[2px] h-[4px] w-[36px] shrink-0 rounded-full bg-[var(--bd)] lg:hidden"
+          className="mx-auto mt-[10px] mb-[2px] h-[4px] w-[36px] shrink-0 rounded-full bg-[var(--bd-strong)] lg:hidden"
         />
 
         {/* Pinned Header */}
-        <div className="shrink-0 px-[20px] pt-[12px] pb-[12px] lg:pt-[20px]">
+        <div className="shrink-0 border-b border-[var(--bd)] px-[20px] pt-[12px] pb-[14px] lg:pt-[20px]">
           <div className="flex items-start justify-between gap-[12px]">
             <div className="min-w-0 flex-1">
-              <h2 className="font-display text-[20px] font-bold leading-[1.2] text-[var(--tx)] sm:text-[22px]">
+              <h2 className="font-display line-clamp-2 text-[19px] font-bold leading-[1.26] text-[var(--tx)] [overflow-wrap:anywhere] sm:text-[21px]">
                 {item.st === 'busy'
                   ? 'Preparing application'
                   : item.st === 'need' || item.st === 'new'
@@ -1452,44 +1597,34 @@ export function ApplicationSheet({
               type="button"
               onClick={handleClose}
               aria-label="Close"
-              className="flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--bg)] text-[var(--mu)] transition-colors hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+              className="flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-[9px] border-0 bg-transparent text-[var(--mu)] transition-colors hover:bg-[var(--s2)] hover:text-[var(--tx)]"
             >
               <X className="h-[18px] w-[18px]" />
             </button>
           </div>
 
-          {/* Clean 3-Tab Switcher for Ready/Done Apps */}
+          {/* Calm 2-Tab Switcher for Ready/Done Apps */}
           {isReadyOrDone && (
-            <div className="mt-[14px] grid grid-cols-3 gap-[4px] rounded-[12px] bg-[var(--bg)] p-[4px]">
+            <div className="mt-[13px] grid grid-cols-2 gap-[4px] rounded-[10px] border border-[var(--bd)] bg-[var(--bg)] p-[3px]">
               {(
                 [
-                  ['draft', 'Draft'],
-                  ['details', 'Details'],
-                  ['schedule', 'Schedule'],
+                  ['apply', 'Apply'],
+                  ['copy', 'Copy sheet'],
                 ] as const
               ).map(([tabKey, label]) => {
                 const active = activeTab === tabKey;
-                const showActiveDot =
-                  tabKey === 'schedule' &&
-                  Boolean(scheduledJob && scheduledJob.status !== 'cancelled');
                 return (
                   <button
                     key={tabKey}
                     type="button"
                     onClick={() => setActiveTab(tabKey)}
-                    className={`inline-flex min-h-[38px] cursor-pointer items-center justify-center gap-[5px] rounded-[9px] border-0 px-[6px] py-[6px] text-[13px] font-semibold whitespace-nowrap transition-all ${
+                    className={`inline-flex min-h-[34px] cursor-pointer items-center justify-center gap-[5px] rounded-[7px] border-0 px-[10px] text-[13px] font-semibold whitespace-nowrap transition-all ${
                       active
                         ? 'bg-[var(--s)] text-[var(--pr)] shadow-sm'
                         : 'bg-transparent text-[var(--mu)] hover:text-[var(--tx)]'
                     }`}
                   >
                     <span>{label}</span>
-                    {showActiveDot && (
-                      <span
-                        aria-hidden="true"
-                        className="h-[6px] w-[6px] shrink-0 rounded-full bg-[var(--pr)]"
-                      />
-                    )}
                   </button>
                 );
               })}
@@ -1498,7 +1633,7 @@ export function ApplicationSheet({
         </div>
 
         {/* Scrollable Body */}
-        <div className="vigil-scroll min-h-0 flex-1 overflow-y-auto px-[20px] pb-[20px]">
+        <div className="vigil-scroll min-h-0 flex-1 overflow-y-auto px-[20px] pt-[16px] pb-[20px]">
           {renderBody()}
         </div>
 

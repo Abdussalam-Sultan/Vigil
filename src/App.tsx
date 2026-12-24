@@ -23,6 +23,7 @@ import {
   deleteServerDocument,
   fetchAutomationStatus,
   fetchDiscoveryStatus,
+  fetchServerDocuments,
   fetchServerNotifications,
   generateApplicationPack,
   inspectOpportunityFormUrl,
@@ -37,6 +38,11 @@ import {
   unsubscribeBrowserPush,
   uploadDocumentFile,
 } from './services/vigilService';
+import {
+  deleteDocBlob,
+  getDocBlob,
+  saveDocBlob,
+} from './utils/docVault';
 import type {
   AutomationMode,
   AutomationStatusResponse,
@@ -365,9 +371,78 @@ export default function App() {
     [showToast]
   );
 
+  const syncDocsInFlightRef = useRef<Promise<VigilState> | null>(null);
+
+  const syncMissingDocuments = useCallback(async (): Promise<VigilState> => {
+    if (syncDocsInFlightRef.current) return syncDocsInFlightRef.current;
+
+    const task = (async () => {
+      const current = stateRef.current;
+      if (current.docs.length === 0) return current;
+
+      try {
+        const liveDocs = await fetchServerDocuments();
+        const liveIds = new Set(liveDocs.map((d) => d.id));
+        const missingDocs = current.docs.filter(
+          (doc) => !doc.serverId || !liveIds.has(doc.serverId)
+        );
+        if (missingDocs.length === 0) return current;
+
+        const updates = new Map<string, Partial<DocumentRecord>>();
+        await Promise.all(
+          missingDocs.map(async (doc) => {
+            try {
+              const cached = await getDocBlob(doc.id);
+              if (!cached) {
+                if (doc.serverId) {
+                  updates.set(doc.id, { serverId: undefined });
+                }
+                return;
+              }
+              const restored = await uploadDocumentFile(
+                doc.k,
+                doc.l,
+                cached.blob,
+                cached.filename || doc.n,
+                cached.mimeType || doc.mimeType
+              );
+              updates.set(doc.id, {
+                serverId: restored.id,
+                mimeType: restored.mimeType,
+                sizeBytes: restored.sizeBytes,
+              });
+            } catch {
+              // Keep existing record as-is on transient network error
+            }
+          })
+        );
+
+        if (updates.size === 0) return current;
+        const nextDocs = current.docs.map((d) =>
+          updates.has(d.id) ? { ...d, ...updates.get(d.id)! } : d
+        );
+        setState((prev) => ({
+          ...prev,
+          docs: prev.docs.map((d) =>
+            updates.has(d.id) ? { ...d, ...updates.get(d.id)! } : d
+          ),
+        }));
+        return { ...current, docs: nextDocs };
+      } catch {
+        return current;
+      } finally {
+        syncDocsInFlightRef.current = null;
+      }
+    })();
+
+    syncDocsInFlightRef.current = task;
+    return task;
+  }, []);
+
   useEffect(() => {
     void refreshAutomationStatus(false);
     void refreshServerNotifications(false);
+    void syncMissingDocuments();
     if (
       stateRef.current.notif &&
       typeof Notification !== 'undefined' &&
@@ -382,7 +457,7 @@ export default function App() {
           // Non-blocking push re-sync
         });
     }
-  }, [refreshAutomationStatus, refreshServerNotifications]);
+  }, [refreshAutomationStatus, refreshServerNotifications, syncMissingDocuments]);
 
   // Immediately catch up on background activity when the user re-opens or refocuses the app
   useEffect(() => {
@@ -397,7 +472,7 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [refreshAutomationStatus, refreshDiscoveryStatus, refreshServerNotifications]);
 
-  // Poll faster (every 10s) while any Playwright job is actively running so mobile updates land promptly
+  // Poll faster (every 4s) while any Playwright job is actively running so live steps stream promptly
   const hasRunningJob = Boolean(
     automation?.jobs?.some((j) => j.status === 'running')
   );
@@ -406,16 +481,18 @@ export default function App() {
     const interval = window.setInterval(() => {
       void refreshAutomationStatus(true);
       void refreshServerNotifications(true);
-    }, 10_000);
+    }, 4_000);
     return () => window.clearInterval(interval);
   }, [hasRunningJob, refreshAutomationStatus, refreshServerNotifications]);
 
   const handleScheduleJob = useCallback(
     async (item: Opportunity, scheduledForIso: string, mode: AutomationMode) => {
       try {
+        const syncedState =
+          mode === 'fill_and_review' ? await syncMissingDocuments() : stateRef.current;
         const job = await scheduleAutomationRun(
           item,
-          stateRef.current,
+          syncedState,
           scheduledForIso,
           mode
         );
@@ -480,9 +557,10 @@ export default function App() {
         return;
       }
       try {
+        const syncedState = await syncMissingDocuments();
         const job = await scheduleAutomationRun(
           item,
-          stateRef.current,
+          syncedState,
           new Date().toISOString(),
           'fill_and_review'
         );
@@ -993,27 +1071,30 @@ export default function App() {
     saveToProfile: boolean,
     rawFiles?: Record<string, File>
   ) => {
-    // Persist any newly picked files on the server so Playwright can auto-attach them
-    const uploadedDocs: DocumentRecord[] = [];
-    for (const doc of files) {
-      const rawFile = rawFiles?.[doc.k];
-      if (rawFile) {
+    // Persist any newly picked files in parallel (both IndexedDB backup & server storage)
+    const uploadedDocs: DocumentRecord[] = await Promise.all(
+      files.map(async (doc) => {
+        const rawFile = rawFiles?.[doc.k];
+        if (!rawFile) return doc;
+        const vaultPromise = saveDocBlob(doc.id, rawFile, rawFile.name, rawFile.type);
         try {
-          const saved = await uploadDocumentFile(doc.k, doc.l, rawFile);
-          uploadedDocs.push({
+          const [saved] = await Promise.all([
+            uploadDocumentFile(doc.k, doc.l, rawFile),
+            vaultPromise,
+          ]);
+          return {
             ...doc,
             serverId: saved.id,
             mimeType: saved.mimeType,
             sizeBytes: saved.sizeBytes,
-          });
+          };
         } catch (err) {
+          await vaultPromise;
           showToast(err instanceof Error ? err.message : `Could not upload ${rawFile.name}`);
-          uploadedDocs.push(doc);
+          return doc;
         }
-      } else {
-        uploadedDocs.push(doc);
-      }
-    }
+      })
+    );
 
     setState((prev) => {
       const nextProfile = { ...prev.p };
@@ -1336,32 +1417,40 @@ export default function App() {
     const additions: DocumentRecord[] = [];
     let failedCount = 0;
 
-    for (const file of fileList) {
-      const displayLabel = label || file.name.replace(/\.[^.]+$/, '') || 'Document';
-      const key = detectDocumentKey(displayLabel, 'doc_' + uid());
-      try {
-        const saved = await uploadDocumentFile(key, displayLabel, file);
-        additions.push({
-          id: uid(),
-          k: saved.key,
-          l: saved.label,
-          n: saved.filename,
-          serverId: saved.id,
-          mimeType: saved.mimeType,
-          sizeBytes: saved.sizeBytes,
-        });
-      } catch (err) {
-        failedCount += 1;
-        showToast(err instanceof Error ? err.message : `Could not upload ${file.name}`);
-      }
-    }
+    await Promise.all(
+      fileList.map(async (file) => {
+        const localId = uid();
+        const displayLabel = label || file.name.replace(/\.[^.]+$/, '') || 'Document';
+        const key = detectDocumentKey(displayLabel, 'doc_' + localId);
+        const vaultPromise = saveDocBlob(localId, file, file.name, file.type);
+        try {
+          const [saved] = await Promise.all([
+            uploadDocumentFile(key, displayLabel, file),
+            vaultPromise,
+          ]);
+          additions.push({
+            id: localId,
+            k: saved.key,
+            l: saved.label,
+            n: saved.filename,
+            serverId: saved.id,
+            mimeType: saved.mimeType,
+            sizeBytes: saved.sizeBytes,
+          });
+        } catch (err) {
+          await vaultPromise;
+          failedCount += 1;
+          showToast(err instanceof Error ? err.message : `Could not upload ${file.name}`);
+        }
+      })
+    );
 
     if (additions.length > 0) {
       setState((prev) => ({ ...prev, docs: [...prev.docs, ...additions] }));
       showToast(
         failedCount > 0
           ? `Uploaded ${additions.length} file${additions.length > 1 ? 's' : ''} (${failedCount} skipped)`
-          : `Uploaded ${additions.length} file${additions.length > 1 ? 's' : ''} for auto-attach`
+          : `Saved ${additions.length} file${additions.length > 1 ? 's' : ''} for auto-attach`
       );
     }
   };
@@ -1373,6 +1462,7 @@ export default function App() {
       ...prev,
       docs: prev.docs.filter((d) => d.id !== id),
     }));
+    void deleteDocBlob(removed.id);
     if (removed.serverId) {
       void deleteServerDocument(removed.serverId).catch(() => {
         // Non-blocking cleanup

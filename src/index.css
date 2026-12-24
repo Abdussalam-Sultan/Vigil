@@ -2,32 +2,33 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
-  --bg: #f6f7f9;
+  --bg: #f5f6f8;
   --s: #ffffff;
   --s2: #eef0f4;
-  --tx: #111827;
-  --mu: #647084;
+  --tx: #0f172a;
+  --mu: #526074;
   --pr: #0f4c5c;
   --pt: #ffffff;
-  --pl: #e6eff2;
-  --am: #9a6700;
+  --pl: #e6f0f3;
+  --am: #92400e;
   --rd: #b42336;
-  --bd: #e2e6ed;
-  --bd-strong: #cdd3de;
+  --bd: #e3e7ee;
+  --bd-strong: #c8d0dc;
   --h1: #0b3a47;
   --h2: #16677b;
-  --sh: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --sh-hover: 0 4px 12px rgba(15, 23, 42, 0.06);
-  --sh-menu: 0 12px 32px -8px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
-  --card-bd: #e2e6ed;
-  --ring: rgba(15, 76, 92, 0.14);
-  --warn-bg: #fef7e6;
-  --warn-tx: #7a4f01;
-  --stretch-bg: #fef7e6;
-  --stretch-tx: #7a4f01;
-  --scrim: rgba(10, 14, 22, 0.45);
-  --nav-bg: rgba(246, 247, 249, 0.9);
-  --nav-surface: rgba(255, 255, 255, 0.94);
+  --sh: none;
+  --sh-hover: 0 2px 10px rgba(15, 23, 42, 0.045);
+  --sh-menu: 0 14px 36px -10px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --card-bd: #e3e7ee;
+  --ring: rgba(15, 76, 92, 0.16);
+  --warn-bg: #fdf6e7;
+  --warn-bd: #f0dfb6;
+  --warn-tx: #7c4a03;
+  --stretch-bg: #fdf6e7;
+  --stretch-tx: #7c4a03;
+  --scrim: rgba(11, 15, 23, 0.42);
+  --nav-bg: rgba(245, 246, 248, 0.88);
+  --nav-surface: rgba(255, 255, 255, 0.92);
   --font-display: "Bricolage Grotesque", system-ui, -apple-system, sans-serif;
   --font-body: "Instrument Sans", system-ui, -apple-system, sans-serif;
   color-scheme: light;
@@ -35,62 +36,64 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0c0e12;
-    --s: #14171d;
-    --s2: #1d212a;
-    --tx: #eceef2;
-    --mu: #8b93a1;
-    --pr: #68b0bf;
-    --pt: #091316;
-    --pl: rgba(104, 176, 191, 0.12);
-    --am: #d9a043;
-    --rd: #e06c7b;
-    --bd: #242933;
-    --bd-strong: #323946;
+    --bg: #0b0d11;
+    --s: #13161c;
+    --s2: #1b2029;
+    --tx: #eef1f5;
+    --mu: #98a2b3;
+    --pr: #6fb5c4;
+    --pt: #071316;
+    --pl: rgba(111, 181, 196, 0.13);
+    --am: #e3b056;
+    --rd: #ea7887;
+    --bd: #242a35;
+    --bd-strong: #353e4e;
     --h1: #163038;
     --h2: #245766;
     --sh: none;
     --sh-hover: none;
-    --sh-menu: 0 16px 38px -10px rgba(0, 0, 0, 0.65), 0 0 0 1px #2d3440;
-    --card-bd: #242933;
-    --ring: rgba(104, 176, 191, 0.22);
-    --warn-bg: rgba(217, 160, 67, 0.12);
-    --warn-tx: #e4b86b;
-    --stretch-bg: rgba(217, 160, 67, 0.14);
-    --stretch-tx: #e4b86b;
+    --sh-menu: 0 18px 42px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px #2f3745;
+    --card-bd: #232934;
+    --ring: rgba(111, 181, 196, 0.24);
+    --warn-bg: rgba(227, 176, 86, 0.09);
+    --warn-bd: rgba(227, 176, 86, 0.24);
+    --warn-tx: #ecc278;
+    --stretch-bg: rgba(227, 176, 86, 0.12);
+    --stretch-tx: #ecc278;
     --scrim: rgba(0, 0, 0, 0.68);
-    --nav-bg: rgba(12, 14, 18, 0.9);
+    --nav-bg: rgba(11, 13, 17, 0.88);
     --nav-surface: rgba(16, 19, 25, 0.94);
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --bg: #0c0e12;
-  --s: #14171d;
-  --s2: #1d212a;
-  --tx: #eceef2;
-  --mu: #8b93a1;
-  --pr: #68b0bf;
-  --pt: #091316;
-  --pl: rgba(104, 176, 191, 0.12);
-  --am: #d9a043;
-  --rd: #e06c7b;
-  --bd: #242933;
-  --bd-strong: #323946;
+  --bg: #0b0d11;
+  --s: #13161c;
+  --s2: #1b2029;
+  --tx: #eef1f5;
+  --mu: #98a2b3;
+  --pr: #6fb5c4;
+  --pt: #071316;
+  --pl: rgba(111, 181, 196, 0.13);
+  --am: #e3b056;
+  --rd: #ea7887;
+  --bd: #242a35;
+  --bd-strong: #353e4e;
   --h1: #163038;
   --h2: #245766;
   --sh: none;
   --sh-hover: none;
-  --sh-menu: 0 16px 38px -10px rgba(0, 0, 0, 0.65), 0 0 0 1px #2d3440;
-  --card-bd: #242933;
-  --ring: rgba(104, 176, 191, 0.22);
-  --warn-bg: rgba(217, 160, 67, 0.12);
-  --warn-tx: #e4b86b;
-  --stretch-bg: rgba(217, 160, 67, 0.14);
-  --stretch-tx: #e4b86b;
+  --sh-menu: 0 18px 42px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px #2f3745;
+  --card-bd: #232934;
+  --ring: rgba(111, 181, 196, 0.24);
+  --warn-bg: rgba(227, 176, 86, 0.09);
+  --warn-bd: rgba(227, 176, 86, 0.24);
+  --warn-tx: #ecc278;
+  --stretch-bg: rgba(227, 176, 86, 0.12);
+  --stretch-tx: #ecc278;
   --scrim: rgba(0, 0, 0, 0.68);
-  --nav-bg: rgba(12, 14, 18, 0.9);
+  --nav-bg: rgba(11, 13, 17, 0.88);
   --nav-surface: rgba(16, 19, 25, 0.94);
   color-scheme: dark;
 }
@@ -104,12 +107,17 @@
     color: var(--tx);
     font-family: var(--font-body);
     font-size: 14.5px;
-    line-height: 1.5;
+    line-height: 1.55;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     -webkit-tap-highlight-color: transparent;
     overflow-x: clip;
     transition: background-color 200ms ease, color 200ms ease;
+  }
+
+  ::selection {
+    background-color: var(--pl);
+    color: var(--tx);
   }
 
   h1,
@@ -118,7 +126,7 @@
     font-family: var(--font-display);
     margin: 0;
     letter-spacing: -0.022em;
-    line-height: 1.15;
+    line-height: 1.2;
     text-wrap: balance;
   }
 
@@ -158,13 +166,13 @@
   background-color: var(--s);
   color: var(--tx);
   font-size: 14px;
-  line-height: 1.45;
+  line-height: 1.5;
   padding: 9px 12px;
   transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
 }
 .vigil-input::placeholder {
   color: var(--mu);
-  opacity: 0.72;
+  opacity: 0.78;
 }
 .vigil-input:hover:not(:focus) {
   border-color: var(--bd-strong);
@@ -177,13 +185,15 @@
 
 /* Dark mode native date/time picker icon legibility */
 :root[data-theme="dark"] input[type="date"]::-webkit-calendar-picker-indicator,
-:root[data-theme="dark"] input[type="time"]::-webkit-calendar-picker-indicator {
-  filter: invert(0.8);
+:root[data-theme="dark"] input[type="time"]::-webkit-calendar-picker-indicator,
+:root[data-theme="dark"] input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.84);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) input[type="date"]::-webkit-calendar-picker-indicator,
-  :root:not([data-theme="light"]) input[type="time"]::-webkit-calendar-picker-indicator {
-    filter: invert(0.8);
+  :root:not([data-theme="light"]) input[type="time"]::-webkit-calendar-picker-indicator,
+  :root:not([data-theme="light"]) input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+    filter: invert(0.84);
   }
 }
 

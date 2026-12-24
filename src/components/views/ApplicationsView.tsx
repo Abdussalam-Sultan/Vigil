@@ -255,7 +255,7 @@ export function ApplicationsView({
 
   const renderToolbar = () => (
     <div className="mb-[16px]">
-      <div className="flex items-center gap-[8px]">
+      <div className="flex flex-col gap-[8px] sm:flex-row sm:items-center">
         <div className="min-w-0 flex-1">
           <ClearableInput
             value={query}
@@ -264,30 +264,32 @@ export function ApplicationsView({
             ariaLabel="Search applications"
           />
         </div>
-        <button
-          type="button"
-          onClick={() => setShowMoreFilters((v) => !v)}
-          aria-expanded={showMoreFilters}
-          className={`vigil-press inline-flex min-h-[42px] cursor-pointer items-center gap-[6px] rounded-[10px] border px-[12px] text-[13.5px] font-medium whitespace-nowrap shrink-0 ${
-            showMoreFilters || activeAdvancedCount > 0
-              ? 'border-[var(--pr)] bg-[var(--pl)] text-[var(--pr)]'
-              : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--bd-strong)]'
-          }`}
-        >
-          <SlidersHorizontal className="h-[15px] w-[15px]" />
-          <span className="hidden sm:inline">Filters</span>
-          {activeAdvancedCount > 0 && (
-            <span className="tabular-nums text-[12px]">({activeAdvancedCount})</span>
-          )}
-        </button>
-        <CustomSelect
-          value={sortBy}
-          onChange={setSortBy}
-          options={sortOptions}
-          ariaLabel="Sort applications"
-          align="right"
-          className="w-[144px] shrink-0 sm:w-[164px]"
-        />
+        <div className="flex items-center gap-[8px] sm:shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowMoreFilters((v) => !v)}
+            aria-expanded={showMoreFilters}
+            className={`vigil-press inline-flex min-h-[42px] cursor-pointer items-center gap-[6px] rounded-[10px] border px-[12px] text-[13.5px] font-medium whitespace-nowrap shrink-0 ${
+              showMoreFilters || activeAdvancedCount > 0
+                ? 'border-[var(--pr)] bg-[var(--pl)] text-[var(--pr)]'
+                : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--bd-strong)]'
+            }`}
+          >
+            <SlidersHorizontal className="h-[15px] w-[15px]" />
+            <span>Filters</span>
+            {activeAdvancedCount > 0 && (
+              <span className="tabular-nums text-[12px]">({activeAdvancedCount})</span>
+            )}
+          </button>
+          <CustomSelect
+            value={sortBy}
+            onChange={setSortBy}
+            options={sortOptions}
+            ariaLabel="Sort applications"
+            align="right"
+            className="min-w-0 flex-1 sm:w-[164px] sm:flex-none"
+          />
+        </div>
       </div>
 
       {showMoreFilters && (
@@ -363,7 +365,7 @@ export function ApplicationsView({
   );
 
   const renderItemList = (list: Opportunity[]) => (
-    <div className="vigil-card overflow-hidden rounded-[14px]">
+    <div className="vigil-card divide-y divide-[var(--bd)] overflow-hidden rounded-[14px]">
       {list.map((item, idx) => {
         const days = daysUntil(item.deadline);
         const isReady = item.st === 'ready';
@@ -383,38 +385,45 @@ export function ApplicationsView({
             type="button"
             style={{ '--stagger': idx } as CSSProperties}
             onClick={() => onOpen(item)}
-            className={`group anim-stagger-item flex min-h-[68px] w-full cursor-pointer items-center gap-[12px] border-0 bg-transparent px-[16px] py-[13px] text-left transition-colors duration-150 hover:bg-[var(--s2)]/65 ${
-              idx < list.length - 1 ? 'border-b border-[var(--bd)]' : ''
-            }`}
+            className="group anim-stagger-item flex min-h-[68px] w-full cursor-pointer items-start gap-[12px] border-0 bg-transparent px-[16px] py-[15px] text-left transition-colors duration-150 hover:bg-[var(--s2)]/55 sm:px-[20px]"
           >
             <div className="min-w-0 flex-1">
-              <div className="flex items-baseline justify-between gap-[10px]">
-                <h3 className="font-display truncate text-[15px] font-semibold text-[var(--tx)] transition-colors group-hover:text-[var(--pr)]">
+              <div className="flex items-start justify-between gap-[10px]">
+                <h3 className="font-display line-clamp-2 text-[15px] font-semibold leading-[1.35] text-[var(--tx)] transition-colors group-hover:text-[var(--pr)] [overflow-wrap:anywhere]">
                   {item.title}
                 </h3>
                 {item.match ? (
-                  <span className="tabular-nums shrink-0 text-[12.5px] font-semibold text-[var(--pr)]">
+                  <span className="tabular-nums shrink-0 pt-[1px] text-[13px] font-semibold text-[var(--pr)]">
                     {Number(item.match)}%
                   </span>
                 ) : null}
               </div>
-              <p className="m-0 mt-[2px] truncate text-[13px] text-[var(--mu)]">
-                {item.provider}
-                {item.category ? ` · ${item.category}` : ''}
-                {days !== null && (
-                  <span
-                    className={`tabular-nums ${
-                      isUrgent ? 'font-medium text-[var(--rd)]' : isClosed ? 'opacity-65' : ''
-                    }`}
-                  >
-                    {' · '}
-                    {isClosed ? 'Closed' : `${days}d left`}
-                  </span>
+              <div className="mt-[4px] flex flex-wrap items-center gap-x-[6px] gap-y-[2px] text-[13px] leading-[1.4] text-[var(--mu)]">
+                <span className="max-w-[240px] truncate sm:max-w-[320px]">
+                  {item.provider}
+                </span>
+                {item.category && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{item.category}</span>
+                  </>
                 )}
-              </p>
+                {days !== null && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className={`tabular-nums ${
+                        isUrgent ? 'font-medium text-[var(--rd)]' : ''
+                      }`}
+                    >
+                      {isClosed ? 'Closed' : `${days}d left`}
+                    </span>
+                  </>
+                )}
+              </div>
               {job && (
                 <p
-                  className={`m-0 mt-[3px] text-[12px] font-medium ${
+                  className={`m-0 mt-[4px] line-clamp-1 text-[12.5px] font-medium ${
                     job.status === 'action_needed' || job.status === 'error'
                       ? 'text-[var(--warn-tx)]'
                       : 'text-[var(--pr)]'
@@ -437,12 +446,12 @@ export function ApplicationsView({
                 </p>
               )}
               {!activeSection && !job && (
-                <p className={`m-0 mt-[3px] text-[12px] font-medium ${statusColor}`}>
+                <p className={`m-0 mt-[4px] text-[12.5px] font-medium ${statusColor}`}>
                   {STATUS_LABELS[item.st]}
                 </p>
               )}
             </div>
-            <ChevronRight className="h-[16px] w-[16px] shrink-0 text-[var(--mu)]/55 transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
+            <ChevronRight className="mt-[2px] h-[16px] w-[16px] shrink-0 text-[var(--mu)] transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
           </button>
         );
       })}
@@ -511,16 +520,17 @@ export function ApplicationsView({
   return (
     <div className="mx-auto max-w-[780px]">
       <div className="mb-[18px] flex items-center justify-between gap-[12px]">
-        <h1 className="font-display text-[28px] font-bold tracking-[-0.025em] text-[var(--tx)] sm:text-[30px]">
+        <h1 className="font-display text-[27px] font-bold tracking-[-0.028em] text-[var(--tx)] sm:text-[31px]">
           Applications
         </h1>
         <button
           type="button"
           onClick={onOpenAddUrl}
-          className="vigil-press inline-flex min-h-[40px] cursor-pointer items-center gap-[5px] rounded-[10px] border-0 bg-[var(--pr)] px-[14px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap shrink-0 lg:hidden"
+          aria-label="Add opportunity from link"
+          title="Add link"
+          className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-[10px] border-0 bg-[var(--pr)] text-[var(--pt)] shrink-0 hover:opacity-90 lg:hidden"
         >
-          <Plus className="h-[15px] w-[15px]" strokeWidth={2.4} />
-          Add link
+          <Plus className="h-[18px] w-[18px]" strokeWidth={2.3} />
         </button>
       </div>
 
@@ -589,7 +599,7 @@ export function ApplicationsView({
                 <span className="tabular-nums text-[13.5px] font-medium text-[var(--mu)]">
                   {list.length}
                 </span>
-                <ChevronRight className="h-[16px] w-[16px] text-[var(--mu)]/55 transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
+                <ChevronRight className="h-[16px] w-[16px] text-[var(--mu)] transition-transform duration-150 group-hover:translate-x-[2px] group-hover:text-[var(--pr)]" />
               </div>
             </button>
           ))}

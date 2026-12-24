@@ -5,6 +5,7 @@ import {
   readStore,
   writeStore,
   type AutomationJob,
+  type AutomationJobProgress,
   type AutomationJobReport,
   type AutomationJobStatus,
   type AutomationMode,
@@ -13,6 +14,7 @@ import {
 
 const ALLOWED_MODES = new Set<AutomationMode>(['fill_and_review', 'preflight_check', 'scan_fields']);
 const ALLOWED_CALLBACK_STATUSES = new Set<AutomationJobStatus>([
+  'running',
   'ready_for_review',
   'action_needed',
   'completed',
@@ -21,6 +23,8 @@ const ALLOWED_CALLBACK_STATUSES = new Set<AutomationJobStatus>([
 const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 const SAFE_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SAFE_WORKFLOW_RE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
+const STALE_RUNNING_MS = 6 * 60 * 1000; // 6 minutes with no heartbeat or report
+const MAX_PROGRESS_LOG = 24;
 
 export interface AutomationJobSummary {
   id: string;
@@ -35,6 +39,7 @@ export interface AutomationJobSummary {
   createdAt: string;
   updatedAt: string;
   dispatchedAt?: string;
+  progress?: AutomationJobProgress;
   report?: AutomationJobReport;
 }
 
@@ -83,6 +88,30 @@ export function verifyAutomationBearer(authHeader: string | undefined): {
   return { ok: true, status: 200, message: 'ok' };
 }
 
+function appendProgress(
+  existing: AutomationJobProgress | undefined,
+  stage: string,
+  stepIndex: number,
+  totalSteps: number,
+  detail: string
+): AutomationJobProgress {
+  const now = new Date().toISOString();
+  const prevLog = Array.isArray(existing?.log) ? existing!.log : [];
+  const lastMsg = prevLog.length > 0 ? prevLog[prevLog.length - 1].message : '';
+  const nextLog =
+    detail && detail !== lastMsg
+      ? [...prevLog, { at: now, message: detail }].slice(-MAX_PROGRESS_LOG)
+      : prevLog;
+  return {
+    stage,
+    stepIndex: Math.max(0, Math.min(totalSteps, Math.round(stepIndex))),
+    totalSteps: Math.max(1, Math.min(10, Math.round(totalSteps))),
+    detail,
+    updatedAt: now,
+    log: nextLog,
+  };
+}
+
 export function toJobSummary(job: AutomationJob): AutomationJobSummary {
   return {
     id: job.id,
@@ -97,6 +126,7 @@ export function toJobSummary(job: AutomationJob): AutomationJobSummary {
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
     dispatchedAt: job.dispatchedAt,
+    progress: job.progress,
     report: job.report,
   };
 }
@@ -117,7 +147,69 @@ function sanitizeOptionalHttpsUrl(raw: unknown): string | undefined {
   }
 }
 
+export function recoverStaleRunningJobs(): number {
+  const store = readStore();
+  const nowMs = Date.now();
+  let recovered = 0;
+
+  for (let i = 0; i < store.automationJobs.length; i += 1) {
+    const job = store.automationJobs[i];
+    if (job.status !== 'running') continue;
+
+    const lastActivityIso = job.progress?.updatedAt || job.dispatchedAt || job.updatedAt;
+    const lastActivityMs = new Date(lastActivityIso).getTime();
+    if (Number.isNaN(lastActivityMs) || nowMs - lastActivityMs < STALE_RUNNING_MS) {
+      continue;
+    }
+
+    const timeoutNote =
+      'The cloud browser stopped responding after starting. Check GitHub Actions logs and verify VIGIL_API_URL and VIGIL_AUTOMATION_SECRET match, then tap Retry.';
+    const nowIso = new Date().toISOString();
+    const updatedJob: AutomationJob = {
+      ...job,
+      status: 'error',
+      updatedAt: nowIso,
+      progress: appendProgress(
+        job.progress,
+        'timed_out',
+        job.progress?.stepIndex || 1,
+        job.progress?.totalSteps || 5,
+        'Timed out waiting for a response from the browser runner.'
+      ),
+      report: {
+        checkedAt: nowIso,
+        filledCount: 0,
+        filledFields: [],
+        uploadedFiles: [],
+        manualItems: [],
+        requiresLogin: false,
+        hasCaptcha: false,
+        portalOpen: true,
+        summary: timeoutNote,
+        error: 'Timed out waiting for runner callback (6 min).',
+      },
+    };
+    store.automationJobs[i] = updatedJob;
+    recovered += 1;
+
+    createServerNotification({
+      title: 'Auto-fill timed out',
+      body: `${updatedJob.title}: ${timeoutNote}`,
+      level: 'error',
+      opportunityId: updatedJob.opportunityId,
+      jobId: updatedJob.id,
+      dedupeKey: `timeout:${updatedJob.id}:${lastActivityIso}`,
+    });
+  }
+
+  if (recovered > 0) {
+    writeStore(store);
+  }
+  return recovered;
+}
+
 export function listAutomationJobs(): AutomationJobSummary[] {
+  recoverStaleRunningJobs();
   const store = readStore();
   return [...store.automationJobs]
     .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
@@ -283,10 +375,18 @@ export function cancelAutomationJob(jobId: string): AutomationJobSummary | null 
   const store = readStore();
   const idx = store.automationJobs.findIndex((j) => j.id === jobId);
   if (idx === -1) return null;
+  const existing = store.automationJobs[idx];
   store.automationJobs[idx] = {
-    ...store.automationJobs[idx],
+    ...existing,
     status: 'cancelled',
     updatedAt: new Date().toISOString(),
+    progress: appendProgress(
+      existing.progress,
+      'cancelled',
+      existing.progress?.stepIndex || 0,
+      existing.progress?.totalSteps || 5,
+      'Cancelled by you.'
+    ),
   };
   writeStore(store);
   return toJobSummary(store.automationJobs[idx]);
@@ -322,11 +422,19 @@ export function claimDueJobs(specificJobId?: string): AutomationJob[] {
       if (new Date(job.scheduledFor).getTime() > nowMs) continue;
     }
 
+    const nowIso = new Date().toISOString();
     const updated: AutomationJob = {
       ...job,
       status: 'running',
-      dispatchedAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      dispatchedAt: job.dispatchedAt || nowIso,
+      updatedAt: nowIso,
+      progress: appendProgress(
+        job.progress,
+        'starting',
+        2,
+        5,
+        'Cloud browser picked up your application and is starting up.'
+      ),
     };
     store.automationJobs[i] = updated;
     claimed.push(updated);
@@ -348,10 +456,41 @@ export function recordJobCallback(
   const idx = store.automationJobs.findIndex((j) => j.id === jobId);
   if (idx === -1) return null;
 
+  const existing = store.automationJobs[idx];
   const rawStatus = cleanString(body.status, 32) as AutomationJobStatus;
   const nextStatus: AutomationJobStatus = ALLOWED_CALLBACK_STATUSES.has(rawStatus)
     ? rawStatus
     : 'ready_for_review';
+
+  // Ignore late running heartbeats once a job is already completed or cancelled
+  if (
+    nextStatus === 'running' &&
+    (existing.status === 'completed' || existing.status === 'cancelled')
+  ) {
+    return toJobSummary(existing);
+  }
+
+  // Handle live progress heartbeat callback without creating spammy notifications
+  if (nextStatus === 'running') {
+    const rawProgress =
+      body.progress && typeof body.progress === 'object'
+        ? (body.progress as Record<string, unknown>)
+        : {};
+    const stage = cleanString(rawProgress.stage, 40) || 'working';
+    const stepIndex = Number(rawProgress.stepIndex) || existing.progress?.stepIndex || 2;
+    const totalSteps = Number(rawProgress.totalSteps) || existing.progress?.totalSteps || 5;
+    const detail = cleanString(rawProgress.detail, 220) || 'Working on your application…';
+    const nowIso = new Date().toISOString();
+    const updatedJob: AutomationJob = {
+      ...existing,
+      status: 'running',
+      updatedAt: nowIso,
+      progress: appendProgress(existing.progress, stage, stepIndex, totalSteps, detail),
+    };
+    store.automationJobs[idx] = updatedJob;
+    writeStore(store);
+    return toJobSummary(updatedJob);
+  }
 
   const rawReport =
     body.report && typeof body.report === 'object'
@@ -423,11 +562,19 @@ export function recordJobCallback(
     error: cleanString(rawReport.error, 300) || undefined,
   };
 
+  const nowIso = new Date().toISOString();
   const updatedJob: AutomationJob = {
-    ...store.automationJobs[idx],
+    ...existing,
     status: nextStatus,
     notified: true,
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
+    progress: appendProgress(
+      existing.progress,
+      nextStatus === 'error' ? 'error' : nextStatus === 'action_needed' ? 'action_needed' : 'review',
+      5,
+      5,
+      report.summary
+    ),
     report,
   };
   store.automationJobs[idx] = updatedJob;
@@ -518,11 +665,20 @@ export async function dispatchGitHubWorkflow(jobId: string): Promise<{
     throw new Error(`GitHub dispatch failed (HTTP ${response.status})${errText ? `: ${errText.slice(0, 140)}` : ''}`);
   }
 
+  const nowIso = new Date().toISOString();
   store.automationJobs[idx] = {
     ...store.automationJobs[idx],
     status: 'running',
-    dispatchedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    dispatchedAt: nowIso,
+    updatedAt: nowIso,
+    report: undefined,
+    progress: appendProgress(
+      undefined,
+      'queued',
+      1,
+      5,
+      `Sent to GitHub Actions (${cfg.workflowFile}). Waiting for the browser to boot…`
+    ),
   };
   writeStore(store);
 

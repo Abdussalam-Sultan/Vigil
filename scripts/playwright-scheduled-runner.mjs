@@ -791,17 +791,58 @@ async function fillVisibleFields(page, rules) {
   );
 }
 
+async function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function postCallback(apiBase, secret, jobId, status, report) {
-  const res = await fetch(`${apiBase}/api/automation/callback`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${secret}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ jobId, status, report }),
-  });
-  if (!res.ok) {
-    console.warn(`Callback failed for ${jobId}: HTTP ${res.status}`);
+  const delays = [0, 1200, 3000];
+  for (let attempt = 0; attempt < delays.length; attempt += 1) {
+    if (delays[attempt] > 0) await sleep(delays[attempt]);
+    try {
+      const res = await fetch(`${apiBase}/api/automation/callback`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${secret}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ jobId, status, report }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (res.ok) return true;
+      console.warn(
+        `Callback attempt ${attempt + 1} failed for ${jobId}: HTTP ${res.status}`
+      );
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        return false;
+      }
+    } catch (err) {
+      console.warn(
+        `Callback attempt ${attempt + 1} error for ${jobId}:`,
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+  return false;
+}
+
+async function postProgress(apiBase, secret, jobId, stage, stepIndex, detail) {
+  try {
+    await fetch(`${apiBase}/api/automation/callback`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secret}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        jobId,
+        status: 'running',
+        progress: { stage, stepIndex, totalSteps: 5, detail },
+      }),
+      signal: AbortSignal.timeout(8_000),
+    });
+  } catch {
+    // Non-blocking live progress update
   }
 }
 
@@ -903,6 +944,17 @@ async function runCloudMode() {
       const page = await context.newPage();
 
       try {
+        await postProgress(
+          apiBase,
+          secret,
+          job.id,
+          'browser',
+          2,
+          job.mode === 'fill_and_review' && (job.payload?.documents || []).length > 0
+            ? 'Browser started — downloading your attached files…'
+            : 'Browser started — opening the portal…'
+        );
+
         const localDocs =
           job.mode === 'fill_and_review'
             ? await downloadJobDocuments(apiBase, secret, job.payload?.documents || [], tempDocsDir)
@@ -910,6 +962,15 @@ async function runCloudMode() {
 
         await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
         await page.waitForTimeout(2200);
+
+        await postProgress(
+          apiBase,
+          secret,
+          job.id,
+          'scan',
+          3,
+          'Checking portal status and looking for the application form…'
+        );
 
         let gates = await detectPortalGates(page);
         let filled = [];
@@ -932,6 +993,14 @@ async function runCloudMode() {
               const safeApplyUrl = await validatePublicUrl(trigger.href);
               if (!safeApplyUrl || safeApplyUrl === page.url()) break;
               console.log(`Following Apply link: ${safeApplyUrl}`);
+              await postProgress(
+                apiBase,
+                secret,
+                job.id,
+                'scan',
+                3,
+                `Opening the application link (${trigger.text || 'Apply'})…`
+              );
               try {
                 await page.goto(safeApplyUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
                 await page.waitForTimeout(1800);
@@ -942,6 +1011,14 @@ async function runCloudMode() {
               }
             } else {
               console.log(`Clicking Apply button: ${trigger.text}`);
+              await postProgress(
+                apiBase,
+                secret,
+                job.id,
+                'scan',
+                3,
+                `Clicking "${trigger.text}" to reach the form…`
+              );
               try {
                 await page.getByRole('button', { name: trigger.text, exact: true }).first().click({ timeout: 5000 });
                 await page.waitForTimeout(1800);
@@ -962,11 +1039,29 @@ async function runCloudMode() {
           missingRequiredFields = stepFields
             .filter((f) => f.required && !f.filled)
             .map(({ k, l, t, required, options, step }) => ({ k, l, t, required, step, ...(options ? { options } : {}) }));
+          await postProgress(
+            apiBase,
+            secret,
+            job.id,
+            'fill',
+            4,
+            `Scanned ${discoveredFields.length} visible field${discoveredFields.length === 1 ? '' : 's'} — saving report…`
+          );
         } else if (job.mode === 'fill_and_review' && !gates.hasCaptcha && !gates.requiresLogin && !gates.portalClosed) {
           const rules = buildFieldRules(job.payload || {});
 
           for (let step = 1; step <= MAX_STEPS; step += 1) {
             stepsVisited = step;
+            await postProgress(
+              apiBase,
+              secret,
+              job.id,
+              'fill',
+              4,
+              step === 1
+                ? 'Filling matching answers on the form…'
+                : `Filling step ${step} of the application form…`
+            );
             const textRes = await fillVisibleFields(page, rules);
             filled = Array.from(new Set([...filled, ...textRes.filled]));
             skipped = Array.from(new Set([...skipped, ...textRes.skipped]));
@@ -999,6 +1094,14 @@ async function runCloudMode() {
               const nextBtn = await findSafeNextButton(page);
               if (!nextBtn) break;
               console.log(`Advancing safely via "${nextBtn.label}" (step ${step} -> ${step + 1})`);
+              await postProgress(
+                apiBase,
+                secret,
+                job.id,
+                'fill',
+                4,
+                `Filled ${filled.length} field${filled.length === 1 ? '' : 's'} — moving to step ${step + 1}…`
+              );
               const prevUrl = page.url();
               try {
                 await nextBtn.locator.click({ timeout: 5000 });
@@ -1018,10 +1121,23 @@ async function runCloudMode() {
           }
         }
 
+        await postProgress(
+          apiBase,
+          secret,
+          job.id,
+          'review',
+          5,
+          'Capturing screenshot and sending your report…'
+        );
+
         const checklist = (job.payload?.checklist || []).map((c) => `Attach: ${c}`);
         const manualItems = [...skipped, ...(uploadedFiles.length > 0 ? [] : checklist)];
         const screenshotPath = safeArtifactPath(`${safeId}.png`);
-        await page.screenshot({ path: screenshotPath, fullPage: true });
+        try {
+          await page.screenshot({ path: screenshotPath, fullPage: true, timeout: 15_000 });
+        } catch (shotErr) {
+          console.warn('Screenshot skipped:', shotErr instanceof Error ? shotErr.message : shotErr);
+        }
 
         const needsUserAction =
           gates.requiresLogin ||
@@ -1181,7 +1297,16 @@ async function runLocalPackMode(packArg) {
   }
 }
 
-export { isSafeNextLabel, matchDocumentToInput, scoreDocumentMatch };
+export {
+  buildFieldRules,
+  detectPortalGates,
+  extractVisibleFormFields,
+  fillVisibleFields,
+  isSafeNextLabel,
+  matchDocumentToInput,
+  scoreDocumentMatch,
+  uploadMatchingFiles,
+};
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));

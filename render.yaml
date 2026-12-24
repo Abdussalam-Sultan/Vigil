@@ -22,12 +22,3 @@ services:
         value: vigil-apply-scheduler.yml
       - key: GITHUB_TOKEN
         sync: false
-    # Optional: Upgrade from plan: free to starter and uncomment below
-    # so scheduled jobs and discovery history persist across redeploys.
-    # disk:
-    #   name: vigil-data
-    #   mountPath: /var/data
-    #   sizeGB: 1
-    # And add this envVar when using the disk:
-    #   - key: DATA_DIR
-    #     value: /var/data

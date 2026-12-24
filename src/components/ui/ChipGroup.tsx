@@ -19,10 +19,10 @@ export function ChipGroup({ options, selected, onToggle, multi = false }: ChipGr
             type="button"
             aria-pressed={isActive}
             onClick={() => onToggle(option)}
-            className={`cursor-pointer rounded-full border-[1.5px] px-[14px] py-[8px] text-[14px] whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.96] ${
+            className={`vigil-press min-h-[36px] cursor-pointer rounded-[9px] border px-[12px] py-[6px] text-[13.5px] whitespace-nowrap shrink-0 transition-colors ${
               isActive
-                ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)] font-medium'
-                : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--pr)]/60'
+                ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)] font-semibold'
+                : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] font-medium hover:border-[var(--bd-strong)] hover:bg-[var(--s2)]/60'
             }`}
           >
             {option}

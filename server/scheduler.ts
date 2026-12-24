@@ -1,4 +1,8 @@
-import { dispatchGitHubWorkflow, getAutomationConfig } from './automation.ts';
+import {
+  dispatchGitHubWorkflow,
+  getAutomationConfig,
+  recoverStaleRunningJobs,
+} from './automation.ts';
 import { isScanRunning, runDiscoveryScan } from './discovery.ts';
 import { createServerNotification } from './notifications.ts';
 import { readStore } from './store.ts';
@@ -62,6 +66,7 @@ async function runSchedulerTick(): Promise<void> {
   if (ticking) return;
   ticking = true;
   try {
+    recoverStaleRunningJobs();
     const store = readStore();
 
     // 1. Dispatch any due scheduled Playwright jobs automatically (works even when the app is closed)

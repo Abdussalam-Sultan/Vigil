@@ -347,7 +347,7 @@ export async function inspectOpportunityFormUrl(
   );
 }
 
-function fileToBase64(file: File): Promise<string> {
+function blobToBase64(blob: Blob, labelName: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -355,34 +355,49 @@ function fileToBase64(file: File): Promise<string> {
       const commaIdx = result.indexOf(',');
       resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
     };
-    reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
-    reader.readAsDataURL(file);
+    reader.onerror = () => reject(new Error(`Could not read ${labelName}.`));
+    reader.readAsDataURL(blob);
   });
+}
+
+export async function fetchServerDocuments(): Promise<UploadedDocumentResponse[]> {
+  const res = await fetch('/api/documents');
+  const data = await parseJsonOrThrow<{ documents: UploadedDocumentResponse[] }>(
+    res,
+    'Could not load stored documents'
+  );
+  return Array.isArray(data.documents) ? data.documents : [];
 }
 
 export async function uploadDocumentFile(
   key: string,
   label: string,
-  file: File
+  file: File | Blob,
+  filenameOverride?: string,
+  mimeTypeOverride?: string
 ): Promise<UploadedDocumentResponse> {
+  const filename =
+    filenameOverride || (file instanceof File ? file.name : 'document.pdf');
+  const mimeType =
+    mimeTypeOverride || file.type || 'application/octet-stream';
   if (file.size > 8 * 1024 * 1024) {
-    throw new Error(`${file.name} is larger than the 8 MB limit.`);
+    throw new Error(`${filename} is larger than the 8 MB limit.`);
   }
-  const contentBase64 = await fileToBase64(file);
+  const contentBase64 = await blobToBase64(file, filename);
   const res = await fetch('/api/documents', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       key,
       label,
-      filename: file.name,
-      mimeType: file.type || 'application/octet-stream',
+      filename,
+      mimeType,
       contentBase64,
     }),
   });
   const data = await parseJsonOrThrow<{ document: UploadedDocumentResponse }>(
     res,
-    `Could not upload ${file.name}`
+    `Could not upload ${filename}`
   );
   return data.document;
 }

@@ -201,36 +201,37 @@ export function AddUrlSheet({
       }`}
     >
       <div
-        className={`flex max-h-[92vh] w-full max-w-[560px] flex-col rounded-t-[26px] bg-[var(--s)] lg:rounded-[26px] ${
+        className={`flex max-h-[92vh] w-full max-w-[560px] flex-col rounded-t-[20px] border border-[var(--bd)] bg-[var(--s)] lg:rounded-[20px] ${
           closing ? 'anim-sheet-down' : 'anim-sheet-up'
         }`}
+        style={{ boxShadow: 'var(--sh-menu)' }}
       >
         <div
           aria-hidden="true"
-          className="mx-auto mt-[10px] mb-[2px] h-[4px] w-[36px] shrink-0 rounded-full bg-[var(--bd)] lg:hidden"
+          className="mx-auto mt-[10px] mb-[2px] h-[4px] w-[36px] shrink-0 rounded-full bg-[var(--bd-strong)] lg:hidden"
         />
 
-        <div className="flex shrink-0 items-start justify-between gap-[12px] px-[20px] pt-[12px] pb-[10px] lg:pt-[20px]">
+        <div className="flex shrink-0 items-start justify-between gap-[12px] px-[20px] pt-[12px] pb-[12px] lg:pt-[20px]">
           <div className="min-w-0 flex-1">
-            <h2 className="font-display text-[21px] font-bold text-[var(--tx)]">
+            <h2 className="font-display text-[20px] font-bold text-[var(--tx)]">
               Add from link
             </h2>
-            <p className="m-0 mt-[2px] text-[13.5px] text-[var(--mu)]">
-              Paste any scholarship, SIWES, grant, or job announcement.
+            <p className="m-0 mt-[2px] text-[13px] leading-[1.45] text-[var(--mu)]">
+              Paste any scholarship, internship, grant, or job link.
             </p>
           </div>
           <button
             type="button"
             onClick={handleClose}
             aria-label="Close"
-            className="flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--bg)] text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+            className="flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-[9px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
           >
             <X className="h-[18px] w-[18px]" />
           </button>
         </div>
 
-        <div className="vigil-scroll min-h-0 flex-1 overflow-y-auto px-[20px] pb-[18px]">
-        <label className="mt-[6px] mb-[5px] block text-[13px] font-medium text-[var(--mu)]">
+        <div className="vigil-scroll min-h-0 flex-1 overflow-y-auto px-[20px] pb-[20px]">
+        <label className="mt-[4px] mb-[5px] block text-[12.5px] font-medium text-[var(--mu)]">
           Opportunity URL
         </label>
         <div className="flex flex-col gap-[8px] sm:flex-row">
@@ -250,7 +251,7 @@ export function AddUrlSheet({
             <button
               type="button"
               onClick={handleCancelExtract}
-              className="min-h-[46px] cursor-pointer whitespace-nowrap shrink-0 rounded-[14px] border border-[var(--bd)] bg-[var(--s)] px-[16px] py-[12px] text-[14px] font-semibold text-[var(--tx)] hover:text-[var(--rd)]"
+              className="vigil-press min-h-[42px] cursor-pointer whitespace-nowrap shrink-0 rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[16px] text-[13.5px] font-semibold text-[var(--tx)] hover:text-[var(--rd)]"
             >
               Cancel
             </button>
@@ -259,7 +260,7 @@ export function AddUrlSheet({
               type="button"
               disabled={!url.trim()}
               onClick={() => void handleExtract()}
-              className="min-h-[46px] cursor-pointer whitespace-nowrap shrink-0 rounded-[14px] border-0 bg-[var(--pl)] px-[16px] py-[12px] text-[14px] font-semibold text-[var(--pr)] transition-all duration-150 hover:opacity-90 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
+              className="vigil-press min-h-[42px] cursor-pointer whitespace-nowrap shrink-0 rounded-[10px] border border-[var(--bd)] bg-[var(--pl)] px-[16px] text-[13.5px] font-semibold text-[var(--pr)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
             >
               Extract details
             </button>
@@ -267,7 +268,9 @@ export function AddUrlSheet({
         </div>
 
         {extractStatus && (
-          <p className="mt-[8px] mb-0 text-[13px] text-[var(--mu)]">{extractStatus}</p>
+          <p className="mt-[8px] mb-0 text-[13px] leading-[1.48] text-[var(--mu)] [overflow-wrap:anywhere]">
+            {extractStatus}
+          </p>
         )}
 
         <label className="mt-[14px] mb-[5px] block text-[13px] font-medium text-[var(--mu)]">
@@ -339,26 +342,26 @@ export function AddUrlSheet({
 
         </div>
 
-        <div className="pb-safe-sheet shrink-0 border-t border-[var(--bd)] bg-[var(--s)] px-[20px] pt-[12px] lg:rounded-b-[26px] lg:pb-[18px]">
+        <div className="pb-safe-sheet shrink-0 border-t border-[var(--bd)] bg-[var(--s)] px-[20px] pt-[12px] lg:rounded-b-[20px] lg:pb-[18px]">
           <div className="flex gap-[8px]">
             <button
               type="button"
               onClick={handleClose}
-              className="min-h-[46px] cursor-pointer rounded-[13px] border border-[var(--bd)] bg-transparent px-[14px] text-[14px] font-semibold text-[var(--mu)] transition-colors hover:text-[var(--tx)]"
+              className="vigil-press min-h-[44px] cursor-pointer rounded-[10px] border border-[var(--bd)] bg-transparent px-[14px] text-[13.5px] font-semibold text-[var(--mu)] hover:text-[var(--tx)]"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={() => handleSubmit(false)}
-              className="min-h-[46px] flex-1 cursor-pointer rounded-[13px] border-0 bg-[var(--s2)] px-[14px] text-[14px] font-semibold text-[var(--tx)] transition-opacity hover:opacity-90 active:scale-[0.98]"
+              className="vigil-press min-h-[44px] flex-1 cursor-pointer rounded-[10px] border-0 bg-[var(--s2)] px-[14px] text-[13.5px] font-semibold text-[var(--tx)] hover:opacity-90"
             >
               Save for later
             </button>
             <button
               type="button"
               onClick={() => handleSubmit(true)}
-              className="min-h-[46px] flex-[1.3] cursor-pointer rounded-[13px] border-0 bg-[var(--pr)] px-[14px] text-[14px] font-semibold text-[var(--pt)] transition-opacity hover:opacity-95 active:scale-[0.98]"
+              className="vigil-press min-h-[44px] flex-[1.25] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[14px] text-[13.5px] font-semibold text-[var(--pt)] hover:opacity-90"
             >
               Track &amp; draft
             </button>

@@ -135,9 +135,9 @@ export function TodayView({
                 onClick={onOpenSearch}
                 aria-label="Search opportunities"
                 title="Search"
-                className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border border-[var(--bd)]/90 bg-[var(--s)] text-[var(--tx)] hover:border-[var(--pr)]/55 hover:text-[var(--pr)]"
+                className="vigil-press flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-[10px] border border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--bd-strong)] hover:text-[var(--pr)]"
               >
-                <Search className="h-[17px] w-[17px]" strokeWidth={2} />
+                <Search className="h-[16px] w-[16px]" strokeWidth={1.9} />
               </button>
 
               {allWaiting.length > 0 && (
@@ -155,17 +155,17 @@ export function TodayView({
                       ? `Filtered (${filteredWaiting.length})`
                       : 'Filter'
                   }
-                  className={`vigil-press relative flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border ${
+                  className={`vigil-press relative flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-[10px] border ${
                     filtersOpen || hasActiveFilters
-                      ? 'border-[var(--pr)] bg-[var(--pl)]/75 text-[var(--pr)]'
-                      : 'border-[var(--bd)]/90 bg-[var(--s)] text-[var(--tx)] hover:border-[var(--pr)]/55 hover:text-[var(--pr)]'
+                      ? 'border-[var(--pr)] bg-[var(--pl)] text-[var(--pr)]'
+                      : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--bd-strong)] hover:text-[var(--pr)]'
                   }`}
                 >
-                  <SlidersHorizontal className="h-[17px] w-[17px]" strokeWidth={2} />
+                  <SlidersHorizontal className="h-[16px] w-[16px]" strokeWidth={1.9} />
                   {hasActiveFilters && (
                     <span
                       aria-hidden="true"
-                      className="anim-pop absolute top-[5px] right-[5px] h-[7px] w-[7px] rounded-full bg-[var(--pr)]"
+                      className="anim-pop absolute top-[6px] right-[6px] h-[6px] w-[6px] rounded-full bg-[var(--pr)]"
                     />
                   )}
                 </button>
@@ -176,9 +176,9 @@ export function TodayView({
                 onClick={onOpenAddUrl}
                 aria-label="Add opportunity from link"
                 title="Add link"
-                className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--pr)] text-[var(--pt)] hover:opacity-92 lg:hidden"
+                className="vigil-press flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-[10px] border-0 bg-[var(--pr)] text-[var(--pt)] hover:opacity-90 lg:hidden"
               >
-                <Plus className="h-[19px] w-[19px]" strokeWidth={2.25} />
+                <Plus className="h-[18px] w-[18px]" strokeWidth={2.25} />
               </button>
             </div>
           </div>
@@ -227,7 +227,7 @@ export function TodayView({
                     type="button"
                     onClick={() => setFiltersOpen(false)}
                     aria-label="Close filters"
-                    className="flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--bg)] text-[var(--mu)] hover:text-[var(--tx)]"
+                    className="flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
                   >
                     <X className="h-[14px] w-[14px]" />
                   </button>
@@ -298,21 +298,21 @@ export function TodayView({
 
         {/* Main Match Card / Empty / Filtered-Out State */}
         {allWaiting.length === 0 ? (
-          <div className="vigil-card anim-card-swap rounded-[16px] px-[24px] py-[44px] text-center">
-            <h2 className="font-display mb-[6px] text-[22px] font-bold text-[var(--tx)]">
+          <div className="vigil-card anim-card-swap rounded-[14px] px-[24px] py-[44px] text-center">
+            <h2 className="font-display mb-[6px] text-[21px] font-bold text-[var(--tx)]">
               {busy ? 'Looking for matches…' : 'You’re all caught up'}
             </h2>
-            <p className="m-0 mx-auto max-w-[320px] text-[14.5px] leading-[1.55] text-[var(--mu)]">
+            <p className="m-0 mx-auto max-w-[340px] text-[14.5px] leading-[1.55] text-[var(--mu)]">
               {busy
                 ? 'Searching across the web for opportunities that fit your profile.'
-                : `Next automatic check is set for ${state.time}. Run a search now or paste any official link.`}
+                : `Next scheduled check is set for ${state.time}. Run a search now or paste any official link.`}
             </p>
             <div className="mt-[22px] flex flex-col gap-[10px] sm:mx-auto sm:max-w-[360px] sm:flex-row">
               {busy ? (
                 <button
                   type="button"
                   onClick={onCancelScan}
-                  className="min-h-[48px] flex-1 cursor-pointer rounded-[13px] border border-[var(--bd)] bg-[var(--s2)] px-[18px] py-[12px] text-[14.5px] font-semibold text-[var(--tx)] transition-colors hover:text-[var(--rd)]"
+                  className="min-h-[44px] flex-1 cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--s2)] px-[18px] py-[10px] text-[14px] font-semibold text-[var(--tx)] transition-colors hover:text-[var(--rd)]"
                 >
                   Cancel search
                 </button>
@@ -320,7 +320,7 @@ export function TodayView({
                 <button
                   type="button"
                   onClick={onScan}
-                  className="inline-flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-[8px] rounded-[13px] border-0 bg-[var(--pr)] px-[18px] py-[12px] text-[14.5px] font-semibold text-[var(--pt)] transition-opacity hover:opacity-92 active:scale-[0.98]"
+                  className="vigil-press inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-[8px] rounded-[10px] border-0 bg-[var(--pr)] px-[18px] py-[10px] text-[14px] font-semibold text-[var(--pt)] hover:opacity-90"
                 >
                   <RefreshCw className="h-[15px] w-[15px]" />
                   Find new matches
@@ -329,15 +329,15 @@ export function TodayView({
               <button
                 type="button"
                 onClick={onOpenAddUrl}
-                className="min-h-[48px] flex-1 cursor-pointer rounded-[13px] border border-[var(--bd)] bg-[var(--s)] px-[18px] py-[12px] text-[14.5px] font-semibold text-[var(--tx)] transition-colors hover:bg-[var(--s2)] active:scale-[0.98]"
+                className="vigil-press min-h-[44px] flex-1 cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[18px] py-[10px] text-[14px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
               >
                 Paste a link
               </button>
             </div>
           </div>
         ) : !current ? (
-          <div className="vigil-card anim-card-swap rounded-[16px] px-[24px] py-[40px] text-center">
-            <h2 className="font-display mb-[6px] text-[20px] font-bold text-[var(--tx)]">
+          <div className="vigil-card anim-card-swap rounded-[14px] px-[24px] py-[40px] text-center">
+            <h2 className="font-display mb-[6px] text-[19px] font-bold text-[var(--tx)]">
               No waiting matches fit these filters
             </h2>
             <p className="m-0 mb-[18px] text-[14px] text-[var(--mu)]">
@@ -346,7 +346,7 @@ export function TodayView({
             <button
               type="button"
               onClick={clearFilters}
-              className="min-h-[44px] cursor-pointer rounded-[12px] border-0 bg-[var(--pr)] px-[18px] py-[10px] text-[14px] font-semibold text-[var(--pt)]"
+              className="vigil-press min-h-[42px] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[18px] py-[10px] text-[14px] font-semibold text-[var(--pt)]"
             >
               Reset filters
             </button>
@@ -428,18 +428,18 @@ export function TodayView({
                     key={item.id}
                     type="button"
                     onClick={() => onBringToFront(item.id)}
-                    className="flex min-h-[56px] w-full cursor-pointer items-center justify-between gap-[10px] border-0 bg-transparent px-[2px] py-[11px] text-left transition-colors hover:text-[var(--pr)]"
+                    className="group flex min-h-[56px] w-full cursor-pointer items-start justify-between gap-[10px] border-0 bg-transparent px-[2px] py-[12px] text-left transition-colors"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[14px] font-semibold text-[var(--tx)]">
+                      <div className="line-clamp-2 text-[13.5px] font-semibold leading-[1.35] text-[var(--tx)] transition-colors group-hover:text-[var(--pr)] [overflow-wrap:anywhere]">
                         {item.title}
                       </div>
-                      <div className="mt-[2px] truncate text-[12.5px] text-[var(--mu)]">
+                      <div className="mt-[3px] truncate text-[12px] text-[var(--mu)]">
                         {item.provider}
                         {d !== null && d >= 0 ? ` · ${d}d left` : ''}
                       </div>
                     </div>
-                    <span className="tabular-nums shrink-0 text-[13.5px] font-semibold text-[var(--pr)]">
+                    <span className="tabular-nums shrink-0 pt-[1px] text-[13px] font-semibold text-[var(--pr)]">
                       {Number(item.match) || 0}%
                     </span>
                   </button>
@@ -565,28 +565,28 @@ function MatchCard({
 
   return (
     <>
-      <article className="vigil-card anim-card-swap mb-[14px] rounded-[16px] p-[20px] sm:p-[26px]">
+      <article className="vigil-card anim-card-swap mb-[14px] rounded-[14px] p-[20px] sm:p-[26px]">
         {/* Unboxed Header Kicker + Match Score */}
         <div className="flex items-start justify-between gap-[14px]">
           <p
-            className={`m-0 pt-[3px] text-[13px] font-semibold leading-[1.35] ${
+            className={`m-0 pt-[2px] text-[12.5px] font-semibold leading-[1.4] ${
               isStretch ? 'text-[var(--stretch-tx)]' : 'text-[var(--pr)]'
             }`}
           >
             {kickerParts.join(' · ')}
           </p>
-          <div className="font-display tabular-nums shrink-0 text-[28px] font-bold leading-none text-[var(--tx)]">
+          <div className="font-display tabular-nums shrink-0 text-[26px] font-bold leading-none text-[var(--tx)]">
             {matchScore}
-            <span className="ml-[2px] text-[13px] font-medium text-[var(--mu)]">% fit</span>
+            <span className="ml-[2px] text-[12.5px] font-medium text-[var(--mu)]">% fit</span>
           </div>
         </div>
 
         {/* Title & Source */}
-        <h2 className="font-display mt-[12px] mb-[6px] text-[23px] font-bold leading-[1.16] tracking-[-0.02em] text-[var(--tx)] sm:text-[27px]">
+        <h2 className="font-display mt-[12px] mb-[6px] text-[22px] font-bold leading-[1.2] tracking-[-0.02em] text-[var(--tx)] [overflow-wrap:anywhere] sm:text-[26px]">
           {item.title}
         </h2>
-        <div className="flex flex-wrap items-center gap-x-[8px] gap-y-[2px] text-[14.5px] text-[var(--mu)]">
-          <span>{item.provider}</span>
+        <div className="flex flex-wrap items-center gap-x-[8px] gap-y-[2px] text-[14px] leading-[1.45] text-[var(--mu)]">
+          <span className="[overflow-wrap:anywhere]">{item.provider}</span>
           {item.url && /^https?:\/\//i.test(item.url) && (
             <>
               <span aria-hidden="true">·</span>
@@ -603,11 +603,11 @@ function MatchCard({
           )}
         </div>
 
-        {/* Clean Hairline Key Facts Strip (no nested grey boxes) */}
-        <div className="my-[22px] grid grid-cols-2 gap-x-[16px] gap-y-[14px] border-y border-[var(--bd)] py-[16px] sm:grid-cols-4">
+        {/* Clean Hairline Key Facts Strip */}
+        <div className="my-[20px] grid grid-cols-2 gap-x-[16px] gap-y-[14px] border-y border-[var(--bd)] py-[15px] sm:grid-cols-4">
           <div>
             <div className="text-[12px] text-[var(--mu)]">Value</div>
-            <div className="mt-[2px] text-[14.5px] font-semibold text-[var(--tx)]">
+            <div className="mt-[2px] text-[14px] font-semibold leading-[1.35] text-[var(--tx)] [overflow-wrap:anywhere]">
               {item.amount || 'See site'}
             </div>
           </div>
@@ -615,7 +615,7 @@ function MatchCard({
           <div>
             <div className="text-[12px] text-[var(--mu)]">Deadline</div>
             <div
-              className={`tabular-nums mt-[2px] text-[14.5px] font-semibold ${
+              className={`tabular-nums mt-[2px] text-[14px] font-semibold leading-[1.35] ${
                 isUrgent ? 'text-[var(--rd)]' : 'text-[var(--tx)]'
               }`}
             >
@@ -629,7 +629,7 @@ function MatchCard({
 
           <div>
             <div className="text-[12px] text-[var(--mu)]">Est. time</div>
-            <div className="tabular-nums mt-[2px] text-[14.5px] font-semibold text-[var(--tx)]">
+            <div className="tabular-nums mt-[2px] text-[14px] font-semibold leading-[1.35] text-[var(--tx)]">
               {Number(item.minutes) || 15} min
             </div>
           </div>
@@ -637,7 +637,7 @@ function MatchCard({
           <div>
             <div className="text-[12px] text-[var(--mu)]">Missing</div>
             <div
-              className={`tabular-nums mt-[2px] text-[14.5px] font-semibold ${
+              className={`tabular-nums mt-[2px] text-[14px] font-semibold leading-[1.35] ${
                 missing.length > 0 ? 'text-[var(--am)]' : 'text-[var(--pr)]'
               }`}
             >
@@ -648,16 +648,16 @@ function MatchCard({
 
         {/* Fit Reasons */}
         {(item.fit || []).length > 0 && (
-          <ul className="m-0 mb-[16px] flex list-none flex-col gap-[9px] p-0">
+          <ul className="m-0 mb-[16px] flex max-w-[65ch] list-none flex-col gap-[9px] p-0">
             {item.fit.slice(0, 3).map((reason, idx) => (
               <li
                 key={idx}
                 style={{ '--stagger': idx } as React.CSSProperties}
-                className="anim-stagger-item flex items-start gap-[10px] text-[14.5px] leading-[1.48] text-[var(--tx)]"
+                className="anim-stagger-item flex items-start gap-[10px] text-[14px] leading-[1.55] text-[var(--tx)] [overflow-wrap:anywhere]"
               >
                 <Check
                   aria-hidden="true"
-                  className="mt-[3px] h-[16px] w-[16px] shrink-0 text-[var(--pr)]"
+                  className="mt-[4px] h-[15px] w-[15px] shrink-0 text-[var(--pr)]"
                   strokeWidth={2.4}
                 />
                 <span>{reason}</span>
@@ -669,47 +669,48 @@ function MatchCard({
         {/* Quiet Eligibility Note */}
         {item.watch && (
           <p
-            className="m-0 mb-[16px] flex items-start gap-[8px] rounded-[12px] px-[13px] py-[10px] text-[13.5px] leading-[1.45]"
+            className="m-0 mb-[16px] flex max-w-[65ch] items-start gap-[8px] rounded-[10px] border px-[12px] py-[10px] text-[13px] leading-[1.5] [overflow-wrap:anywhere]"
             style={{
               backgroundColor: 'var(--warn-bg)',
+              borderColor: 'var(--warn-bd)',
               color: 'var(--warn-tx)',
             }}
           >
-            <Info aria-hidden="true" className="mt-[2px] h-[15px] w-[15px] shrink-0 opacity-85" />
+            <Info aria-hidden="true" className="mt-[2px] h-[14px] w-[14px] shrink-0" />
             <span>{item.watch}</span>
           </p>
         )}
 
         {/* Clean Unboxed Requirements Checklist */}
         {(item.req || []).length > 0 && (
-          <div className="border-t border-[var(--bd)] pt-[14px]">
-            <div className="mb-[9px] text-[12.5px] font-semibold text-[var(--mu)]">
+          <div className="border-t border-[var(--bd)] pt-[15px]">
+            <div className="mb-[10px] text-[12px] font-semibold text-[var(--mu)]">
               Requirements
             </div>
-            <div className="grid grid-cols-1 gap-[7px] sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-x-[16px] gap-y-[8px] sm:grid-cols-2">
               {item.req.map((req) => {
                 const hasIt = hasRequirement(state, item, req.k);
                 return (
                   <div
                     key={req.k}
-                    className={`flex items-center gap-[8px] text-[13.5px] ${
+                    className={`flex items-start gap-[8px] text-[13.5px] leading-[1.4] ${
                       hasIt ? 'text-[var(--tx)]' : 'font-medium text-[var(--am)]'
                     }`}
                   >
                     {hasIt ? (
                       <Check
                         aria-hidden="true"
-                        className="h-[14px] w-[14px] shrink-0 text-[var(--pr)]"
+                        className="mt-[2.5px] h-[14px] w-[14px] shrink-0 text-[var(--pr)]"
                         strokeWidth={2.5}
                       />
                     ) : (
                       <Circle
                         aria-hidden="true"
-                        className="h-[13px] w-[13px] shrink-0 text-[var(--am)]"
+                        className="mt-[3px] h-[13px] w-[13px] shrink-0 text-[var(--am)]"
                         strokeWidth={2}
                       />
                     )}
-                    <span className="truncate">{req.l}</span>
+                    <span className="line-clamp-2 [overflow-wrap:anywhere]">{req.l}</span>
                   </div>
                 );
               })}
@@ -722,14 +723,14 @@ function MatchCard({
           <button
             type="button"
             onClick={() => onSkip(item)}
-            className="vigil-press h-[46px] shrink-0 cursor-pointer rounded-[11px] border border-[var(--bd)] bg-transparent px-[18px] text-[14px] font-semibold text-[var(--tx)] whitespace-nowrap hover:bg-[var(--s2)]"
+            className="vigil-press h-[46px] shrink-0 cursor-pointer rounded-[10px] border border-[var(--bd)] bg-transparent px-[18px] text-[14px] font-semibold text-[var(--tx)] whitespace-nowrap hover:bg-[var(--s2)]"
           >
             Skip
           </button>
           <button
             type="button"
             onClick={() => onApply(item)}
-            className="group vigil-press inline-flex h-[46px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-[11px] border-0 bg-[var(--pr)] px-[14px] text-[14px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-92 sm:text-[14.5px]"
+            className="group vigil-press inline-flex h-[46px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-[10px] border-0 bg-[var(--pr)] px-[14px] text-[14px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-90 sm:text-[14.5px]"
           >
             <span>Prepare application</span>
             <ArrowRight
