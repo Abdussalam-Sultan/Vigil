@@ -875,7 +875,7 @@ export async function extractOpportunityFromUrl(
           'Extract accurate details and requirements strictly from the text. Never invent generic form fields. Output valid JSON only.',
         store: false,
       }),
-      15_000,
+      35_000,
       'Page extraction'
     );
     rawText = extractTextAndCitations(interaction).text;
@@ -937,7 +937,7 @@ export async function extractOpportunityFromUrl(
         tools: [{ type: 'url_context' }],
         store: false,
       }),
-      18_000,
+      40_000,
       'Link extraction'
     );
     rawText = extractTextAndCitations(interaction).text;
@@ -1085,7 +1085,7 @@ Write a grounded 3-paragraph statement (200-280 words), 3-4 practical short-answ
         },
       },
     }),
-    20_000,
+    60_000,
     'Application draft'
   );
 

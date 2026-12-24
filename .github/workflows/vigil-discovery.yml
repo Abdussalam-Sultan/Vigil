@@ -16,10 +16,10 @@ jobs:
     steps:
       - name: Trigger live opportunity scan
         env:
-          VIGIL_API_URL: ${{ secrets.VIGIL_API_URL }}
+          VIGIL_API_URL: ${{ secrets.VIGIL_API_URL || vars.VIGIL_API_URL }}
         run: |
           if [ -z "$VIGIL_API_URL" ]; then
-            echo "VIGIL_API_URL secret is not set yet. Skipping scan."
+            echo "VIGIL_API_URL secret/variable is not set yet. Skipping scan."
             exit 0
           fi
           BASE_URL="${VIGIL_API_URL%/}"
