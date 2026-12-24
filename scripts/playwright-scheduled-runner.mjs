@@ -575,12 +575,32 @@ async function detectPortalGates(page) {
     const captchaEl = document.querySelector(
       'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .g-recaptcha, .h-captcha, .cf-turnstile'
     );
-    const hasCaptchaText =
-      bodyText.includes('verify you are human') ||
+    const isInterstitial =
       bodyText.includes('checking your browser') ||
       bodyText.includes('verifying your browser') ||
       bodyText.includes('vercel security checkpoint') ||
-      bodyText.includes('attention required');
+      bodyText.includes('attention required') ||
+      bodyText.includes('just a moment...') ||
+      bodyText.includes('enable javascript and cookies');
+    const hasVerifyHumanText = bodyText.includes('verify you are human');
+    const hasCaptcha = Boolean(captchaEl) || isInterstitial || hasVerifyHumanText;
+
+    const visibleFormInputs = Array.from(
+      document.querySelectorAll('input, textarea, select')
+    ).filter((el) => {
+      if (!isVisible(el)) return false;
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'textarea' || tag === 'select') return true;
+      const t = (el.getAttribute('type') || 'text').toLowerCase();
+      return !['hidden', 'submit', 'button', 'reset', 'image', 'password', 'search', 'checkbox', 'radio'].includes(t);
+    });
+
+    // Only treat CAPTCHA as a full blocker when an interstitial hides the form
+    // or there are fewer than 2 visible application inputs to fill.
+    // Accessible forms with an in-form or invisible reCAPTCHA v3 badge can still be filled
+    // and paused before Submit so the user completes the check themselves.
+    const blockingCaptcha =
+      isInterstitial || ((Boolean(captchaEl) || hasVerifyHumanText) && visibleFormInputs.length < 2);
 
     const hasExplicitLoginHeading = Array.from(document.querySelectorAll('h1, h2, form button'))
       .filter(isVisible)
@@ -594,7 +614,8 @@ async function detectPortalGates(page) {
 
     return {
       requiresLogin,
-      hasCaptcha: Boolean(captchaEl) || hasCaptchaText,
+      hasCaptcha,
+      blockingCaptcha,
       pageTitle: (document.title || '').trim(),
       portalClosed:
         /\b(applications? (are |is )?(now )?closed|deadline has passed|no longer accepting|this position has been filled)\b/i.test(
@@ -981,7 +1002,7 @@ async function runCloudMode() {
         let followedApplyLink = false;
         let stepsVisited = 1;
 
-        if (!gates.hasCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+        if (!gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
           // Follow an obvious Apply link or button (up to 2 hops) if the current page has no form fields
           for (let hop = 0; hop < 2; hop += 1) {
             const currentFields = await extractVisibleFormFields(page, 1);
@@ -1029,11 +1050,11 @@ async function runCloudMode() {
             }
 
             gates = await detectPortalGates(page);
-            if (gates.hasCaptcha || gates.requiresLogin || gates.portalClosed) break;
+            if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
           }
         }
 
-        if (job.mode === 'scan_fields' && !gates.hasCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+        if (job.mode === 'scan_fields' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
           const stepFields = await extractVisibleFormFields(page, 1);
           discoveredFields = mergeDiscoveredFields(discoveredFields, stepFields);
           missingRequiredFields = stepFields
@@ -1047,7 +1068,7 @@ async function runCloudMode() {
             4,
             `Scanned ${discoveredFields.length} visible field${discoveredFields.length === 1 ? '' : 's'} — saving report…`
           );
-        } else if (job.mode === 'fill_and_review' && !gates.hasCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+        } else if (job.mode === 'fill_and_review' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
           const rules = buildFieldRules(job.payload || {});
 
           for (let step = 1; step <= MAX_STEPS; step += 1) {
@@ -1107,7 +1128,7 @@ async function runCloudMode() {
                 await nextBtn.locator.click({ timeout: 5000 });
                 await page.waitForTimeout(2000);
                 gates = await detectPortalGates(page);
-                if (gates.hasCaptcha || gates.requiresLogin || gates.portalClosed) break;
+                if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
                 const afterFields = await extractVisibleFormFields(page, step + 1);
                 if (page.url() === prevUrl && JSON.stringify(afterFields.map((f) => f.k)) === JSON.stringify(snapshotFields.map((f) => f.k))) {
                   break;
@@ -1131,7 +1152,15 @@ async function runCloudMode() {
         );
 
         const checklist = (job.payload?.checklist || []).map((c) => `Attach: ${c}`);
-        const manualItems = [...skipped, ...(uploadedFiles.length > 0 ? [] : checklist)];
+        const captchaReminder =
+          gates.hasCaptcha && !gates.blockingCaptcha
+            ? ['Complete the verification check (reCAPTCHA) yourself before clicking Submit.']
+            : [];
+        const manualItems = [
+          ...captchaReminder,
+          ...skipped,
+          ...(uploadedFiles.length > 0 ? [] : checklist),
+        ];
         const screenshotPath = safeArtifactPath(`${safeId}.png`);
         try {
           await page.screenshot({ path: screenshotPath, fullPage: true, timeout: 15_000 });
@@ -1141,7 +1170,7 @@ async function runCloudMode() {
 
         const needsUserAction =
           gates.requiresLogin ||
-          gates.hasCaptcha ||
+          gates.blockingCaptcha ||
           gates.portalClosed ||
           missingRequiredFields.length > 0 ||
           (job.mode === 'fill_and_review' && filled.length === 0 && uploadedFiles.length === 0);
@@ -1149,14 +1178,16 @@ async function runCloudMode() {
         let summary = '';
         if (gates.portalClosed) {
           summary = 'Portal appears closed or no longer accepting applications.';
-        } else if (gates.hasCaptcha) {
+        } else if (gates.blockingCaptcha) {
           summary = 'Browser security check / CAPTCHA blocked automatic reading. Open the official link on your device to continue.';
         } else if (gates.requiresLogin) {
           summary = followedApplyLink
             ? 'Followed the Apply link and reached a sign-in page. Log in on your device to finish and submit.'
             : 'Portal requires account sign-in first. Open the link on your phone/laptop to log in and finish.';
         } else if (job.mode === 'preflight_check') {
-          summary = 'Pre-flight check passed: portal is live and open for applications.';
+          summary = gates.hasCaptcha
+            ? 'Portal is open (includes an in-form verification check you will complete on Submit).'
+            : 'Pre-flight check passed: portal is live and open for applications.';
         } else if (job.mode === 'scan_fields') {
           summary =
             discoveredFields.length > 0
