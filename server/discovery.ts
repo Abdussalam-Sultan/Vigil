@@ -731,7 +731,20 @@ export async function inspectOpportunityForm(rawUrl: string): Promise<FormInspec
     ...(f.options && f.options.length > 0 ? { options: f.options } : {}),
   }));
 
-  if (directFields.length > 0) {
+  const isLikelyApplicationForm = (
+    fields: Array<{ k: string; l: string; t: FormFieldType }>
+  ): boolean => {
+    if (fields.length >= 3) return true;
+    return fields.some(
+      (f) =>
+        ['email', 'file', 'textarea', 'tel'].includes(f.t) ||
+        /\b(full[\s_-]?name|first[\s_-]?name|last[\s_-]?name|applicant|e-?mail|phone|cv|resume|transcript|essay|statement)\b/i.test(
+          `${f.k} ${f.l}`
+        )
+    );
+  };
+
+  if (directFields.length > 0 && isLikelyApplicationForm(directFields)) {
     return {
       url: cleanUrl,
       finalUrl,
@@ -768,7 +781,7 @@ export async function inspectOpportunityForm(rawUrl: string): Promise<FormInspec
         ...(f.required ? { required: true } : {}),
         ...(f.options && f.options.length > 0 ? { options: f.options } : {}),
       }));
-      if (hopFields.length > 0) {
+      if (hopFields.length > 0 && isLikelyApplicationForm(hopFields)) {
         return {
           url: cleanUrl,
           finalUrl: hop.finalUrl || firstApplyUrl,

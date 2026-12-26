@@ -280,8 +280,12 @@ function extractFormStructure(
   const formFields: ExtractedFormField[] = [];
   const seenKeys = new Set<string>();
 
-  // Scan input, textarea, select
-  for (const m of html.matchAll(/<(input|textarea|select)\b([^>]*)>([\s\S]*?<\/\1>)?/gi)) {
+  // Scan input, textarea, select from main content only (skip header, nav, footer chrome)
+  const formHtml = html
+    .replace(/<(header|nav|footer|aside)\b[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ');
+
+  for (const m of formHtml.matchAll(/<(input|textarea|select)\b([^>]*)>([\s\S]*?<\/\1>)?/gi)) {
     const tag = m[1].toLowerCase();
     const attrs = m[2];
     const inner = m[3] || '';
@@ -302,9 +306,21 @@ function extractFormStructure(
       name.replace(/[_-]+/g, ' ').trim();
 
     if (!rawLabel) continue;
-    // Skip site search, newsletter, cookie, or honeypot fields
-    if (/\b(site[\s_-]?search|search|newsletter|subscribe|cookie|honeypot|csrf|token|captcha)\b/i.test(`${rawLabel} ${name}`)) {
+    // Skip site search, language switchers, newsletter, cookie, or honeypot fields
+    if (
+      /\b(site[\s_-]?search|search|keyword|newsletter|subscribe|cookie|honeypot|csrf|token|captcha|language|locale|currency|sort[\s_-]?by|filter[\s_-]?by)\b/i.test(
+        `${rawLabel} ${name} ${id}`
+      )
+    ) {
       continue;
+    }
+    if (tag === 'select') {
+      const quickOpts = Array.from(inner.matchAll(/<option\b[^>]*>([\s\S]*?)<\/option>/gi))
+        .map((om) => decodeHtmlAttr(om[1].replace(/<[^>]+>/g, ' ')).trim())
+        .filter(Boolean);
+      if (quickOpts.length > 0 && quickOpts.length <= 12 && quickOpts.every((o) => /^[A-Z]{2}(-[A-Z]{2})?$/.test(o))) {
+        continue;
+      }
     }
 
     const cleanLabel = rawLabel.replace(/\*+$/, '').trim().slice(0, 80);

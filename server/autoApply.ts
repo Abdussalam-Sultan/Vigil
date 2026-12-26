@@ -1,0 +1,148 @@
+import {
+  createScheduledJob,
+  dispatchGitHubWorkflow,
+  getAutomationConfig,
+} from './automation.ts';
+import { generateTailoredApplicationPack } from './discovery.ts';
+import { listStoredDocuments } from './files.ts';
+import { createServerNotification } from './notifications.ts';
+import type { DiscoveryScheduleConfig, ServerOpportunity } from './store.ts';
+
+const MAX_AUTO_QUEUE_PER_SCAN = 3;
+
+export interface AutoQueueResult {
+  queued: number;
+  dispatched: number;
+  skippedReason?: string;
+}
+
+/**
+ * Autonomously drafts answers and schedules Playwright fill/submit jobs for
+ * newly discovered opportunities during background scans — even when the user
+ * does not have Vigil open. Never bypasses logins or visible CAPTCHAs.
+ */
+export async function autoQueueDiscoveredOpportunities(
+  items: ServerOpportunity[],
+  config: DiscoveryScheduleConfig
+): Promise<AutoQueueResult> {
+  if (!config.autoApplyOnDiscover || items.length === 0) {
+    return { queued: 0, dispatched: 0 };
+  }
+
+  const profile = config.profileSummary || {};
+  if (!profile.name?.trim() || !profile.email?.trim()) {
+    return {
+      queued: 0,
+      dispatched: 0,
+      skippedReason: 'Add your name and email in Profile to enable background auto-apply.',
+    };
+  }
+
+  const mode = config.autoApplyMode === 'submit_approved' ? 'submit_approved' : 'fill_and_review';
+  const storedDocs = listStoredDocuments();
+  const autoCfg = getAutomationConfig();
+
+  const candidates = items
+    .filter((item) => /^https?:\/\//i.test(item.url || ''))
+    .slice(0, MAX_AUTO_QUEUE_PER_SCAN);
+
+  let queued = 0;
+  let dispatched = 0;
+
+  for (const item of candidates) {
+    try {
+      let statement = '';
+      let answers: Array<{ q: string; a: string }> = [];
+      let checklist: string[] = [];
+
+      if (process.env.GEMINI_API_KEY?.trim()) {
+        try {
+          const pack = await generateTailoredApplicationPack({
+            opportunity: {
+              title: item.title,
+              provider: item.provider,
+              category: item.category,
+              amount: item.amount,
+              deadline: item.deadline,
+              url: item.url,
+              fit: item.fit,
+              req: item.req || [],
+            },
+            profile: { ...profile },
+            extra: [],
+            essays: [],
+            referees: [],
+            awards: [],
+            docs: storedDocs.map((d) => ({
+              k: d.key,
+              l: d.label,
+              n: d.filename,
+            })),
+          });
+          statement = pack.statement || '';
+          answers = Array.isArray(pack.answers) ? pack.answers : [];
+          checklist = Array.isArray(pack.checklist) ? pack.checklist : [];
+        } catch (err) {
+          console.warn(
+            `[Vigil AutoApply] Drafting failed for ${item.title}; continuing with profile details:`,
+            err instanceof Error ? err.message : err
+          );
+        }
+      }
+
+      const job = await createScheduledJob({
+        opportunityId: item.id,
+        title: item.title,
+        url: item.url,
+        scheduledFor: new Date().toISOString(),
+        mode,
+        payload: {
+          profile: { ...profile },
+          statement,
+          answers,
+          checklist,
+          documents: storedDocs.map((d) => ({
+            id: d.id,
+            key: d.key,
+            label: d.label,
+            filename: d.filename,
+            mimeType: d.mimeType,
+          })),
+        },
+      });
+      queued += 1;
+
+      if (autoCfg.githubDispatchConfigured) {
+        try {
+          await dispatchGitHubWorkflow(job.id);
+          dispatched += 1;
+        } catch (err) {
+          console.warn(
+            `[Vigil AutoApply] Immediate dispatch failed for ${job.id} (will run on next cron):`,
+            err instanceof Error ? err.message : err
+          );
+        }
+      }
+
+      createServerNotification({
+        title: mode === 'submit_approved' ? 'Auto-submit queued' : 'Auto-fill queued',
+        body: `${item.title}${item.provider ? ` — ${item.provider}` : ''}. ${
+          autoCfg.githubDispatchConfigured
+            ? 'Runner started in the background.'
+            : 'Will run on the next scheduled check.'
+        }`,
+        level: 'info',
+        opportunityId: item.id,
+        jobId: job.id,
+        dedupeKey: `autoqueue:${item.id}`,
+      });
+    } catch (err) {
+      console.warn(
+        `[Vigil AutoApply] Could not queue ${item.title}:`,
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  return { queued, dispatched };
+}

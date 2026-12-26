@@ -39,6 +39,7 @@ import {
   saveWebPushSubscription,
   sendTestWebPush,
 } from './server/notifications.ts';
+import { autoQueueDiscoveredOpportunities } from './server/autoApply.ts';
 import { startDiscoveryScheduler } from './server/scheduler.ts';
 import { CURATED_OFFICIAL_SOURCES } from './server/sources.ts';
 import { readStore, writeStore } from './server/store.ts';
@@ -154,19 +155,35 @@ async function createServer() {
     const profileSummary = rawSummary
       ? {
           name: String(rawSummary.name || '').slice(0, 100),
+          email: String(rawSummary.email || '').slice(0, 160),
+          phone: String(rawSummary.phone || '').slice(0, 60),
           country: String(rawSummary.country || '').slice(0, 80),
           city: String(rawSummary.city || '').slice(0, 80),
+          address: String(rawSummary.address || '').slice(0, 240),
           nationality: String(rawSummary.nationality || '').slice(0, 80),
+          dob: String(rawSummary.dob || '').slice(0, 40),
+          languages: String(rawSummary.languages || '').slice(0, 120),
           school: String(rawSummary.school || '').slice(0, 120),
           course: String(rawSummary.course || '').slice(0, 120),
           gpa: String(rawSummary.gpa || '').slice(0, 60),
           gradYear: String(rawSummary.gradYear || '').slice(0, 20),
+          testScores: String(rawSummary.testScores || '').slice(0, 120),
+          linkedin: String(rawSummary.linkedin || '').slice(0, 240),
+          github: String(rawSummary.github || '').slice(0, 240),
+          portfolio: String(rawSummary.portfolio || '').slice(0, 240),
           skills: String(rawSummary.skills || '').slice(0, 300),
           interests: String(rawSummary.interests || '').slice(0, 300),
           careerGoals: String(rawSummary.careerGoals || '').slice(0, 400),
+          financialNeed: String(rawSummary.financialNeed || '').slice(0, 80),
+          availability: String(rawSummary.availability || '').slice(0, 80),
           bio: String(rawSummary.bio || '').slice(0, 600),
         }
       : store.config.profileSummary;
+
+    const autoApplyMode =
+      body.autoApplyMode === 'submit_approved' || body.autoApplyMode === 'fill_and_review'
+        ? body.autoApplyMode
+        : store.config.autoApplyMode || 'fill_and_review';
 
     store.config = {
       ...store.config,
@@ -174,6 +191,11 @@ async function createServer() {
       cadence,
       time,
       minMatch,
+      autoApplyOnDiscover:
+        typeof body.autoApplyOnDiscover === 'boolean'
+          ? body.autoApplyOnDiscover
+          : Boolean(store.config.autoApplyOnDiscover),
+      autoApplyMode,
       kinds,
       level: typeof body.level === 'string' ? body.level.slice(0, 40) : store.config.level,
       dest,
@@ -258,6 +280,7 @@ async function createServer() {
         trigger,
       });
 
+      let autoQueued = 0;
       if (trigger === 'scheduled' && result.items.length > 0) {
         createServerNotification({
           title: `${result.items.length} new match${result.items.length === 1 ? '' : 'es'} found`,
@@ -265,11 +288,25 @@ async function createServer() {
           level: 'success',
           dedupeKey: `scan:${result.run.id}`,
         });
+
+        const latestCfg = readStore().config;
+        if (latestCfg.autoApplyOnDiscover) {
+          const autoRes = await autoQueueDiscoveredOpportunities(result.items, latestCfg);
+          autoQueued = autoRes.queued;
+        }
       }
 
-      res.json(result);
+      res.json({ ...result, autoQueued });
     } catch (err) {
       const formatted = formatGeminiError(err);
+      if (req.body && (req.body as Record<string, unknown>).trigger === 'scheduled') {
+        createServerNotification({
+          title: 'Automatic search hit an error',
+          body: formatted.message,
+          level: 'error',
+          dedupeKey: `scan_err:${new Date().toISOString().slice(0, 10)}`,
+        });
+      }
       res.status(formatted.status).json({
         error: formatted.message,
         code: formatted.code,

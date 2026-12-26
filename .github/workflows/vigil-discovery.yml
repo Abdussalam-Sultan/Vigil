@@ -2,8 +2,8 @@ name: Vigil Opportunity Discovery
 
 on:
   schedule:
-    # Runs daily at 08:00 UTC. Adjust cron expression as needed.
-    - cron: '0 8 * * *'
+    # Runs every 6 hours so new matches are found and notified even when the app is closed.
+    - cron: '0 */6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -12,9 +12,9 @@ permissions:
 jobs:
   trigger-discovery:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
-      - name: Trigger live opportunity scan
+      - name: Wake Vigil and trigger scheduled discovery scan
         env:
           VIGIL_API_URL: ${{ secrets.VIGIL_API_URL || vars.VIGIL_API_URL }}
         run: |
@@ -30,7 +30,33 @@ jobs:
               exit 1
               ;;
           esac
-          curl -fsS --max-time 60 \
+
+          echo "Waking ${BASE_URL}..."
+          for i in 1 2 3 4; do
+            CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 "${BASE_URL}/api/health" || echo "000")
+            echo "Health check attempt ${i}: HTTP ${CODE}"
+            if [ "$CODE" = "200" ]; then
+              break
+            fi
+            sleep 10
+          done
+
+          echo "Running scheduled discovery scan..."
+          HTTP_CODE=$(curl -sS -o /tmp/vigil_scan.json -w "%{http_code}" --max-time 150 \
             -X POST "${BASE_URL}/api/discovery/scan" \
             -H "Content-Type: application/json" \
-            -d '{}'
+            -d '{"trigger":"scheduled"}' || echo "000")
+          echo "Scan HTTP status: ${HTTP_CODE}"
+          node -e "
+            const fs = require('fs');
+            try {
+              const d = JSON.parse(fs.readFileSync('/tmp/vigil_scan.json','utf8'));
+              if (d.items) console.log('Found', d.items.length, 'new match(es). Auto-queued:', d.autoQueued ?? 0);
+              else console.log(JSON.stringify(d).slice(0, 400));
+            } catch {
+              console.log(fs.readFileSync('/tmp/vigil_scan.json','utf8').slice(0, 400));
+            }
+          " || true
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            exit 1
+          fi

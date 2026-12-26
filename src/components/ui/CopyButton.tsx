@@ -43,10 +43,10 @@ export function CopyButton({
       className={
         className
           ? className
-          : `vigil-press cursor-pointer whitespace-nowrap shrink-0 rounded-[8px] border px-[10px] py-[4px] text-[12px] font-semibold ${
+          : `vigil-press cursor-pointer whitespace-nowrap shrink-0 rounded-[6px] border-0 bg-transparent px-[6px] py-[2px] text-[12px] font-medium transition-colors ${
               copied
-                ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)]'
-                : 'border-[var(--bd)] bg-[var(--s)] text-[var(--pr)] hover:border-[var(--pr)]/55'
+                ? 'text-[var(--pr)] font-semibold'
+                : 'text-[var(--mu)] hover:text-[var(--pr)]'
             }`
       }
     >

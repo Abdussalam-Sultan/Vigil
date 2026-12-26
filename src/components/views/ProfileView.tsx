@@ -1102,58 +1102,58 @@ export function ProfileView({
         {activePage === 'autofill' && (
           <div className="flex flex-col gap-[14px]">
             <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
-              <div className="flex flex-col gap-[14px]">
+              <div className="flex flex-col gap-[16px]">
                 <label className="flex cursor-pointer items-center justify-between gap-[12px]">
                   <span className="min-w-0">
                     <span className="block text-[14px] font-semibold text-[var(--tx)]">
-                      Auto-fill when info is complete
+                      Auto-fill when ready
                     </span>
                     <span className="mt-[2px] block text-[12.5px] leading-[1.4] text-[var(--mu)]">
-                      Runs Playwright automatically as soon as an application draft finishes.
+                      Start filling forms as soon as required details are complete.
                     </span>
                   </span>
                   <input
                     type="checkbox"
                     checked={autoRunWhenReady}
                     onChange={(e) => onToggleAutoRun(e.target.checked)}
-                    className="h-[18px] w-[18px] shrink-0 cursor-pointer accent-[var(--pr)]"
+                    className="h-[17px] w-[17px] shrink-0 cursor-pointer accent-[var(--pr)]"
                   />
                 </label>
 
-                <div className="border-t border-[var(--bd)] pt-[14px]">
+                <div className="border-t border-[var(--bd)] pt-[16px]">
                   <label className="flex cursor-pointer items-center justify-between gap-[12px]">
                     <span className="min-w-0">
                       <span className="block text-[14px] font-semibold text-[var(--tx)]">
-                        Auto-apply during auto-search
+                        Auto-apply on new matches
                       </span>
                       <span className="mt-[2px] block text-[12.5px] leading-[1.4] text-[var(--mu)]">
-                        Starts new matches above your minimum fit score automatically. Pauses if any required detail, login, or CAPTCHA blocks the form.
+                        Starts qualifying matches found automatically. Stops on logins or CAPTCHAs.
                       </span>
                     </span>
                     <input
                       type="checkbox"
                       checked={autoApplyOnDiscover}
                       onChange={(e) => onToggleAutoApplyOnDiscover(e.target.checked)}
-                      className="h-[18px] w-[18px] shrink-0 cursor-pointer accent-[var(--pr)]"
+                      className="h-[17px] w-[17px] shrink-0 cursor-pointer accent-[var(--pr)]"
                     />
                   </label>
 
                   {autoApplyOnDiscover && (
                     <div className="mt-[12px]">
-                      <div className="grid grid-cols-2 gap-[4px] rounded-[10px] border border-[var(--bd)] bg-[var(--bg)] p-[3px]">
+                      <div className="grid grid-cols-2 gap-[4px] rounded-[9px] bg-[var(--s2)] p-[3px]">
                         {(
                           [
                             ['fill_and_review', 'Fill & pause'],
-                            ['submit_approved', 'Auto-submit if complete'],
+                            ['submit_approved', 'Auto-submit'],
                           ] as const
                         ).map(([modeKey, label]) => (
                           <button
                             key={modeKey}
                             type="button"
                             onClick={() => onSetAutoApplyMode(modeKey)}
-                            className={`min-h-[34px] cursor-pointer rounded-[7px] border-0 px-[8px] text-[12px] font-semibold whitespace-nowrap transition-all ${
+                            className={`h-[32px] cursor-pointer rounded-[6px] border-0 px-[8px] text-[12.5px] font-medium whitespace-nowrap transition-colors ${
                               autoApplyMode === modeKey
-                                ? 'bg-[var(--s)] text-[var(--pr)] shadow-sm'
+                                ? 'bg-[var(--s)] text-[var(--tx)] shadow-xs'
                                 : 'bg-transparent text-[var(--mu)] hover:text-[var(--tx)]'
                             }`}
                           >
@@ -1161,11 +1161,6 @@ export function ProfileView({
                           </button>
                         ))}
                       </div>
-                      <p className="m-0 mt-[7px] text-[12px] leading-[1.45] text-[var(--mu)]">
-                        {autoApplyMode === 'submit_approved'
-                          ? 'Only clicks Submit when every required field matches your saved profile with zero validation errors and no CAPTCHA or login wall.'
-                          : 'Fills matching fields and saves a screenshot for you to review and approve before submitting.'}
-                      </p>
                     </div>
                   )}
                 </div>

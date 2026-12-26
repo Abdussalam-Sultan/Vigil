@@ -430,16 +430,16 @@ export function ApplicationsView({
                   }`}
                 >
                   {job.status === 'ready_for_review'
-                    ? `Filled ${job.report?.filledCount || 0} — review`
+                    ? `Filled ${job.report?.filledCount || 0} fields`
                     : job.status === 'action_needed'
-                      ? 'Needs login/check'
+                      ? 'Needs review'
                       : job.status === 'error'
-                        ? 'Run failed'
+                        ? 'Failed'
                         : job.status === 'completed'
                           ? 'Submitted'
                           : job.status === 'running'
-                            ? 'Filling form…'
-                            : `Scheduled ${new Date(job.scheduledFor).toLocaleDateString([], {
+                            ? 'Running…'
+                            : `Scheduled · ${new Date(job.scheduledFor).toLocaleDateString([], {
                                 month: 'short',
                                 day: 'numeric',
                               })}`}

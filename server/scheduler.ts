@@ -1,3 +1,4 @@
+import { autoQueueDiscoveredOpportunities } from './autoApply.ts';
 import {
   dispatchGitHubWorkflow,
   getAutomationConfig,
@@ -126,6 +127,11 @@ async function runSchedulerTick(): Promise<void> {
           level: 'success',
           dedupeKey: `scan:${run.id}`,
         });
+
+        const latestCfg = readStore().config;
+        if (latestCfg.autoApplyOnDiscover) {
+          await autoQueueDiscoveredOpportunities(items, latestCfg);
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

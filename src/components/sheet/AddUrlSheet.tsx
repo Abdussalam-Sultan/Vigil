@@ -117,7 +117,7 @@ export function AddUrlSheet({
       setExtractStatus(
         opportunity.formNotice ||
           (opportunity.formScanStatus === 'js_challenge'
-            ? 'This site uses a browser security checkpoint. Save it now, then use Scan in browser (Playwright) or open the link directly.'
+          ? 'This site checks browsers first. Save it and scan inside the drawer or open the link directly.'
             : fetchMethod === 'direct_html'
               ? 'Details extracted from the public announcement.'
               : 'Details extracted from the live announcement page.')

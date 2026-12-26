@@ -183,7 +183,7 @@ export function TodayView({
             </div>
           </div>
 
-          <h1 className="font-display m-0 overflow-hidden text-ellipsis whitespace-nowrap text-[clamp(21px,6vw,34px)] font-bold leading-[1.12] tracking-[-0.028em] text-[var(--tx)]">
+          <h1 className="font-display m-0 overflow-hidden text-ellipsis whitespace-nowrap text-[clamp(22px,5.6vw,32px)] font-bold leading-[1.14] tracking-[-0.03em] text-[var(--tx)]">
             {greeting}
           </h1>
 
@@ -305,7 +305,7 @@ export function TodayView({
             <p className="m-0 mx-auto max-w-[340px] text-[14.5px] leading-[1.55] text-[var(--mu)]">
               {busy
                 ? 'Searching across the web for opportunities that fit your profile.'
-                : `Next scheduled check is set for ${state.time}. Run a search now or paste any official link.`}
+                : `Next check at ${state.time}.`}
             </p>
             <div className="mt-[22px] flex flex-col gap-[10px] sm:mx-auto sm:max-w-[360px] sm:flex-row">
               {busy ? (
@@ -434,9 +434,11 @@ export function TodayView({
                       <div className="line-clamp-2 text-[13.5px] font-semibold leading-[1.35] text-[var(--tx)] transition-colors group-hover:text-[var(--pr)] [overflow-wrap:anywhere]">
                         {item.title}
                       </div>
-                      <div className="mt-[3px] truncate text-[12px] text-[var(--mu)]">
-                        {item.provider}
-                        {d !== null && d >= 0 ? ` · ${d}d left` : ''}
+                      <div className="mt-[3px] flex items-center gap-[6px] text-[12px] text-[var(--mu)]">
+                        <span className="min-w-0 truncate">{item.provider}</span>
+                        {d !== null && d >= 0 && (
+                          <span className="shrink-0 whitespace-nowrap tabular-nums">· {d}d left</span>
+                        )}
                       </div>
                     </div>
                     <span className="tabular-nums shrink-0 pt-[1px] text-[13px] font-semibold text-[var(--pr)]">
@@ -575,9 +577,8 @@ function MatchCard({
           >
             {kickerParts.join(' · ')}
           </p>
-          <div className="font-display tabular-nums shrink-0 text-[26px] font-bold leading-none text-[var(--tx)]">
-            {matchScore}
-            <span className="ml-[2px] text-[12.5px] font-medium text-[var(--mu)]">% fit</span>
+          <div className="font-display tabular-nums shrink-0 text-[24px] font-bold leading-none text-[var(--tx)]">
+            {matchScore}%
           </div>
         </div>
 
@@ -718,21 +719,21 @@ function MatchCard({
           </div>
         )}
 
-        {/* Decisive Single-Line Thumb Actions */}
+        {/* Primary actions */}
         <div className="mt-[22px] flex items-center gap-[10px]">
           <button
             type="button"
             onClick={() => onSkip(item)}
-            className="vigil-press h-[46px] shrink-0 cursor-pointer rounded-[10px] border border-[var(--bd)] bg-transparent px-[18px] text-[14px] font-semibold text-[var(--tx)] whitespace-nowrap hover:bg-[var(--s2)]"
+            className="vigil-press h-[44px] shrink-0 cursor-pointer rounded-[9px] border border-[var(--bd)] bg-transparent px-[18px] text-[14px] font-medium text-[var(--tx)] whitespace-nowrap hover:bg-[var(--s2)]"
           >
             Skip
           </button>
           <button
             type="button"
             onClick={() => onApply(item)}
-            className="group vigil-press inline-flex h-[46px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-[10px] border-0 bg-[var(--pr)] px-[14px] text-[14px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-90 sm:text-[14.5px]"
+            className="group vigil-press inline-flex h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-[9px] border-0 bg-[var(--pr)] px-[16px] text-[14px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-90"
           >
-            <span>Prepare application</span>
+            <span>Prepare</span>
             <ArrowRight
               aria-hidden="true"
               className="h-[15px] w-[15px] shrink-0 transition-transform duration-150 group-hover:translate-x-[2px]"
