@@ -552,6 +552,16 @@ export function recordJobCallback(
     filledFields: Array.isArray(rawReport.filledFields)
       ? rawReport.filledFields.map((f) => cleanString(f, 160)).filter(Boolean).slice(0, 60)
       : [],
+    filledFieldDetails: Array.isArray(rawReport.filledFieldDetails)
+      ? rawReport.filledFieldDetails
+          .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
+          .map((d) => ({
+            label: cleanString(d.label, 100),
+            value: cleanString(d.value, 220),
+          }))
+          .filter((d) => d.label && d.value)
+          .slice(0, 40)
+      : undefined,
     uploadedFiles: Array.isArray(rawReport.uploadedFiles)
       ? rawReport.uploadedFiles.map((f) => cleanString(f, 160)).filter(Boolean).slice(0, 20)
       : [],
@@ -560,6 +570,8 @@ export function recordJobCallback(
       : [],
     discoveredFields: parseFieldList(rawReport.discoveredFields),
     missingRequiredFields: parseFieldList(rawReport.missingRequiredFields),
+    formDetected:
+      typeof rawReport.formDetected === 'boolean' ? rawReport.formDetected : undefined,
     requiresLogin: Boolean(rawReport.requiresLogin),
     hasCaptcha: Boolean(rawReport.hasCaptcha),
     portalOpen: rawReport.portalOpen !== false,

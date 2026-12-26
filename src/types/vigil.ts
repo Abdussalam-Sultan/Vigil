@@ -277,10 +277,12 @@ export interface AutomationJobReport {
   stepsVisited?: number;
   filledCount: number;
   filledFields: string[];
+  filledFieldDetails?: Array<{ label: string; value: string }>;
   uploadedFiles?: string[];
   manualItems: string[];
   discoveredFields?: RequirementField[];
   missingRequiredFields?: RequirementField[];
+  formDetected?: boolean;
   requiresLogin: boolean;
   hasCaptcha: boolean;
   portalOpen: boolean;

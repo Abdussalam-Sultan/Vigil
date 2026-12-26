@@ -91,6 +91,7 @@ export default function App() {
 
   const seenServerNotificationIdsRef = useRef<Set<string>>(new Set());
   const autoAppliedIdsRef = useRef<Set<string>>(new Set());
+  const autoScannedIdsRef = useRef<Set<string>>(new Set());
   const scanAbortRef = useRef<AbortController | null>(null);
   const generateAbortRefs = useRef<Map<string, AbortController>>(new Map());
   const stateRef = useRef(state);
@@ -706,9 +707,9 @@ export default function App() {
   );
 
   const handleInspectForm = useCallback(
-    async (item: Opportunity) => {
+    async (item: Opportunity, silent = false) => {
       if (!isSafeHttpsUrl(item.url)) {
-        showToast('Add a valid official portal URL first.');
+        if (!silent) showToast('Add a valid official portal URL first.');
         return;
       }
       try {
@@ -726,21 +727,49 @@ export default function App() {
             };
           }),
         }));
-        showToast(
-          result.fields.length > 0
-            ? `Found ${result.fields.length} form field${result.fields.length === 1 ? '' : 's'}`
-            : result.formScanStatus === 'js_challenge'
-              ? 'Try Scan in browser'
-              : 'No HTML fields found'
-        );
+        if (!silent) {
+          showToast(
+            result.fields.length > 0
+              ? `Found ${result.fields.length} form field${result.fields.length === 1 ? '' : 's'}`
+              : result.formScanStatus === 'js_challenge'
+                ? 'Try Scan in browser'
+                : 'No HTML fields found'
+          );
+        } else if (result.fields.length > 0) {
+          showToast(
+            `Scanned ${result.fields.length} real field${result.fields.length === 1 ? '' : 's'} — review below`
+          );
+        }
       } catch (err) {
-        showToast(
-          err instanceof Error ? err.message : 'Could not inspect the form right now.'
-        );
+        if (!silent) {
+          showToast(
+            err instanceof Error ? err.message : 'Could not inspect the form right now.'
+          );
+        }
       }
     },
     [showToast]
   );
+
+  const maybeAutoScanItem = useCallback(
+    (item?: Opportunity) => {
+      if (!item || !isSafeHttpsUrl(item.url)) return;
+      if (item.st === 'done' || item.st === 'skip') return;
+      const needsScan = !item.formScanStatus || (item.req || []).length === 0;
+      if (!needsScan) return;
+      if (autoScannedIdsRef.current.has(item.id)) return;
+      autoScannedIdsRef.current.add(item.id);
+      void handleInspectForm(item, true);
+    },
+    [handleInspectForm]
+  );
+
+  // Automatically scan unscanned application forms when any application sheet opens (including notification deep-links)
+  useEffect(() => {
+    if (!sheetId) return;
+    const active = stateRef.current.items.find((i) => i.id === sheetId);
+    if (active) maybeAutoScanItem(active);
+  }, [sheetId, maybeAutoScanItem]);
 
   const handleScanFieldsWithPlaywright = useCallback(
     async (item: Opportunity) => {

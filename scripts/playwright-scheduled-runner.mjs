@@ -254,21 +254,39 @@ async function extractVisibleFormFields(page, stepNumber = 1) {
         .slice(0, 32) || 'field';
     };
 
+    const isNonApplicationControl = (el) => {
+      if (el.closest('header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"], form[role="search"]')) {
+        return true;
+      }
+      const form = el.closest('form');
+      if (form) {
+        const formMeta = `${form.id || ''} ${form.className || ''} ${form.getAttribute('action') || ''} ${form.getAttribute('aria-label') || ''}`.toLowerCase();
+        if (/\b(newsletter|subscribe|subscription|mailing[\s_-]?list|mailchimp|convertkit|substack|cookie|search)\b/.test(formMeta)) {
+          return true;
+        }
+        const formHeading = (form.querySelector('h1, h2, h3, h4, legend')?.textContent || '').toLowerCase();
+        if (/\b(newsletter|subscribe|mailing\s+list|stay\s+updated|get\s+updates|email\s+updates)\b/.test(formHeading)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     const fields = [];
     const seen = new Set();
     for (const el of Array.from(document.querySelectorAll('input, textarea, select'))) {
       if (el.disabled || !isVisible(el)) continue;
+      if (isNonApplicationControl(el)) continue;
       const tag = el.tagName.toLowerCase();
       const inputType = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : tag;
       const role = (el.getAttribute('role') || '').toLowerCase();
       if (['hidden', 'submit', 'button', 'reset', 'image', 'password', 'search', 'checkbox', 'radio'].includes(inputType) || role === 'searchbox') {
         continue;
       }
-      if (el.closest('form[role="search"]')) continue;
       const rawLabel = getLabel(el).replace(/\s+/g, ' ').trim();
       const name = el.getAttribute('name') || '';
       if (!rawLabel && !name) continue;
-      if (/\b(site[\s_-]?search|search[\s_-]?query|newsletter|cookie|csrf|honeypot|captcha|password)\b/i.test(`${rawLabel} ${name}`)) {
+      if (/\b(site[\s_-]?search|search[\s_-]?query|newsletter|subscribe|mailing[\s_-]?list|cookie|csrf|honeypot|captcha|password)\b/i.test(`${rawLabel} ${name}`)) {
         continue;
       }
       const label = (rawLabel || name).replace(/\*+$/, '').trim().slice(0, 80);
@@ -753,6 +771,47 @@ async function findApplyTrigger(page) {
   });
 }
 
+async function findEmbeddedFormUrl(page) {
+  return page.evaluate(() => {
+    const knownHosts = [
+      'docs.google.com/forms',
+      'typeform.com',
+      'tally.so',
+      'jotform.com',
+      'forms.office.com',
+      'forms.cloud.microsoft',
+      'airtable.com/embed',
+      'airtable.com/shr',
+      'surveymonkey.com',
+      'qualtrics.com',
+      'greenhouse.io',
+      'lever.co',
+      'workable.com',
+      'submittable.com',
+      'formstack.com',
+      'cognitoforms.com',
+      'wufoo.com',
+    ];
+    const iframes = Array.from(document.querySelectorAll('iframe[src]'));
+    for (const frame of iframes) {
+      const raw = (frame.getAttribute('src') || '').trim();
+      if (!raw) continue;
+      let abs = '';
+      try {
+        abs = new URL(raw, window.location.href).toString();
+      } catch {
+        continue;
+      }
+      const lower = abs.toLowerCase();
+      if (lower.includes('recaptcha') || lower.includes('hcaptcha') || lower.includes('turnstile')) continue;
+      if (knownHosts.some((host) => lower.includes(host))) {
+        return abs;
+      }
+    }
+    return null;
+  });
+}
+
 async function findSafeNextButton(page) {
   const buttons = page.locator('button, input[type="button"], [role="button"], a[role="button"]');
   const count = await buttons.count();
@@ -793,45 +852,116 @@ function isSafeSubmitLabel(rawText) {
 }
 
 async function findSafeSubmitButton(page) {
-  const candidates = page.locator(
-    'form button[type="submit"], form input[type="submit"], button[type="submit"], input[type="submit"], form button, [role="button"]'
-  );
-  const count = await candidates.count();
-  let fallbackBtn = null;
-  for (let i = 0; i < count; i += 1) {
-    const loc = candidates.nth(i);
-    try {
-      if (!(await loc.isVisible())) continue;
-      if (await loc.isDisabled()) continue;
-      const meta = await loc.evaluate((el) => ({
-        text: (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim(),
-        type: (el.getAttribute('type') || '').toLowerCase(),
-        inForm: Boolean(el.closest('form')),
-      }));
-      if (meta.text && isSafeSubmitLabel(meta.text)) {
-        if (meta.type === 'submit' || meta.inForm) {
-          return { locator: loc, label: meta.text };
+  const inspectLocatorGroup = async (locator, requireForm) => {
+    const count = await locator.count();
+    let fallbackBtn = null;
+    for (let i = 0; i < count; i += 1) {
+      const loc = locator.nth(i);
+      try {
+        if (!(await loc.isVisible())) continue;
+        if (await loc.isDisabled()) continue;
+        const meta = await loc.evaluate((el) => {
+          const inNonAppZone = Boolean(
+            el.closest('header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"], form[role="search"]')
+          );
+          const form = el.closest('form');
+          const formMeta = form
+            ? `${form.id || ''} ${form.className || ''} ${form.getAttribute('action') || ''} ${form.getAttribute('aria-label') || ''}`.toLowerCase()
+            : '';
+          const isNewsletterForm =
+            /\b(newsletter|subscribe|subscription|mailing[\s_-]?list|mailchimp|convertkit|substack|cookie|search)\b/.test(formMeta);
+          return {
+            text: (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim(),
+            type: (el.getAttribute('type') || '').toLowerCase(),
+            inForm: Boolean(form),
+            excluded: inNonAppZone || isNewsletterForm,
+          };
+        });
+        if (meta.excluded) continue;
+        if (meta.text && isSafeSubmitLabel(meta.text)) {
+          if (meta.type === 'submit' || meta.inForm || !requireForm) {
+            return { locator: loc, label: meta.text };
+          }
+          if (!fallbackBtn) fallbackBtn = { locator: loc, label: meta.text };
+        } else if (
+          meta.type === 'submit' &&
+          meta.inForm &&
+          !/\b(search|filter|login|sign in|subscribe|cancel|reset|next|continue|back|save)\b/i.test(meta.text)
+        ) {
+          if (!fallbackBtn) fallbackBtn = { locator: loc, label: meta.text || 'Submit' };
         }
-        if (!fallbackBtn) fallbackBtn = { locator: loc, label: meta.text };
-      } else if (meta.type === 'submit' && meta.inForm && !/\b(search|filter|login|sign in|subscribe|cancel|reset|next|continue|back|save)\b/i.test(meta.text)) {
-        if (!fallbackBtn) fallbackBtn = { locator: loc, label: meta.text || 'Submit' };
+      } catch {
+        continue;
       }
-    } catch {
-      continue;
     }
+    return fallbackBtn;
+  };
+
+  // First prefer the exact form that Vigil filled!
+  const activeForm = page.locator('form[data-vigil-active-form="1"]');
+  if ((await activeForm.count()) > 0) {
+    const scoped = await inspectLocatorGroup(
+      activeForm.locator('button[type="submit"], input[type="submit"], button, [role="button"]'),
+      true
+    );
+    if (scoped) return scoped;
   }
-  return fallbackBtn;
+
+  return inspectLocatorGroup(
+    page.locator('form button[type="submit"], form input[type="submit"], button[type="submit"], input[type="submit"], form button, [role="button"]'),
+    false
+  );
 }
 
 async function fillVisibleFields(page, rules) {
   return page.evaluate(
     (serializedRules) => {
       const filled = [];
+      const filledDetails = [];
       const skipped = [];
+      const formCounts = new Map();
+      for (const oldForm of Array.from(document.querySelectorAll('form[data-vigil-active-form]'))) {
+        oldForm.removeAttribute('data-vigil-active-form');
+      }
+
       const prepared = serializedRules.map((r) => ({
         ...r,
         regexes: r.patterns.map((p) => new RegExp(p.source, p.flags)),
       }));
+
+      const isNonApplicationControl = (el) => {
+        if (el.closest('header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"], form[role="search"]')) {
+          return true;
+        }
+        const form = el.closest('form');
+        if (form) {
+          const formMeta = `${form.id || ''} ${form.className || ''} ${form.getAttribute('action') || ''} ${form.getAttribute('aria-label') || ''}`.toLowerCase();
+          if (/\b(newsletter|subscribe|subscription|mailing[\s_-]?list|mailchimp|convertkit|substack|cookie|search)\b/.test(formMeta)) {
+            return true;
+          }
+          const formHeading = (form.querySelector('h1, h2, h3, h4, legend')?.textContent || '').toLowerCase();
+          if (/\b(newsletter|subscribe|mailing\s+list|stay\s+updated|get\s+updates|email\s+updates)\b/.test(formHeading)) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const getShortLabel = (el, fallback) => {
+        if (el.id) {
+          const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+          const txt = (lbl?.textContent || '').replace(/\s+/g, ' ').replace(/\*/g, '').trim();
+          if (txt && txt.length <= 64) return txt;
+        }
+        const parentLabel = el.closest('label');
+        if (parentLabel?.textContent) {
+          const txt = parentLabel.textContent.replace(/\s+/g, ' ').replace(/\*/g, '').trim();
+          if (txt && txt.length <= 64) return txt;
+        }
+        const aria = (el.getAttribute('aria-label') || '').trim();
+        if (aria && aria.length <= 64) return aria;
+        return fallback;
+      };
 
       const getDescriptor = (el) => {
         const parts = [];
@@ -871,9 +1001,23 @@ async function fillVisibleFields(page, rules) {
         el.dispatchEvent(new Event('blur', { bubbles: true }));
       };
 
+      const recordFill = (el, ruleLabel, rawValue) => {
+        const displayLabel = getShortLabel(el, ruleLabel).slice(0, 80);
+        const safeValue = String(rawValue || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+        filled.push(`${ruleLabel}`);
+        if (safeValue) {
+          filledDetails.push({ label: displayLabel || ruleLabel, value: safeValue });
+        }
+        const form = el.closest('form');
+        if (form) {
+          formCounts.set(form, (formCounts.get(form) || 0) + 1);
+        }
+      };
+
       const controls = Array.from(document.querySelectorAll('input, textarea, select'));
       for (const el of controls) {
         if (!isVisible(el) || el.disabled || el.readOnly) continue;
+        if (isNonApplicationControl(el)) continue;
         const tag = el.tagName.toLowerCase();
         const type = (el.getAttribute('type') || '').toLowerCase();
         const role = (el.getAttribute('role') || '').toLowerCase();
@@ -886,7 +1030,7 @@ async function fillVisibleFields(page, rules) {
 
         const desc = getDescriptor(el);
         if (!desc) continue;
-        if (/\b(site[\s_-]?search|search[\s_-]?box|search[\s_-]?query)\b/i.test(desc) || el.closest('form[role="search"]')) {
+        if (/\b(site[\s_-]?search|search[\s_-]?box|search[\s_-]?query|newsletter|subscribe|mailing[\s_-]?list)\b/i.test(desc)) {
           continue;
         }
         // Never fill sensitive identifier fields automatically
@@ -924,7 +1068,7 @@ async function fillVisibleFields(page, rules) {
             el.value = option.value;
             triggerEvents(el);
             el.style.outline = '2px solid #0d6969';
-            filled.push(`${rule.label}`);
+            recordFill(el, rule.label, option.text || option.value);
           }
         } else {
           const setter =
@@ -935,11 +1079,22 @@ async function fillVisibleFields(page, rules) {
           else el.value = String(rule.value);
           triggerEvents(el);
           el.style.outline = '2px solid #0d6969';
-          filled.push(`${rule.label}`);
+          recordFill(el, rule.label, rule.value);
         }
       }
 
-      return { filled, skipped };
+      // Mark the form that received the most fills so Submit scoping stays locked to it
+      let bestForm = null;
+      let bestCount = 0;
+      for (const [form, count] of formCounts.entries()) {
+        if (count > bestCount) {
+          bestCount = count;
+          bestForm = form;
+        }
+      }
+      if (bestForm) bestForm.setAttribute('data-vigil-active-form', '1');
+
+      return { filled, filledDetails, skipped };
     },
     rules.map((r) => ({
       label: r.label,
@@ -1103,21 +1258,21 @@ async function runCloudMode() {
       const page = await context.newPage();
 
       try {
+        const needsDocs = job.mode === 'fill_and_review' || job.mode === 'submit_approved';
         await postProgress(
           apiBase,
           secret,
           job.id,
           'browser',
           2,
-          job.mode === 'fill_and_review' && (job.payload?.documents || []).length > 0
+          needsDocs && (job.payload?.documents || []).length > 0
             ? 'Browser started — downloading your attached files…'
             : 'Browser started — opening the portal…'
         );
 
-        const localDocs =
-          job.mode === 'fill_and_review'
-            ? await downloadJobDocuments(apiBase, secret, job.payload?.documents || [], tempDocsDir)
-            : [];
+        const localDocs = needsDocs
+          ? await downloadJobDocuments(apiBase, secret, job.payload?.documents || [], tempDocsDir)
+          : [];
 
         await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
         await page.waitForTimeout(2200);
@@ -1133,24 +1288,55 @@ async function runCloudMode() {
 
         let gates = await detectPortalGates(page);
         let filled = [];
+        let filledDetails = [];
         let uploadedFiles = [];
         let skipped = [];
         let discoveredFields = [];
         let missingRequiredFields = [];
         let followedApplyLink = false;
         let stepsVisited = 1;
+        const visitedUrls = new Set([page.url()]);
 
         if (!gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
-          // Follow an obvious Apply link or button (up to 2 hops) if the current page has no form fields
-          for (let hop = 0; hop < 2; hop += 1) {
+          // Follow an embedded form iframe or Apply link/button (up to 3 hops) until >= 2 real form fields appear
+          for (let hop = 0; hop < 3; hop += 1) {
             const currentFields = await extractVisibleFormFields(page, 1);
-            if (currentFields.length > 0) break;
+            if (currentFields.length >= 2) break;
+
+            const embeddedUrl = await findEmbeddedFormUrl(page);
+            if (embeddedUrl && !visitedUrls.has(embeddedUrl)) {
+              const safeEmbedUrl = await validatePublicUrl(embeddedUrl);
+              if (safeEmbedUrl && !visitedUrls.has(safeEmbedUrl)) {
+                visitedUrls.add(safeEmbedUrl);
+                console.log(`Opening embedded form iframe: ${safeEmbedUrl}`);
+                await postProgress(
+                  apiBase,
+                  secret,
+                  job.id,
+                  'scan',
+                  3,
+                  'Found an embedded application form — opening it directly…'
+                );
+                try {
+                  await page.goto(safeEmbedUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
+                  await page.waitForTimeout(2200);
+                  followedApplyLink = true;
+                  gates = await detectPortalGates(page);
+                  if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
+                  continue;
+                } catch (embedErr) {
+                  console.warn('Could not open embedded form:', embedErr instanceof Error ? embedErr.message : embedErr);
+                }
+              }
+            }
+
             const trigger = await findApplyTrigger(page);
             if (!trigger) break;
 
             if (trigger.kind === 'link' && trigger.href) {
               const safeApplyUrl = await validatePublicUrl(trigger.href);
-              if (!safeApplyUrl || safeApplyUrl === page.url()) break;
+              if (!safeApplyUrl || visitedUrls.has(safeApplyUrl)) break;
+              visitedUrls.add(safeApplyUrl);
               console.log(`Following Apply link: ${safeApplyUrl}`);
               await postProgress(
                 apiBase,
@@ -1223,6 +1409,11 @@ async function runCloudMode() {
             );
             const textRes = await fillVisibleFields(page, rules);
             filled = Array.from(new Set([...filled, ...textRes.filled]));
+            const detailMap = new Map(filledDetails.map((d) => [d.label.toLowerCase(), d]));
+            for (const d of textRes.filledDetails || []) {
+              detailMap.set(d.label.toLowerCase(), d);
+            }
+            filledDetails = Array.from(detailMap.values()).slice(0, 40);
             skipped = Array.from(new Set([...skipped, ...textRes.skipped]));
 
             const fileRes = await uploadMatchingFiles(page, localDocs);
@@ -1283,10 +1474,25 @@ async function runCloudMode() {
         let submitted = false;
         let confirmationText = '';
         let submitErrorReason = '';
+        const finalSafeUrl = (await validatePublicUrl(page.url())) || targetUrl;
+        let finalHost = 'this page';
+        try {
+          finalHost = new URL(finalSafeUrl).hostname.replace(/^www\./, '');
+        } catch {
+          // keep fallback
+        }
+        const hasSubmitOnPage = Boolean(await findSafeSubmitButton(page));
+        const formDetected =
+          discoveredFields.length >= 2 ||
+          uploadedFiles.length > 0 ||
+          (discoveredFields.length === 1 && filled.length > 0 && hasSubmitOnPage);
+        const noFormMessage = `Opened "${gates.pageTitle || finalHost}" (${finalHost}) — this looks like an info page, not the application form (no form fields found). Open the direct application link and try again.`;
 
         // Strictly gated user-approved submission path
         if (job.mode === 'submit_approved' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
-          if (gates.visibleCaptchaChallenge) {
+          if (!formDetected) {
+            submitErrorReason = noFormMessage;
+          } else if (gates.visibleCaptchaChallenge) {
             submitErrorReason =
               'Stopped before Submit because the form has a visible verification check (reCAPTCHA). Vigil never bypasses CAPTCHAs — finish and submit on your device.';
           } else if (missingRequiredFields.length > 0) {
@@ -1426,6 +1632,7 @@ async function runCloudMode() {
           (gates.requiresLogin ||
             gates.blockingCaptcha ||
             gates.portalClosed ||
+            !formDetected ||
             missingRequiredFields.length > 0 ||
             Boolean(submitErrorReason) ||
             ((job.mode === 'fill_and_review' || job.mode === 'submit_approved') &&
@@ -1451,11 +1658,13 @@ async function runCloudMode() {
           summary = gates.hasCaptcha
             ? 'Portal is open (includes an in-form verification check you will complete on Submit).'
             : 'Pre-flight check passed: portal is live and open for applications.';
+        } else if (!formDetected && job.mode !== 'preflight_check') {
+          summary = noFormMessage;
         } else if (job.mode === 'scan_fields') {
           summary =
             discoveredFields.length > 0
               ? `Scanned the live form and found ${discoveredFields.length} real field${discoveredFields.length === 1 ? '' : 's'}. Review and fill missing answers in Vigil.`
-              : 'Opened the portal, though no visible form inputs appeared yet.';
+              : noFormMessage;
         } else if (filled.length > 0 || uploadedFiles.length > 0) {
           const uploadNote =
             uploadedFiles.length > 0
@@ -1472,12 +1681,14 @@ async function runCloudMode() {
         }
 
         const report = {
-          finalUrl: (await validatePublicUrl(page.url())) || targetUrl,
+          finalUrl: finalSafeUrl,
           pageTitle: gates.pageTitle,
           followedApplyLink,
           stepsVisited,
           filledCount: filled.length,
           filledFields: filled,
+          filledFieldDetails: filledDetails,
+          formDetected,
           uploadedFiles,
           manualItems,
           discoveredFields,
@@ -1507,6 +1718,8 @@ async function runCloudMode() {
         await postCallback(apiBase, secret, job.id, 'error', {
           filledCount: 0,
           filledFields: [],
+          filledFieldDetails: [],
+          formDetected: false,
           uploadedFiles: [],
           manualItems: [],
           discoveredFields: [],
@@ -1598,6 +1811,8 @@ export {
   detectPortalGates,
   extractVisibleFormFields,
   fillVisibleFields,
+  findApplyTrigger,
+  findEmbeddedFormUrl,
   findSafeSubmitButton,
   isSafeNextLabel,
   isSafeSubmitLabel,

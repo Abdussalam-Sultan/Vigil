@@ -28,6 +28,7 @@ import type {
 } from '../../types/vigil';
 import {
   daysUntil,
+  formatHostname,
   getFieldChoices,
   getMatchingDocs,
   isSafeHttpsUrl,
@@ -790,8 +791,59 @@ export function ApplicationSheet({
           </div>
         )}
 
-        {/* Inline Report Details (Filled fields / Files / Missing / Manual) */}
-        {(job?.report?.filledFields || []).length > 0 && (
+        {/* Inline Report Details (Page proof / Filled label→value / Files / Missing / Manual) */}
+        {job?.report && (job.report.pageTitle || job.report.finalUrl) && (
+          <div className="mt-[11px] flex flex-wrap items-center gap-x-[6px] gap-y-[2px] border-t border-[var(--bd)] pt-[9px] text-[11.5px] leading-[1.4] text-[var(--mu)]">
+            <span>On page:</span>
+            <span className="min-w-0 font-medium text-[var(--tx)] [overflow-wrap:anywhere]">
+              {job.report.pageTitle || (job.report.finalUrl ? formatHostname(job.report.finalUrl) : 'Portal')}
+            </span>
+            {job.report.finalUrl && (
+              <span>({formatHostname(job.report.finalUrl)})</span>
+            )}
+            {job.report.followedApplyLink && (
+              <span className="font-medium text-[var(--pr)]">· Followed Apply link</span>
+            )}
+          </div>
+        )}
+
+        {job?.report?.formDetected === false &&
+          !job.report.requiresLogin &&
+          !job.report.hasCaptcha &&
+          job.report.portalOpen !== false &&
+          job.mode !== 'preflight_check' && (
+            <div className="mt-[10px] rounded-[9px] border border-[var(--warn-bd)] bg-[var(--warn-bg)] px-[11px] py-[8px] text-[12px] leading-[1.45] text-[var(--warn-tx)]">
+              No application form was found on this page — it looks like an info or landing page. Click{' '}
+              <span className="font-semibold">Open form</span> to grab the direct application link and try again.
+            </div>
+          )}
+
+        {(job?.report?.filledFieldDetails || []).length > 0 ? (
+          <div className="mt-[12px] border-t border-[var(--bd)] pt-[11px]">
+            <div className="tabular-nums mb-[6px] text-[12px] font-semibold text-[var(--pr)]">
+              Filled ({job!.report!.filledFieldDetails!.length})
+            </div>
+            <div className="flex flex-col gap-[5px] rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[10px] py-[8px]">
+              {job!.report!.filledFieldDetails!.map((entry, idx) => (
+                <div
+                  key={`${entry.label}-${idx}`}
+                  className="grid grid-cols-1 gap-[2px] border-b border-[var(--bd)]/70 pb-[5px] text-[12px] leading-[1.38] last:border-b-0 last:pb-0 sm:grid-cols-[minmax(110px,36%)_1fr] sm:gap-[8px]"
+                >
+                  <span className="font-medium text-[var(--mu)] [overflow-wrap:anywhere]">
+                    {entry.label}
+                  </span>
+                  <span className="flex items-start gap-[5px] text-[var(--tx)] [overflow-wrap:anywhere]">
+                    <Check
+                      className="mt-[2.5px] h-[11px] w-[11px] shrink-0 text-[var(--pr)]"
+                      strokeWidth={2.6}
+                    />
+                    <span>{entry.value}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (job?.report?.filledFields || []).length > 0 ? (
           <div className="mt-[12px] border-t border-[var(--bd)] pt-[11px]">
             <div className="tabular-nums mb-[6px] text-[12px] font-semibold text-[var(--pr)]">
               Filled ({job!.report!.filledFields.length})
@@ -808,7 +860,7 @@ export function ApplicationSheet({
               ))}
             </ul>
           </div>
-        )}
+        ) : null}
 
         {(job?.report?.uploadedFiles || []).length > 0 && (
           <div className="mt-[11px] border-t border-[var(--bd)] pt-[10px]">
