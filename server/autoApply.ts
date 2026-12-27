@@ -13,6 +13,13 @@ const MAX_AUTO_QUEUE_PER_SCAN = 3;
 export interface AutoQueueResult {
   queued: number;
   dispatched: number;
+  jobs: Array<{
+    id: string;
+    opportunityId: string;
+    title: string;
+    mode: 'fill_and_review' | 'submit_approved';
+    status: string;
+  }>;
   skippedReason?: string;
 }
 
@@ -23,10 +30,11 @@ export interface AutoQueueResult {
  */
 export async function autoQueueDiscoveredOpportunities(
   items: ServerOpportunity[],
-  config: DiscoveryScheduleConfig
+  config: DiscoveryScheduleConfig,
+  maxItems: number = MAX_AUTO_QUEUE_PER_SCAN
 ): Promise<AutoQueueResult> {
   if (!config.autoApplyOnDiscover || items.length === 0) {
-    return { queued: 0, dispatched: 0 };
+    return { queued: 0, dispatched: 0, jobs: [] };
   }
 
   const profile = config.profileSummary || {};
@@ -34,20 +42,23 @@ export async function autoQueueDiscoveredOpportunities(
     return {
       queued: 0,
       dispatched: 0,
+      jobs: [],
       skippedReason: 'Add your name and email in Profile to enable background auto-apply.',
     };
   }
 
+  const limit = Math.max(1, Math.min(5, Math.floor(Number(maxItems) || MAX_AUTO_QUEUE_PER_SCAN)));
   const mode = config.autoApplyMode === 'submit_approved' ? 'submit_approved' : 'fill_and_review';
   const storedDocs = listStoredDocuments();
   const autoCfg = getAutomationConfig();
 
   const candidates = items
     .filter((item) => /^https?:\/\//i.test(item.url || ''))
-    .slice(0, MAX_AUTO_QUEUE_PER_SCAN);
+    .slice(0, limit);
 
   let queued = 0;
   let dispatched = 0;
+  const jobs: AutoQueueResult['jobs'] = [];
 
   for (const item of candidates) {
     try {
@@ -111,6 +122,13 @@ export async function autoQueueDiscoveredOpportunities(
         },
       });
       queued += 1;
+      jobs.push({
+        id: job.id,
+        opportunityId: job.opportunityId,
+        title: job.title,
+        mode,
+        status: job.status,
+      });
 
       if (autoCfg.githubDispatchConfigured) {
         try {
@@ -144,5 +162,5 @@ export async function autoQueueDiscoveredOpportunities(
     }
   }
 
-  return { queued, dispatched };
+  return { queued, dispatched, jobs };
 }

@@ -40,9 +40,10 @@ import {
   sendTestWebPush,
 } from './server/notifications.ts';
 import { autoQueueDiscoveredOpportunities } from './server/autoApply.ts';
+import { validateSafePublicUrl } from './server/fetcher.ts';
 import { startDiscoveryScheduler } from './server/scheduler.ts';
 import { CURATED_OFFICIAL_SOURCES } from './server/sources.ts';
-import { readStore, writeStore } from './server/store.ts';
+import { readStore, writeStore, type ServerOpportunity } from './server/store.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -608,6 +609,219 @@ async function createServer() {
       return;
     }
     res.json({ ok: true, job: updated });
+  });
+
+  // Single Bearer-protected endpoint for external apps to search & apply (or apply directly to a URL)
+  app.post('/api/agent/run', async (req: Request, res: Response) => {
+    const auth = verifyAutomationBearer(req.headers.authorization);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.message });
+      return;
+    }
+
+    if (!checkRateLimit(getClientKey(req, 'agent-run'), 6, 60_000)) {
+      res.status(429).json({
+        error: 'Too many agent requests in a short time. Please wait a minute.',
+        code: 'RATE_LIMIT',
+      });
+      return;
+    }
+
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const store = readStore();
+      const savedCfg = store.config;
+
+      const rawProfile =
+        body.profile && typeof body.profile === 'object'
+          ? (body.profile as Record<string, unknown>)
+          : {};
+      const mergedProfile: typeof savedCfg.profileSummary = { ...(savedCfg.profileSummary || {}) };
+      const allowedProfileKeys = [
+        'name',
+        'email',
+        'phone',
+        'country',
+        'city',
+        'address',
+        'nationality',
+        'dob',
+        'languages',
+        'school',
+        'course',
+        'gpa',
+        'gradYear',
+        'testScores',
+        'linkedin',
+        'github',
+        'portfolio',
+        'skills',
+        'interests',
+        'careerGoals',
+        'financialNeed',
+        'availability',
+        'bio',
+      ] as const;
+      for (const key of allowedProfileKeys) {
+        if (typeof rawProfile[key] === 'string' && rawProfile[key].trim()) {
+          mergedProfile[key] = rawProfile[key].trim().slice(0, key === 'bio' ? 600 : 240);
+        }
+      }
+
+      const mode: 'fill_and_review' | 'submit_approved' =
+        body.mode === 'submit_approved' || body.mode === 'fill_and_review'
+          ? body.mode
+          : savedCfg.autoApplyMode || 'fill_and_review';
+      const maxApply = Math.max(1, Math.min(5, Math.floor(Number(body.maxApply) || 3)));
+      const directUrl = typeof body.url === 'string' ? body.url.trim() : '';
+
+      // Mode 1: Direct URL apply
+      if (directUrl) {
+        const safeUrl = (await validateSafePublicUrl(directUrl)).toString();
+        let opp: ServerOpportunity;
+        try {
+          const extracted = await extractOpportunityFromUrl(
+            safeUrl,
+            mergedProfile,
+            typeof body.notes === 'string' ? body.notes.slice(0, 400) : undefined
+          );
+          opp = extracted.opportunity;
+        } catch {
+          const host = new URL(safeUrl).hostname.replace(/^www\./, '');
+          opp = {
+            id: `ext_${Date.now()}`,
+            title:
+              typeof body.title === 'string' && body.title.trim()
+                ? body.title.trim().slice(0, 180)
+                : host,
+            provider: host,
+            category: 'Scholarship',
+            amount: 'See site',
+            deadline: '',
+            url: safeUrl,
+            tier: 'good',
+            match: 80,
+            fit: [],
+            watch: '',
+            minutes: 15,
+            req: [],
+            isOfficialSource: false,
+            sourceVerified: false,
+            discoveredAt: new Date().toISOString(),
+            createdAt: Date.now(),
+          };
+        }
+
+        const effectiveCfg = {
+          ...savedCfg,
+          autoApplyOnDiscover: true,
+          autoApplyMode: mode,
+          profileSummary: mergedProfile,
+        };
+        const autoRes = await autoQueueDiscoveredOpportunities([opp], effectiveCfg, 1);
+
+        res.json({
+          ok: true,
+          action: 'apply_url',
+          mode,
+          opportunity: {
+            id: opp.id,
+            title: opp.title,
+            provider: opp.provider,
+            url: opp.url,
+            fieldsDetected: (opp.req || []).length,
+          },
+          autoQueued: autoRes.queued,
+          dispatched: autoRes.dispatched,
+          jobs: autoRes.jobs,
+          ...(autoRes.skippedReason ? { skippedReason: autoRes.skippedReason } : {}),
+        });
+        return;
+      }
+
+      // Mode 2: Search + Apply using saved preferences (with optional overrides)
+      const scanResult = await runDiscoveryScan({
+        kinds:
+          Array.isArray(body.kinds) && body.kinds.length > 0
+            ? body.kinds.map((k) => String(k).slice(0, 40)).slice(0, 16)
+            : savedCfg.kinds,
+        level:
+          typeof body.level === 'string' && body.level.trim()
+            ? body.level.trim().slice(0, 40)
+            : savedCfg.level || 'Undergraduate',
+        dest:
+          Array.isArray(body.dest) && body.dest.length > 0
+            ? body.dest.map((d) => String(d).slice(0, 40)).slice(0, 12)
+            : savedCfg.dest,
+        q: typeof body.q === 'string' ? body.q.slice(0, 500) : savedCfg.q || '',
+        minMatch: Math.max(
+          0,
+          Math.min(95, Number(body.minMatch) || savedCfg.minMatch || 60)
+        ),
+        profile: mergedProfile,
+        sources: Array.isArray(body.sources)
+          ? body.sources
+              .filter(
+                (s): s is { id: string; name: string; url: string; enabled: boolean } =>
+                  Boolean(
+                    s &&
+                      typeof s === 'object' &&
+                      typeof (s as { url?: unknown }).url === 'string' &&
+                      /^https?:\/\//i.test((s as { url: string }).url)
+                  )
+              )
+              .slice(0, 30)
+          : savedCfg.customSources,
+        existingUrls: store.discovered.map((i) => i.url),
+        existingTitles: store.discovered.map((i) => i.title),
+        trigger: 'scheduled',
+      });
+
+      if (scanResult.items.length > 0) {
+        createServerNotification({
+          title: `${scanResult.items.length} new match${scanResult.items.length === 1 ? '' : 'es'} found`,
+          body: `Top pick: ${scanResult.items[0].title}${scanResult.items[0].provider ? ` — ${scanResult.items[0].provider}` : ''}`,
+          level: 'success',
+          dedupeKey: `scan:${scanResult.run.id}`,
+        });
+      }
+
+      const effectiveCfg = {
+        ...savedCfg,
+        autoApplyOnDiscover: true,
+        autoApplyMode: mode,
+        profileSummary: mergedProfile,
+      };
+      const autoRes = await autoQueueDiscoveredOpportunities(
+        scanResult.items,
+        effectiveCfg,
+        maxApply
+      );
+
+      res.json({
+        ok: true,
+        action: 'search_and_apply',
+        mode,
+        runId: scanResult.run.id,
+        found: scanResult.items.length,
+        matches: scanResult.items.slice(0, 10).map((item) => ({
+          id: item.id,
+          title: item.title,
+          provider: item.provider,
+          url: item.url,
+          match: item.match,
+          deadline: item.deadline,
+        })),
+        autoQueued: autoRes.queued,
+        dispatched: autoRes.dispatched,
+        jobs: autoRes.jobs,
+        ...(autoRes.skippedReason ? { skippedReason: autoRes.skippedReason } : {}),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Agent run failed.';
+      const status = /not allowed|invalid|http|url/i.test(message) ? 400 : 500;
+      res.status(status).json({ error: message });
+    }
   });
 
   // Bearer-protected real file download for Playwright runner auto-upload
