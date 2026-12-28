@@ -109,9 +109,15 @@ async function runSchedulerTick(): Promise<void> {
     try {
       const { items, run } = await runDiscoveryScan({
         kinds: store.config.kinds,
+        domains: store.config.domains || [],
         level: store.config.level,
         dest: store.config.dest,
+        workMode: store.config.workMode || 'any',
+        fundingPref: store.config.fundingPref || 'any',
         q: store.config.q,
+        excludeKeywords: store.config.excludeKeywords || '',
+        strictMatch: store.config.strictMatch !== false,
+        officialOnly: Boolean(store.config.officialOnly),
         minMatch: store.config.minMatch,
         profile: store.config.profileSummary,
         sources: store.config.customSources,
@@ -130,7 +136,11 @@ async function runSchedulerTick(): Promise<void> {
 
         const latestCfg = readStore().config;
         if (latestCfg.autoApplyOnDiscover) {
-          await autoQueueDiscoveredOpportunities(items, latestCfg);
+          await autoQueueDiscoveredOpportunities(
+            items,
+            latestCfg,
+            latestCfg.autoApplyMaxPerRun
+          );
         }
       }
     } catch (err) {

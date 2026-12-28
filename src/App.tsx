@@ -29,6 +29,7 @@ import {
   inspectOpportunityFormUrl,
   isWebPushSupported,
   markServerNotificationsRead,
+  retryScheduledRun,
   scanOpportunities,
   scheduleAutomationRun,
   sendTestPushNotification,
@@ -38,6 +39,7 @@ import {
   unsubscribeBrowserPush,
   uploadDocumentFile,
 } from './services/vigilService';
+import { mergeVigilBackup } from './utils/backup';
 import {
   deleteDocBlob,
   getDocBlob,
@@ -60,6 +62,7 @@ import type {
   ThemeMode,
   ToastState,
   VigilState,
+  WritingTone,
 } from './types/vigil';
 import {
   applyTheme,
@@ -127,10 +130,17 @@ export default function App() {
     state.minMatch,
     state.autoApplyOnDiscover,
     state.autoApplyMode,
+    state.autoApplyMaxPerRun,
     state.kinds,
+    state.domains,
     state.level,
     state.dest,
+    state.workMode,
+    state.fundingPref,
     state.q,
+    state.excludeKeywords,
+    state.strictMatch,
+    state.officialOnly,
     state.sources,
     state.p.name,
     state.p.email,
@@ -151,10 +161,17 @@ export default function App() {
     state.p.portfolio,
     state.p.skills,
     state.p.interests,
+    state.p.experience,
     state.p.careerGoals,
     state.p.financialNeed,
     state.p.availability,
     state.p.bio,
+    state.extra,
+    state.essays,
+    state.referees,
+    state.awards,
+    state.writingTone,
+    state.writingStyleNote,
   ]);
 
   // Load server discovery status, run history, and any opportunities found automatically in background
@@ -651,6 +668,25 @@ export default function App() {
     [refreshAutomationStatus, showToast]
   );
 
+  const handleRetryJob = useCallback(
+    async (jobId: string, mode?: AutomationMode) => {
+      try {
+        const result = await retryScheduledRun(jobId, mode);
+        await refreshAutomationStatus(false);
+        showToast(
+          result.dispatched
+            ? 'Retrying run with fallback strategy'
+            : result.reason || 'Retry queued for next check'
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not retry this run.'
+        );
+      }
+    },
+    [refreshAutomationStatus, showToast]
+  );
+
   const handleRunAutomationNow = useCallback(
     async (
       item: Opportunity,
@@ -1033,6 +1069,7 @@ export default function App() {
   // Opt-in auto-apply for newly discovered matches meeting the user's minimum score
   useEffect(() => {
     if (!state.done || !state.autoApplyOnDiscover) return;
+    const maxPerRun = Math.max(1, Math.min(5, state.autoApplyMaxPerRun ?? 3));
     const candidates = state.items
       .filter(
         (item) =>
@@ -1042,7 +1079,7 @@ export default function App() {
           isSafeHttpsUrl(item.url) &&
           !autoAppliedIdsRef.current.has(item.id)
       )
-      .slice(0, 3);
+      .slice(0, maxPerRun);
     if (candidates.length === 0) return;
 
     const existingJobs = automation?.jobs || [];
@@ -1077,6 +1114,7 @@ export default function App() {
     pushNotification,
     runGenerate,
     state.autoApplyOnDiscover,
+    state.autoApplyMaxPerRun,
     state.done,
     state.items,
     state.minMatch,
@@ -1129,9 +1167,9 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleToggleMulti = (field: 'kinds' | 'dest', value: string) => {
+  const handleToggleMulti = (field: 'kinds' | 'dest' | 'domains', value: string) => {
     setState((prev) => {
-      const list = prev[field];
+      const list = prev[field] || [];
       const next = list.includes(value)
         ? list.filter((x) => x !== value)
         : [...list, value];
@@ -1691,6 +1729,40 @@ export default function App() {
     showToast(`Removed ${removed.n}`);
   };
 
+  const handleApplyParsedProfile = (
+    fields: Record<string, string>,
+    awards: Array<{ title: string; issuer: string; year: string; note: string }>
+  ) => {
+    setState((prev) => {
+      const nextProfile = { ...prev.p };
+      for (const [k, v] of Object.entries(fields)) {
+        if (v.trim()) nextProfile[k] = v.trim();
+      }
+      const nextAwards =
+        awards.length > 0
+          ? [
+              ...awards.map((a) => ({ ...a, id: uid() })),
+              ...prev.awards,
+            ]
+          : prev.awards;
+      return { ...prev, p: nextProfile, awards: nextAwards };
+    });
+    const fCount = Object.keys(fields).length;
+    const aCount = awards.length;
+    showToast(
+      `Imported ${fCount} field${fCount === 1 ? '' : 's'}${
+        aCount > 0 ? ` and ${aCount} award${aCount === 1 ? '' : 's'}` : ''
+      }`
+    );
+  };
+
+  const handleImportBackup = (nextState: VigilState, mode: 'replace' | 'merge') => {
+    setState((prev) =>
+      mode === 'replace' ? { ...nextState, done: true } : mergeVigilBackup(prev, nextState)
+    );
+    showToast(mode === 'replace' ? 'Backup restored' : 'Backup merged');
+  };
+
   const handleResetAll = () => {
     try {
       localStorage.removeItem(STORAGE_KEY);
@@ -1711,7 +1783,9 @@ export default function App() {
     <div className="min-h-screen bg-[var(--bg)] text-[var(--tx)] transition-colors duration-200">
       <main
         className={`pt-safe-top pb-safe-tabs mx-auto min-h-screen w-full px-[16px] lg:px-[28px] lg:pb-[48px] ${
-          isOnboarding ? 'max-w-[560px]' : 'max-w-[560px] lg:max-w-[1080px]'
+          isOnboarding
+            ? 'max-w-[560px] lg:flex lg:max-w-[1040px] lg:items-center lg:py-[36px]'
+            : 'max-w-[560px] lg:max-w-[1080px]'
         }`}
       >
         {isOnboarding ? (
@@ -1724,6 +1798,16 @@ export default function App() {
             onUpdateQuery={(q) => setState((prev) => ({ ...prev, q }))}
             onToggleMulti={handleToggleMulti}
             onSetLevel={(level) => setState((prev) => ({ ...prev, level }))}
+            onSetWorkMode={(workMode) => setState((prev) => ({ ...prev, workMode }))}
+            onToggleAutoSearch={(enabled) =>
+              setState((prev) => ({ ...prev, autoSearch: enabled }))
+            }
+            onToggleAutoApplyOnDiscover={(enabled) =>
+              setState((prev) => ({ ...prev, autoApplyOnDiscover: enabled }))
+            }
+            onSetAutoApplyMode={(mode) =>
+              setState((prev) => ({ ...prev, autoApplyMode: mode }))
+            }
             onSetCap={(cap) => setState((prev) => ({ ...prev, cap }))}
             onSetTime={(time) => setState((prev) => ({ ...prev, time }))}
             onToggleNotif={handleToggleNotif}
@@ -1745,6 +1829,7 @@ export default function App() {
             {tab === 'today' && (
               <TodayView
                 state={state}
+                automationJobs={automation?.jobs || []}
                 busy={busy}
                 scanMessage={scanMessage}
                 onSkip={handleSkip}
@@ -1754,6 +1839,7 @@ export default function App() {
                 onOpenSearch={() => handleSelectTab('search')}
                 onOpenProfile={() => handleSelectTab('me')}
                 onOpenQueue={() => setQueueOpen(true)}
+                onOpenPipe={() => handleSelectTab('pipe')}
                 onOpenAddUrl={() => setAddUrlOpen(true)}
                 onBringToFront={handleBringToFront}
               />
@@ -1769,6 +1855,19 @@ export default function App() {
                 onCancelScan={handleCancelScan}
                 onToggleMulti={handleToggleMulti}
                 onSetLevel={(level) => setState((prev) => ({ ...prev, level }))}
+                onSetWorkMode={(workMode) => setState((prev) => ({ ...prev, workMode }))}
+                onSetFundingPref={(fundingPref) =>
+                  setState((prev) => ({ ...prev, fundingPref }))
+                }
+                onUpdateExcludeKeywords={(excludeKeywords) =>
+                  setState((prev) => ({ ...prev, excludeKeywords }))
+                }
+                onToggleStrictMatch={(enabled) =>
+                  setState((prev) => ({ ...prev, strictMatch: enabled }))
+                }
+                onToggleOfficialOnly={(enabled) =>
+                  setState((prev) => ({ ...prev, officialOnly: enabled }))
+                }
                 onUpdateQuery={(q) => setState((prev) => ({ ...prev, q }))}
                 onSetMinMatch={(minMatch) =>
                   setState((prev) => ({ ...prev, minMatch }))
@@ -1825,9 +1924,14 @@ export default function App() {
                 onSetAutoApplyMode={(mode) =>
                   setState((prev) => ({ ...prev, autoApplyMode: mode }))
                 }
+                autoApplyMaxPerRun={state.autoApplyMaxPerRun ?? 3}
+                onSetAutoApplyMaxPerRun={(count) =>
+                  setState((prev) => ({ ...prev, autoApplyMaxPerRun: count }))
+                }
                 onAddVariant={handleAddVariant}
                 onDeleteVariant={handleDeleteVariant}
                 onDispatchJob={handleDispatchJob}
+                onRetryJob={handleRetryJob}
                 onCancelJob={handleCancelJob}
                 onOpenOpportunity={(oppId) =>
                   handleOpenItem(state.items.find((i) => i.id === oppId))
@@ -1875,6 +1979,19 @@ export default function App() {
                 onDeleteDocument={handleDeleteDocument}
                 onToggleMulti={handleToggleMulti}
                 onSetLevel={(level) => setState((prev) => ({ ...prev, level }))}
+                onSetWorkMode={(workMode) => setState((prev) => ({ ...prev, workMode }))}
+                onSetFundingPref={(fundingPref) =>
+                  setState((prev) => ({ ...prev, fundingPref }))
+                }
+                onUpdateExcludeKeywords={(excludeKeywords) =>
+                  setState((prev) => ({ ...prev, excludeKeywords }))
+                }
+                onToggleStrictMatch={(enabled) =>
+                  setState((prev) => ({ ...prev, strictMatch: enabled }))
+                }
+                onToggleOfficialOnly={(enabled) =>
+                  setState((prev) => ({ ...prev, officialOnly: enabled }))
+                }
                 onUpdateQuery={(q) => setState((prev) => ({ ...prev, q }))}
                 onSetCap={(cap) => setState((prev) => ({ ...prev, cap }))}
                 onSetTime={(time) => setState((prev) => ({ ...prev, time }))}
@@ -1882,6 +1999,14 @@ export default function App() {
                 onSetTheme={(theme: ThemeMode) =>
                   setState((prev) => ({ ...prev, theme }))
                 }
+                onSetWritingTone={(writingTone: WritingTone) =>
+                  setState((prev) => ({ ...prev, writingTone }))
+                }
+                onUpdateWritingStyleNote={(writingStyleNote: string) =>
+                  setState((prev) => ({ ...prev, writingStyleNote }))
+                }
+                onApplyParsedProfile={handleApplyParsedProfile}
+                onImportBackup={handleImportBackup}
                 onResetAll={handleResetAll}
                 onNotify={(msg) => showToast(msg)}
                 unreadCount={unreadCount}
@@ -1936,6 +2061,7 @@ export default function App() {
         onScheduleJob={handleScheduleJob}
         onCancelJob={handleCancelJob}
         onDispatchJob={handleDispatchJob}
+        onRetryJob={handleRetryJob}
         onClose={() => setSheetId(null)}
         onPrepare={(item, answers, files, extra, saveToProfile, rawFiles) => {
           void handlePrepare(item, answers, files, extra, saveToProfile, rawFiles);

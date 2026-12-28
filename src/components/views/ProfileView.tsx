@@ -6,17 +6,22 @@ import {
   Bot,
   Briefcase,
   ChevronRight,
+  Download,
   FileText,
   Globe,
   GraduationCap,
   Link2,
   ListPlus,
   Pencil,
+  Pin,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
+  Upload,
   User,
   Users,
   Clock,
@@ -25,22 +30,30 @@ import {
 import {
   CADENCE_OPTIONS,
   DESTINATIONS,
+  DOMAINS,
+  FUNDING_OPTIONS,
   KINDS,
   LEVELS,
   PROFILE_SECTIONS,
+  WORK_MODE_OPTIONS,
+  WRITING_TONE_OPTIONS,
 } from '../../constants/vigil';
 import type {
   AutomationJobSummary,
+  AutomationMode,
   AutomationStatusResponse,
   AwardRecord,
   DiscoveryRunLog,
   DiscoverySource,
   EssaySnippet,
+  FundingPref,
   NotificationDeliveryStatus,
   RefereeRecord,
   SearchCadence,
   ThemeMode,
   VigilState,
+  WorkModePref,
+  WritingTone,
 } from '../../types/vigil';
 import {
   formatHostname,
@@ -49,11 +62,24 @@ import {
   normalizeHttpsUrl,
   profileCompletion,
 } from '../../utils/vigil';
+import {
+  exportVigilBackup,
+  parseVigilBackup,
+  type ParsedVigilBackup,
+} from '../../utils/backup';
+import {
+  aiRewriteProfile,
+  aiWriteField,
+  parseProfileDocumentFile,
+} from '../../services/vigilService';
+import { AiWriteButton } from '../ui/AiWriteButton';
 import { ChipGroup } from '../ui/ChipGroup';
 import { ClearableInput } from '../ui/ClearableInput';
 import { CopyButton } from '../ui/CopyButton';
 import { CustomSelect } from '../ui/CustomSelect';
+import { RunTimelineInspector } from '../ui/RunTimelineInspector';
 import { Stepper } from '../ui/Stepper';
+import { ToggleSwitch } from '../ui/ToggleSwitch';
 
 type ProfilePageKey =
   | null
@@ -83,9 +109,12 @@ interface ProfileViewProps {
   onToggleAutoApplyOnDiscover: (enabled: boolean) => void;
   autoApplyMode: 'fill_and_review' | 'submit_approved';
   onSetAutoApplyMode: (mode: 'fill_and_review' | 'submit_approved') => void;
+  autoApplyMaxPerRun: number;
+  onSetAutoApplyMaxPerRun: (count: number) => void;
   onAddVariant: (key: string, label: string, value: string) => void;
   onDeleteVariant: (id: string) => void;
   onDispatchJob: (jobId: string) => Promise<void>;
+  onRetryJob: (jobId: string, mode?: AutomationMode) => Promise<void>;
   onCancelJob: (jobId: string) => Promise<void>;
   onOpenOpportunity: (opportunityId: string) => void;
   busy: boolean;
@@ -111,13 +140,25 @@ interface ProfileViewProps {
   onSetMinMatch: (minMatch: number) => void;
   onAddDocuments: (label: string, files: FileList) => void;
   onDeleteDocument: (id: string) => void;
-  onToggleMulti: (field: 'kinds' | 'dest', value: string) => void;
+  onToggleMulti: (field: 'kinds' | 'dest' | 'domains', value: string) => void;
   onSetLevel: (level: string) => void;
+  onSetWorkMode: (mode: WorkModePref) => void;
+  onSetFundingPref: (pref: FundingPref) => void;
+  onUpdateExcludeKeywords: (val: string) => void;
+  onToggleStrictMatch: (enabled: boolean) => void;
+  onToggleOfficialOnly: (enabled: boolean) => void;
   onUpdateQuery: (value: string) => void;
   onSetCap: (cap: number) => void;
   onSetTime: (time: string) => void;
   onToggleNotif: () => void;
   onSetTheme: (theme: ThemeMode) => void;
+  onSetWritingTone: (tone: WritingTone) => void;
+  onUpdateWritingStyleNote: (note: string) => void;
+  onApplyParsedProfile: (
+    fields: Record<string, string>,
+    awards: Array<{ title: string; issuer: string; year: string; note: string }>
+  ) => void;
+  onImportBackup: (nextState: VigilState, mode: 'replace' | 'merge') => void;
   onResetAll: () => void;
   onNotify: (message: string) => void;
   unreadCount: number;
@@ -177,9 +218,12 @@ export function ProfileView({
   onToggleAutoApplyOnDiscover,
   autoApplyMode,
   onSetAutoApplyMode,
+  autoApplyMaxPerRun,
+  onSetAutoApplyMaxPerRun,
   onAddVariant,
   onDeleteVariant,
   onDispatchJob,
+  onRetryJob,
   onCancelJob,
   onOpenOpportunity,
   busy,
@@ -207,11 +251,20 @@ export function ProfileView({
   onDeleteDocument,
   onToggleMulti,
   onSetLevel,
+  onSetWorkMode,
+  onSetFundingPref,
+  onUpdateExcludeKeywords,
+  onToggleStrictMatch,
+  onToggleOfficialOnly,
   onUpdateQuery,
   onSetCap,
   onSetTime,
   onToggleNotif,
   onSetTheme,
+  onSetWritingTone,
+  onUpdateWritingStyleNote,
+  onApplyParsedProfile,
+  onImportBackup,
   onResetAll,
   onNotify,
   unreadCount,
@@ -235,6 +288,7 @@ export function ProfileView({
   // Vault: Essays
   const [showEssayForm, setShowEssayForm] = useState(false);
   const [editingEssayId, setEditingEssayId] = useState<string | null>(null);
+  const [editingEssayIsSample, setEditingEssayIsSample] = useState(false);
   const [essayTitle, setEssayTitle] = useState('');
   const [essayBody, setEssayBody] = useState('');
   const [expandedEssays, setExpandedEssays] = useState<Record<string, boolean>>({});
@@ -259,10 +313,272 @@ export function ProfileView({
   const [docName, setDocName] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // CV / transcript auto-fill
+  const cvInputRef = useRef<HTMLInputElement>(null);
+  const [cvBusy, setCvBusy] = useState(false);
+  const [parsedCv, setParsedCv] = useState<{
+    documentType: string;
+    summary: string;
+    fields: Record<string, string>;
+    awards: Array<{ title: string; issuer: string; year: string; note: string }>;
+    selectedFields: Record<string, boolean>;
+    selectedAwards: Record<number, boolean>;
+  } | null>(null);
+
+  // Local JSON backup / restore
+  const backupInputRef = useRef<HTMLInputElement>(null);
+  const [pendingBackup, setPendingBackup] = useState<ParsedVigilBackup | null>(null);
+
+  // Auto-apply debug disclosures
+  const [expandedJobDebug, setExpandedJobDebug] = useState<Record<string, boolean>>({});
+  const [inspectedJobId, setInspectedJobId] = useState<string | undefined>(undefined);
+
   // Sources
   const [showSourceForm, setShowSourceForm] = useState(false);
   const [sourceName, setSourceName] = useState('');
   const [sourceUrl, setSourceUrl] = useState('');
+
+  // Human-sounding AI writer state
+  const [aiBusyKey, setAiBusyKey] = useState<string | null>(null);
+  const [profileRewriteBusy, setProfileRewriteBusy] = useState(false);
+  const [profileDraft, setProfileDraft] = useState<{
+    fields: Record<string, string>;
+    extra: Array<{ id: string; l: string; v: string }>;
+    selectedFields: Record<string, boolean>;
+    selectedExtra: Record<string, boolean>;
+  } | null>(null);
+
+  const AI_WRITABLE_PROFILE_KEYS = new Set([
+    'bio',
+    'experience',
+    'careerGoals',
+    'skills',
+    'interests',
+    'financialNeed',
+    'availability',
+    'testScores',
+  ]);
+
+  const PROFILE_KEY_LABELS: Record<string, string> = {
+    name: 'Full name',
+    email: 'Email',
+    phone: 'Phone',
+    country: 'Country',
+    city: 'City',
+    address: 'Address',
+    nationality: 'Nationality',
+    dob: 'Date of birth',
+    languages: 'Languages',
+    school: 'School / university',
+    course: 'Program / major',
+    gpa: 'GPA / grade',
+    gradYear: 'Graduation year',
+    testScores: 'Test scores',
+    linkedin: 'LinkedIn',
+    github: 'GitHub',
+    portfolio: 'Portfolio',
+    bio: 'Bio / summary',
+    experience: 'Projects, leadership & experience',
+    careerGoals: 'Career goals',
+    skills: 'Skills',
+    interests: 'Interests',
+    financialNeed: 'Financial need',
+    availability: 'Availability',
+  };
+
+  const handleAiProfileField = async (key: string, label: string, currentValue: string) => {
+    setAiBusyKey(`p:${key}`);
+    try {
+      const text = await aiWriteField({
+        state,
+        fieldLabel: label,
+        fieldKey: key,
+        fieldType: key === 'bio' || key === 'careerGoals' || key === 'experience' ? 'textarea' : 'text',
+        currentValue,
+      });
+      onUpdateProfile(key, text);
+      onNotify(currentValue.trim() ? `${label} rewritten.` : `${label} drafted.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not write that field.');
+    } finally {
+      setAiBusyKey(null);
+    }
+  };
+
+  const handleAiExtraField = async (id: string, label: string, currentValue: string) => {
+    setAiBusyKey(`e:${id}`);
+    try {
+      const text = await aiWriteField({
+        state,
+        fieldLabel: label,
+        fieldType: currentValue.length > 70 ? 'textarea' : 'text',
+        currentValue,
+      });
+      onUpdateExtra(id, text);
+      onNotify(currentValue.trim() ? `${label} rewritten.` : `${label} drafted.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not write that detail.');
+    } finally {
+      setAiBusyKey(null);
+    }
+  };
+
+  const handleAiEssay = async () => {
+    const label = essayTitle.trim() || 'Application essay snippet';
+    setAiBusyKey('essay');
+    try {
+      const text = await aiWriteField({
+        state,
+        fieldLabel: label,
+        fieldType: 'textarea',
+        currentValue: essayBody,
+      });
+      setEssayBody(text);
+      onNotify(essayBody.trim() ? 'Essay rewritten.' : 'Essay drafted.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not write essay.');
+    } finally {
+      setAiBusyKey(null);
+    }
+  };
+
+  const handleRewriteWholeProfile = async () => {
+    setProfileRewriteBusy(true);
+    try {
+      const res = await aiRewriteProfile(state);
+      const selectedFields: Record<string, boolean> = {};
+      Object.keys(res.fields).forEach((k) => {
+        selectedFields[k] = true;
+      });
+      const selectedExtra: Record<string, boolean> = {};
+      res.extra.forEach((item) => {
+        selectedExtra[item.id] = true;
+      });
+      if (Object.keys(res.fields).length === 0 && res.extra.length === 0) {
+        onNotify('Your profile already looks clean.');
+        return;
+      }
+      setProfileDraft({
+        fields: res.fields,
+        extra: res.extra,
+        selectedFields,
+        selectedExtra,
+      });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not rewrite profile.');
+    } finally {
+      setProfileRewriteBusy(false);
+    }
+  };
+
+  const handleApplyProfileDraft = () => {
+    if (!profileDraft) return;
+    let applied = 0;
+    for (const [k, v] of Object.entries(profileDraft.fields)) {
+      if (profileDraft.selectedFields[k]) {
+        onUpdateProfile(k, v);
+        applied += 1;
+      }
+    }
+    for (const item of profileDraft.extra) {
+      if (profileDraft.selectedExtra[item.id]) {
+        onUpdateExtra(item.id, item.v);
+        applied += 1;
+      }
+    }
+    setProfileDraft(null);
+    if (applied > 0) {
+      onNotify(`Updated ${applied} profile section${applied === 1 ? '' : 's'}.`);
+    }
+  };
+
+  const handleCvFileChange = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    setCvBusy(true);
+    try {
+      const result = await parseProfileDocumentFile(file);
+      const fieldEntries = Object.entries(result.fields || {}).filter(
+        ([, v]) => typeof v === 'string' && v.trim()
+      );
+      const cleanAwards = (result.awards || []).filter((a) => a && a.title?.trim());
+      if (fieldEntries.length === 0 && cleanAwards.length === 0) {
+        onNotify('No profile fields found in that document.');
+        return;
+      }
+      const selectedFields: Record<string, boolean> = {};
+      for (const [k] of fieldEntries) {
+        // Default-check only blank profile fields so existing info is never overwritten silently
+        selectedFields[k] = !(state.p[k] || '').trim();
+      }
+      const selectedAwards: Record<number, boolean> = {};
+      const existingAwardTitles = new Set(
+        state.awards.map((a) => a.title.trim().toLowerCase())
+      );
+      cleanAwards.forEach((a, idx) => {
+        selectedAwards[idx] = !existingAwardTitles.has(a.title.trim().toLowerCase());
+      });
+      setParsedCv({
+        documentType: result.documentType || 'cv',
+        summary: result.summary || `Found ${fieldEntries.length} fields and ${cleanAwards.length} awards.`,
+        fields: Object.fromEntries(fieldEntries),
+        awards: cleanAwards,
+        selectedFields,
+        selectedAwards,
+      });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not read that document.');
+    } finally {
+      setCvBusy(false);
+      if (cvInputRef.current) cvInputRef.current.value = '';
+    }
+  };
+
+  const handleApplyParsedCv = () => {
+    if (!parsedCv) return;
+    const fieldsToApply: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsedCv.fields)) {
+      if (parsedCv.selectedFields[k] && v.trim()) {
+        fieldsToApply[k] = v.trim();
+      }
+    }
+    const awardsToApply = parsedCv.awards.filter((_, idx) => Boolean(parsedCv.selectedAwards[idx]));
+    if (Object.keys(fieldsToApply).length === 0 && awardsToApply.length === 0) {
+      onNotify('Select at least one field or award to apply.');
+      return;
+    }
+    onApplyParsedProfile(fieldsToApply, awardsToApply);
+    setParsedCv(null);
+  };
+
+  const handleExportBackup = () => {
+    try {
+      const filename = exportVigilBackup(state);
+      onNotify(`Saved ${filename}`);
+    } catch {
+      onNotify('Could not export backup.');
+    }
+  };
+
+  const handleBackupFileChange = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const parsed = parseVigilBackup(raw);
+      setPendingBackup(parsed);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not read backup file.');
+    } finally {
+      if (backupInputRef.current) backupInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmImportBackup = (mode: 'replace' | 'merge') => {
+    if (!pendingBackup) return;
+    onImportBackup(pendingBackup.state, mode);
+    setPendingBackup(null);
+  };
 
   const completion = profileCompletion(state);
   const activeSourcesCount = state.sources.filter((s) => s.enabled).length;
@@ -334,6 +650,7 @@ export function ProfileView({
     setEssayTitle('');
     setEssayBody('');
     setEditingEssayId(null);
+    setEditingEssayIsSample(false);
     setShowEssayForm(false);
   };
 
@@ -345,9 +662,9 @@ export function ProfileView({
       return;
     }
     if (editingEssayId) {
-      onUpdateEssay(editingEssayId, { title: t, body: b });
+      onUpdateEssay(editingEssayId, { title: t, body: b, isSample: editingEssayIsSample });
     } else {
-      onAddEssay({ title: t, body: b });
+      onAddEssay({ title: t, body: b, isSample: false });
     }
     resetEssayForm();
   };
@@ -513,7 +830,7 @@ export function ProfileView({
 
         {/* Dynamic Profile Sections (Personal, Academics, Links, Context) */}
         {profileSection && (
-          <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
+          <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
             <div className="grid grid-cols-1 gap-[14px] sm:grid-cols-2">
               {profileSection.fields.map((field) => {
                 const fieldVariants = (state.variants || []).filter(
@@ -529,20 +846,36 @@ export function ProfileView({
                       <label className="block truncate text-[12.5px] font-medium text-[var(--mu)]">
                         {field.label}
                       </label>
-                      {field.allowMultiple && !isAddingHere && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAddingVariantKey(field.key);
-                            setVariantLabel('');
-                            setVariantValue('');
-                          }}
-                          className="inline-flex shrink-0 cursor-pointer items-center gap-[3px] border-0 bg-transparent p-0 text-[12px] font-medium text-[var(--pr)] opacity-85 transition-opacity hover:opacity-100"
-                        >
-                          <Plus className="h-[12px] w-[12px]" />
-                          Add another
-                        </button>
-                      )}
+                      <div className="flex shrink-0 items-center gap-[8px]">
+                        {AI_WRITABLE_PROFILE_KEYS.has(field.key) && (
+                          <AiWriteButton
+                            hasValue={Boolean((state.p[field.key] || '').trim())}
+                            busy={aiBusyKey === `p:${field.key}`}
+                            disabled={aiBusyKey !== null && aiBusyKey !== `p:${field.key}`}
+                            onClick={() =>
+                              void handleAiProfileField(
+                                field.key,
+                                field.label,
+                                state.p[field.key] || ''
+                              )
+                            }
+                          />
+                        )}
+                        {field.allowMultiple && !isAddingHere && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddingVariantKey(field.key);
+                              setVariantLabel('');
+                              setVariantValue('');
+                            }}
+                            className="inline-flex shrink-0 cursor-pointer items-center gap-[3px] border-0 bg-transparent p-0 text-[12px] font-medium text-[var(--pr)] opacity-85 transition-opacity hover:opacity-100"
+                          >
+                            <Plus className="h-[12px] w-[12px]" />
+                            Add another
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <ClearableInput
                       type={field.type || 'text'}
@@ -625,7 +958,7 @@ export function ProfileView({
 
         {/* Custom Details */}
         {activePage === 'custom' && (
-          <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
+          <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
             <div className="mb-[14px] flex items-center justify-between gap-[10px]">
               <span className="tabular-nums text-[13px] font-medium text-[var(--mu)]">
                 {state.extra.length} saved
@@ -646,15 +979,23 @@ export function ProfileView({
               <div className="mb-[14px] flex flex-col gap-[12px]">
                 {state.extra.map((item) => (
                   <div key={item.id}>
-                    <div className="mb-[5px] flex items-center justify-between text-[12.5px] font-medium text-[var(--mu)]">
-                      <span>{item.l}</span>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteExtra(item.id)}
-                        className="cursor-pointer border-0 bg-transparent p-0 text-[12px] font-medium text-[var(--mu)] hover:text-[var(--rd)]"
-                      >
-                        Remove
-                      </button>
+                    <div className="mb-[5px] flex items-center justify-between gap-[8px] text-[12.5px] font-medium text-[var(--mu)]">
+                      <span className="min-w-0 truncate">{item.l}</span>
+                      <div className="flex shrink-0 items-center gap-[8px]">
+                        <AiWriteButton
+                          hasValue={Boolean(item.v.trim())}
+                          busy={aiBusyKey === `e:${item.id}`}
+                          disabled={aiBusyKey !== null && aiBusyKey !== `e:${item.id}`}
+                          onClick={() => void handleAiExtraField(item.id, item.l, item.v)}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => onDeleteExtra(item.id)}
+                          className="cursor-pointer border-0 bg-transparent p-0 text-[12px] font-medium text-[var(--mu)] hover:text-[var(--rd)]"
+                        >
+                          Remove
+                        </button>
+                      </div>
                     </div>
                     <ClearableInput
                       value={item.v}
@@ -706,134 +1047,225 @@ export function ProfileView({
 
         {/* Essays */}
         {activePage === 'essays' && (
-          <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
-            <div className="mb-[14px] flex items-center justify-between gap-[10px]">
-              <span className="tabular-nums text-[13px] font-medium text-[var(--mu)]">
-                {state.essays.length} saved
-              </span>
-              {!showEssayForm && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetEssayForm();
-                    setShowEssayForm(true);
-                  }}
-                  className="vigil-press inline-flex min-h-[36px] cursor-pointer items-center gap-[5px] rounded-[9px] border border-[var(--bd)] bg-[var(--s)] px-[12px] text-[13px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
-                >
-                  <Plus className="h-[14px] w-[14px]" />
-                  New
-                </button>
-              )}
-            </div>
-
-            {showEssayForm && (
-              <div className="anim-panel-in mb-[14px] flex flex-col gap-[10px] rounded-[12px] border border-[var(--bd)] bg-[var(--bg)] p-[14px]">
-                <ClearableInput
-                  value={essayTitle}
-                  onChange={setEssayTitle}
-                  placeholder="Title"
-                />
-                <ClearableInput
-                  multiline
-                  minHeight={116}
-                  value={essayBody}
-                  onChange={setEssayBody}
-                  placeholder="Write once, reuse across applications."
-                />
-                <div className="flex justify-end gap-[8px]">
-                  <button
-                    type="button"
-                    onClick={resetEssayForm}
-                    className="vigil-press min-h-[38px] cursor-pointer rounded-[9px] border border-[var(--bd)] bg-[var(--s)] px-[14px] text-[13px] font-semibold text-[var(--tx)]"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveEssay}
-                    className="vigil-press min-h-[38px] cursor-pointer rounded-[9px] border-0 bg-[var(--pr)] px-[15px] text-[13px] font-semibold text-[var(--pt)]"
-                  >
-                    {editingEssayId ? 'Update' : 'Save'}
-                  </button>
-                </div>
+          <div className="flex flex-col gap-[14px]">
+            <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
+              <div className="mb-[10px] flex items-baseline justify-between gap-[8px]">
+                <h2 className="font-display text-[15.5px] font-semibold text-[var(--tx)]">
+                  AI writing voice
+                </h2>
+                <span className="text-[12px] text-[var(--mu)]">
+                  {state.essays.filter((e) => e.isSample).length} pinned sample
+                  {state.essays.filter((e) => e.isSample).length === 1 ? '' : 's'}
+                </span>
               </div>
-            )}
-
-            {state.essays.length === 0 && !showEssayForm ? (
-              <p className="m-0 py-[18px] text-center text-[13.5px] text-[var(--mu)]">
-                No essay snippets yet.
-              </p>
-            ) : (
-              <div className="flex flex-col divide-y divide-[var(--bd)]">
-                {state.essays.map((essay) => {
-                  const isLong = essay.body.length > 220;
-                  const isExpanded = Boolean(expandedEssays[essay.id]);
+              <div className="no-scrollbar flex gap-[6px] overflow-x-auto pb-[2px]">
+                {WRITING_TONE_OPTIONS.map((opt) => {
+                  const active = (state.writingTone || 'natural') === opt.key;
                   return (
-                    <div key={essay.id} className="py-[14px] first:pt-0 last:pb-0">
-                      <div className="mb-[5px] flex items-start justify-between gap-[8px]">
-                        <b className="min-w-0 flex-1 pt-[2px] text-[14.5px] font-semibold leading-[1.35] text-[var(--tx)] [overflow-wrap:anywhere]">
-                          {essay.title}
-                        </b>
-                        <div className="flex shrink-0 items-center gap-[4px]">
-                          <CopyButton
-                            value={essay.body}
-                            onError={() => onNotify('Copy blocked. Select text manually.')}
-                          />
-                          <button
-                            type="button"
-                            aria-label={`Edit ${essay.title}`}
-                            onClick={() => {
-                              setEditingEssayId(essay.id);
-                              setEssayTitle(essay.title);
-                              setEssayBody(essay.body);
-                              setShowEssayForm(true);
-                            }}
-                            className="flex h-[32px] w-[32px] cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
-                          >
-                            <Pencil className="h-[14px] w-[14px]" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Remove ${essay.title}`}
-                            onClick={() => onDeleteEssay(essay.id)}
-                            className="flex h-[32px] w-[32px] cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--rd)]"
-                          >
-                            <Trash2 className="h-[14px] w-[14px]" />
-                          </button>
-                        </div>
-                      </div>
-                      <p
-                        className={`m-0 max-w-[65ch] whitespace-pre-wrap text-[13.5px] leading-[1.58] text-[var(--mu)] [overflow-wrap:anywhere] ${
-                          isLong && !isExpanded ? 'line-clamp-3' : ''
-                        }`}
-                      >
-                        {essay.body}
-                      </p>
-                      {isLong && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedEssays((prev) => ({
-                              ...prev,
-                              [essay.id]: !isExpanded,
-                            }))
-                          }
-                          className="mt-[5px] cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-semibold text-[var(--pr)] hover:underline"
-                        >
-                          {isExpanded ? 'Show less' : 'Show more'}
-                        </button>
-                      )}
-                    </div>
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => onSetWritingTone(opt.key)}
+                      className={`min-h-[34px] shrink-0 cursor-pointer whitespace-nowrap rounded-full border px-[13px] text-[12.5px] font-medium transition-colors ${
+                        active
+                          ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)]'
+                          : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--mu)] hover:text-[var(--tx)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
                   );
                 })}
               </div>
-            )}
+              <p className="m-0 mt-[8px] text-[12.5px] text-[var(--mu)]">
+                {
+                  (
+                    WRITING_TONE_OPTIONS.find(
+                      (o) => o.key === (state.writingTone || 'natural')
+                    ) || WRITING_TONE_OPTIONS[0]
+                  ).description
+                }
+              </p>
+              <div className="mt-[12px]">
+                <label className="mb-[5px] block text-[12px] font-medium text-[var(--mu)]">
+                  Optional style note
+                </label>
+                <ClearableInput
+                  value={state.writingStyleNote || ''}
+                  onChange={onUpdateWritingStyleNote}
+                  placeholder="e.g., short sentences, direct, mention embedded systems"
+                  ariaLabel="Writing style note"
+                />
+              </div>
+            </div>
+
+            <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
+              <div className="mb-[14px] flex items-center justify-between gap-[10px]">
+                <span className="tabular-nums text-[13px] font-medium text-[var(--mu)]">
+                  {state.essays.length} saved
+                </span>
+                {!showEssayForm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetEssayForm();
+                      setShowEssayForm(true);
+                    }}
+                    className="vigil-press inline-flex min-h-[36px] cursor-pointer items-center gap-[5px] rounded-full border border-[var(--bd)] bg-[var(--s)] px-[13px] text-[13px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
+                  >
+                    <Plus className="h-[14px] w-[14px]" />
+                    New
+                  </button>
+                )}
+              </div>
+
+              {showEssayForm && (
+                <div className="anim-panel-in mb-[14px] flex flex-col gap-[10px] rounded-[14px] border border-[var(--bd)] bg-[var(--bg)] p-[14px]">
+                  <ClearableInput
+                    value={essayTitle}
+                    onChange={setEssayTitle}
+                    placeholder="Title"
+                  />
+                  <div>
+                    <div className="mb-[5px] flex items-center justify-between gap-[8px]">
+                      <span className="text-[12px] font-medium text-[var(--mu)]">Body</span>
+                      <AiWriteButton
+                        hasValue={Boolean(essayBody.trim())}
+                        busy={aiBusyKey === 'essay'}
+                        disabled={aiBusyKey !== null && aiBusyKey !== 'essay'}
+                        onClick={() => void handleAiEssay()}
+                      />
+                    </div>
+                    <ClearableInput
+                      multiline
+                      minHeight={116}
+                      value={essayBody}
+                      onChange={setEssayBody}
+                      placeholder="Write once, reuse across applications."
+                    />
+                  </div>
+                  <div className="flex justify-end gap-[8px]">
+                    <button
+                      type="button"
+                      onClick={resetEssayForm}
+                      className="vigil-press min-h-[38px] cursor-pointer rounded-full border border-[var(--bd)] bg-[var(--s)] px-[15px] text-[13px] font-semibold text-[var(--tx)]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveEssay}
+                      className="vigil-press min-h-[38px] cursor-pointer rounded-full border-0 bg-[var(--pr)] px-[16px] text-[13px] font-semibold text-[var(--pt)]"
+                    >
+                      {editingEssayId ? 'Update' : 'Save'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {state.essays.length === 0 && !showEssayForm ? (
+                <p className="m-0 py-[18px] text-center text-[13.5px] text-[var(--mu)]">
+                  No essay snippets yet.
+                </p>
+              ) : (
+                <div className="flex flex-col divide-y divide-[var(--bd)]">
+                  {state.essays.map((essay) => {
+                    const isLong = essay.body.length > 220;
+                    const isExpanded = Boolean(expandedEssays[essay.id]);
+                    return (
+                      <div key={essay.id} className="py-[14px] first:pt-0 last:pb-0">
+                        <div className="mb-[5px] flex items-start justify-between gap-[8px]">
+                          <div className="min-w-0 flex-1 pt-[2px]">
+                            <b className="text-[14.5px] font-semibold leading-[1.35] text-[var(--tx)] [overflow-wrap:anywhere]">
+                              {essay.title}
+                            </b>
+                            {essay.isSample && (
+                              <span className="ml-[8px] text-[11.5px] font-semibold text-[var(--pr)]">
+                                · Voice sample
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-[4px]">
+                            <button
+                              type="button"
+                              aria-label={essay.isSample ? `Unpin ${essay.title} as voice sample` : `Pin ${essay.title} as voice sample`}
+                              title={essay.isSample ? 'Pinned as AI voice sample' : 'Use as AI voice sample'}
+                              onClick={() =>
+                                onUpdateEssay(essay.id, {
+                                  title: essay.title,
+                                  body: essay.body,
+                                  isSample: !essay.isSample,
+                                })
+                              }
+                              className={`flex h-[32px] w-[32px] cursor-pointer items-center justify-center rounded-full border-0 transition-colors ${
+                                essay.isSample
+                                  ? 'bg-[var(--pl)] text-[var(--pr)]'
+                                  : 'bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]'
+                              }`}
+                            >
+                              <Pin className="h-[13.5px] w-[13.5px]" />
+                            </button>
+                            <CopyButton
+                              value={essay.body}
+                              onError={() => onNotify('Copy blocked. Select text manually.')}
+                            />
+                            <button
+                              type="button"
+                              aria-label={`Edit ${essay.title}`}
+                              onClick={() => {
+                                setEditingEssayId(essay.id);
+                                setEditingEssayIsSample(Boolean(essay.isSample));
+                                setEssayTitle(essay.title);
+                                setEssayBody(essay.body);
+                                setShowEssayForm(true);
+                              }}
+                              className="flex h-[32px] w-[32px] cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+                            >
+                              <Pencil className="h-[14px] w-[14px]" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${essay.title}`}
+                              onClick={() => onDeleteEssay(essay.id)}
+                              className="flex h-[32px] w-[32px] cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--rd)]"
+                            >
+                              <Trash2 className="h-[14px] w-[14px]" />
+                            </button>
+                          </div>
+                        </div>
+                        <p
+                          className={`m-0 max-w-[65ch] whitespace-pre-wrap text-[13.5px] leading-[1.58] text-[var(--mu)] [overflow-wrap:anywhere] ${
+                            isLong && !isExpanded ? 'line-clamp-3' : ''
+                          }`}
+                        >
+                          {essay.body}
+                        </p>
+                        {isLong && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedEssays((prev) => ({
+                                ...prev,
+                                [essay.id]: !isExpanded,
+                              }))
+                            }
+                            className="mt-[5px] cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-semibold text-[var(--pr)] hover:underline"
+                          >
+                            {isExpanded ? 'Show less' : 'Show more'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
         {/* Referees */}
         {activePage === 'referees' && (
-          <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
+          <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
             <div className="mb-[14px] flex items-center justify-between gap-[10px]">
               <span className="tabular-nums text-[13px] font-medium text-[var(--mu)]">
                 {state.referees.length} saved
@@ -940,7 +1372,7 @@ export function ProfileView({
 
         {/* Awards */}
         {activePage === 'awards' && (
-          <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
+          <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
             <div className="mb-[14px] flex items-center justify-between gap-[10px]">
               <span className="tabular-nums text-[13px] font-medium text-[var(--mu)]">
                 {state.awards.length} saved
@@ -1040,7 +1472,7 @@ export function ProfileView({
 
         {/* Files */}
         {activePage === 'files' && (
-          <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
+          <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
             {state.docs.length > 0 && (
               <div className="mb-[16px] flex flex-col divide-y divide-[var(--bd)]">
                 {state.docs.map((doc) => {
@@ -1101,9 +1533,12 @@ export function ProfileView({
         {/* Form auto-fill */}
         {activePage === 'autofill' && (
           <div className="flex flex-col gap-[14px]">
-            <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
+            <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
               <div className="flex flex-col gap-[16px]">
-                <label className="flex cursor-pointer items-center justify-between gap-[12px]">
+                <div
+                  onClick={() => onToggleAutoRun(!autoRunWhenReady)}
+                  className="flex cursor-pointer items-center justify-between gap-[12px]"
+                >
                   <span className="min-w-0">
                     <span className="block text-[14px] font-semibold text-[var(--tx)]">
                       Auto-fill when ready
@@ -1112,16 +1547,18 @@ export function ProfileView({
                       Start filling forms as soon as required details are complete.
                     </span>
                   </span>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
                     checked={autoRunWhenReady}
-                    onChange={(e) => onToggleAutoRun(e.target.checked)}
-                    className="h-[17px] w-[17px] shrink-0 cursor-pointer accent-[var(--pr)]"
+                    onChange={onToggleAutoRun}
+                    ariaLabel="Auto-fill when ready"
                   />
-                </label>
+                </div>
 
                 <div className="border-t border-[var(--bd)] pt-[16px]">
-                  <label className="flex cursor-pointer items-center justify-between gap-[12px]">
+                  <div
+                    onClick={() => onToggleAutoApplyOnDiscover(!autoApplyOnDiscover)}
+                    className="flex cursor-pointer items-center justify-between gap-[12px]"
+                  >
                     <span className="min-w-0">
                       <span className="block text-[14px] font-semibold text-[var(--tx)]">
                         Auto-apply on new matches
@@ -1130,17 +1567,16 @@ export function ProfileView({
                         Starts qualifying matches found automatically. Stops on logins or CAPTCHAs.
                       </span>
                     </span>
-                    <input
-                      type="checkbox"
+                    <ToggleSwitch
                       checked={autoApplyOnDiscover}
-                      onChange={(e) => onToggleAutoApplyOnDiscover(e.target.checked)}
-                      className="h-[17px] w-[17px] shrink-0 cursor-pointer accent-[var(--pr)]"
+                      onChange={onToggleAutoApplyOnDiscover}
+                      ariaLabel="Auto-apply on new matches"
                     />
-                  </label>
+                  </div>
 
                   {autoApplyOnDiscover && (
-                    <div className="mt-[12px]">
-                      <div className="grid grid-cols-2 gap-[4px] rounded-[9px] bg-[var(--s2)] p-[3px]">
+                    <div className="mt-[12px] flex flex-col gap-[12px]">
+                      <div className="grid grid-cols-2 gap-[4px] rounded-full border border-[var(--bd)] bg-[var(--s2)]/80 p-[4px]">
                         {(
                           [
                             ['fill_and_review', 'Fill & pause'],
@@ -1151,15 +1587,38 @@ export function ProfileView({
                             key={modeKey}
                             type="button"
                             onClick={() => onSetAutoApplyMode(modeKey)}
-                            className={`h-[32px] cursor-pointer rounded-[6px] border-0 px-[8px] text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                            className={`h-[34px] cursor-pointer rounded-full border-0 px-[10px] text-[12.5px] whitespace-nowrap transition-colors ${
                               autoApplyMode === modeKey
-                                ? 'bg-[var(--s)] text-[var(--tx)] shadow-xs'
-                                : 'bg-transparent text-[var(--mu)] hover:text-[var(--tx)]'
+                                ? 'bg-[var(--s)] font-semibold text-[var(--tx)] shadow-xs'
+                                : 'bg-transparent font-medium text-[var(--mu)] hover:text-[var(--tx)]'
                             }`}
                           >
                             {label}
                           </button>
                         ))}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-[12px]">
+                        <span className="text-[12.5px] font-medium text-[var(--mu)]">
+                          Max applications per search
+                        </span>
+                        <div className="inline-flex items-center gap-[5px]">
+                          {[1, 2, 3, 4, 5].map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              aria-pressed={autoApplyMaxPerRun === n}
+                              onClick={() => onSetAutoApplyMaxPerRun(n)}
+                              className={`h-[32px] w-[32px] cursor-pointer rounded-full border text-[12.5px] font-semibold transition-colors ${
+                                autoApplyMaxPerRun === n
+                                  ? 'border-[var(--pr)]/40 bg-[var(--pl)] text-[var(--pr)]'
+                                  : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--tx)] hover:border-[var(--pr)]/50'
+                              }`}
+                            >
+                              {n}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -1167,7 +1626,14 @@ export function ProfileView({
               </div>
             </div>
 
-            <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
+            {visibleJobs.length > 0 && (
+              <RunTimelineInspector
+                jobs={visibleJobs}
+                initialJobId={inspectedJobId}
+              />
+            )}
+
+            <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
               <div className="mb-[12px] flex items-baseline justify-between gap-[8px]">
                 <h2 className="font-display text-[15.5px] font-semibold text-[var(--tx)]">
                   Recent runs
@@ -1183,99 +1649,185 @@ export function ProfileView({
                 </p>
               ) : (
                 <div className="flex flex-col divide-y divide-[var(--bd)]">
-                  {visibleJobs.slice(0, 10).map((job) => (
-                    <div key={job.id} className="py-[12px] first:pt-0 last:pb-0">
-                      <div className="flex items-start justify-between gap-[10px]">
-                        <button
-                          type="button"
-                          onClick={() => onOpenOpportunity(job.opportunityId)}
-                          className="min-w-0 flex-1 cursor-pointer border-0 bg-transparent p-0 text-left"
-                        >
-                          <div className="truncate text-[14px] font-semibold text-[var(--tx)] hover:text-[var(--pr)]">
-                            {job.title}
-                          </div>
-                          <div className="tabular-nums mt-[2px] text-[12.5px] text-[var(--mu)]">
-                            {new Date(job.scheduledFor).toLocaleString([], {
-                              month: 'short',
-                              day: 'numeric',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                            {' · '}
-                            <span
-                              className={
-                                job.status === 'ready_for_review' || job.status === 'completed'
-                                  ? 'font-medium text-[var(--pr)]'
-                                  : job.status === 'action_needed' || job.status === 'error'
-                                    ? 'font-medium text-[var(--warn-tx)]'
-                                    : ''
+                  {visibleJobs.slice(0, 10).map((job) => {
+                    const validationErrors = job.report?.validationErrors || [];
+                    const skippedFields = job.report?.skippedFields || [];
+                    const debugNotes = job.report?.debugNotes || [];
+                    const hasDebug =
+                      validationErrors.length > 0 ||
+                      skippedFields.length > 0 ||
+                      debugNotes.length > 0;
+                    const debugOpen = Boolean(expandedJobDebug[job.id]);
+                    const isRetryable =
+                      job.status === 'error' || job.status === 'action_needed';
+                    const metaBits: string[] = [];
+                    if (job.report?.attempts && job.report.attempts > 0) {
+                      metaBits.push(`${job.report.attempts} attempt${job.report.attempts === 1 ? '' : 's'}`);
+                    }
+                    if (job.report?.submitStrategy) {
+                      metaBits.push(job.report.submitStrategy.replace(/_/g, ' '));
+                    }
+                    if (job.report?.fallbackUsed) {
+                      metaBits.push(`fallback: ${job.report.fallbackUsed.replace(/_/g, ' ')}`);
+                    }
+                    return (
+                      <div key={job.id} className="py-[12px] first:pt-0 last:pb-0">
+                        <div className="flex items-start justify-between gap-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => onOpenOpportunity(job.opportunityId)}
+                            className="min-w-0 flex-1 cursor-pointer border-0 bg-transparent p-0 text-left"
+                          >
+                            <div className="truncate text-[14px] font-semibold text-[var(--tx)] hover:text-[var(--pr)]">
+                              {job.title}
+                            </div>
+                            <div className="tabular-nums mt-[2px] text-[12.5px] text-[var(--mu)]">
+                              {new Date(job.scheduledFor).toLocaleString([], {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                              {' · '}
+                              <span
+                                className={
+                                  job.status === 'ready_for_review' || job.status === 'completed'
+                                    ? 'font-medium text-[var(--pr)]'
+                                    : job.status === 'action_needed' || job.status === 'error'
+                                      ? 'font-medium text-[var(--warn-tx)]'
+                                      : ''
+                                }
+                              >
+                                {JOB_STATUS_LABELS[job.status]}
+                              </span>
+                            </div>
+                            {metaBits.length > 0 && (
+                              <div className="tabular-nums mt-[2px] text-[11.5px] text-[var(--mu)]">
+                                {metaBits.join(' · ')}
+                              </div>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={job.status === 'running'}
+                            onClick={() =>
+                              void (isRetryable
+                                ? onRetryJob(job.id, job.mode)
+                                : onDispatchJob(job.id))
+                            }
+                            className="vigil-press inline-flex min-h-[34px] shrink-0 cursor-pointer items-center gap-[5px] rounded-full border border-[var(--bd)] bg-[var(--s)] px-[12px] text-[12.5px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)] disabled:opacity-50"
+                          >
+                            {isRetryable ? (
+                              <RotateCcw className="h-[11px] w-[11px]" />
+                            ) : (
+                              <Play className="h-[11px] w-[11px]" />
+                            )}
+                            {isRetryable
+                              ? 'Retry'
+                              : automation?.githubDispatchConfigured
+                                ? 'Run'
+                                : 'Queue'}
+                          </button>
+                        </div>
+                        {job.status === 'running' && job.progress?.detail ? (
+                          <p className="m-0 mt-[5px] text-[13px] text-[var(--tx)] [overflow-wrap:anywhere]">
+                            {job.progress.detail}
+                          </p>
+                        ) : job.report?.summary ? (
+                          <p className="m-0 mt-[5px] text-[13px] text-[var(--mu)] [overflow-wrap:anywhere]">
+                            {job.report.summary}
+                          </p>
+                        ) : null}
+                        {validationErrors.length > 0 && (
+                          <p className="m-0 mt-[5px] text-[12px] text-[var(--warn-tx)] [overflow-wrap:anywhere]">
+                            Validation: {validationErrors.slice(0, 2).join('; ')}
+                          </p>
+                        )}
+                        <div className="mt-[6px] flex flex-wrap items-center gap-[12px]">
+                          {(() => {
+                            const runLink = job.report?.artifactRunUrl || job.actionsUrl;
+                            if (!runLink || !isSafeHttpsUrl(runLink)) return null;
+                            return (
+                              <a
+                                href={runLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[12.5px] font-medium text-[var(--pr)] no-underline hover:underline"
+                              >
+                                {job.status === 'ready_for_review' || job.status === 'action_needed'
+                                  ? 'Screenshot'
+                                  : 'Actions logs'}
+                              </a>
+                            );
+                          })()}
+                          {(job.status === 'action_needed' || job.status === 'error') &&
+                            isSafeHttpsUrl(job.url) && (
+                              <a
+                                href={job.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[12.5px] font-medium text-[var(--tx)] no-underline hover:underline"
+                              >
+                                Open portal
+                              </a>
+                            )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInspectedJobId(job.id);
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--pr)] hover:underline"
+                          >
+                            Inspect
+                          </button>
+                          {hasDebug && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedJobDebug((prev) => ({
+                                  ...prev,
+                                  [job.id]: !debugOpen,
+                                }))
                               }
+                              className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--mu)] hover:text-[var(--tx)]"
                             >
-                              {JOB_STATUS_LABELS[job.status]}
-                            </span>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={job.status === 'running'}
-                          onClick={() => void onDispatchJob(job.id)}
-                          className="vigil-press inline-flex min-h-[34px] shrink-0 cursor-pointer items-center gap-[5px] rounded-[8px] border border-[var(--bd)] bg-[var(--s)] px-[10px] text-[12.5px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)] disabled:opacity-50"
-                        >
-                          <Play className="h-[11px] w-[11px]" />
-                          {job.status === 'error'
-                            ? 'Retry'
-                            : automation?.githubDispatchConfigured
-                              ? 'Run'
-                              : 'Queue'}
-                        </button>
-                      </div>
-                      {job.status === 'running' && job.progress?.detail ? (
-                        <p className="m-0 mt-[5px] text-[13px] text-[var(--tx)] [overflow-wrap:anywhere]">
-                          {job.progress.detail}
-                        </p>
-                      ) : job.report?.summary ? (
-                        <p className="m-0 mt-[5px] text-[13px] text-[var(--mu)] [overflow-wrap:anywhere]">
-                          {job.report.summary}
-                        </p>
-                      ) : null}
-                      <div className="mt-[6px] flex flex-wrap items-center gap-[12px]">
-                        {(() => {
-                          const runLink = job.report?.artifactRunUrl || job.actionsUrl;
-                          if (!runLink || !isSafeHttpsUrl(runLink)) return null;
-                          return (
-                            <a
-                              href={runLink}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[12.5px] font-medium text-[var(--pr)] no-underline hover:underline"
-                            >
-                              {job.status === 'ready_for_review' || job.status === 'action_needed'
-                                ? 'Screenshot'
-                                : 'Actions logs'}
-                            </a>
-                          );
-                        })()}
-                        {(job.status === 'action_needed' || job.status === 'error') &&
-                          isSafeHttpsUrl(job.url) && (
-                            <a
-                              href={job.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[12.5px] font-medium text-[var(--tx)] no-underline hover:underline"
-                            >
-                              Open portal
-                            </a>
+                              {debugOpen ? 'Hide debug' : 'Debug'}
+                            </button>
                           )}
-                        <button
-                          type="button"
-                          onClick={() => void onCancelJob(job.id)}
-                          className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--mu)] hover:text-[var(--rd)]"
-                        >
-                          Cancel
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => void onCancelJob(job.id)}
+                            className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--mu)] hover:text-[var(--rd)]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        {debugOpen && hasDebug && (
+                          <div className="mt-[8px] flex flex-col gap-[6px] rounded-[12px] border border-[var(--bd)] bg-[var(--bg)] p-[10px] text-[12px] leading-[1.45]">
+                            {validationErrors.length > 0 && (
+                              <div className="text-[var(--warn-tx)] [overflow-wrap:anywhere]">
+                                <b className="font-semibold">Validation errors:</b>{' '}
+                                {validationErrors.join(' · ')}
+                              </div>
+                            )}
+                            {skippedFields.length > 0 && (
+                              <div className="text-[var(--tx)] [overflow-wrap:anywhere]">
+                                <b className="font-semibold">Skipped fields:</b>{' '}
+                                {skippedFields.join(' · ')}
+                              </div>
+                            )}
+                            {debugNotes.length > 0 && (
+                              <div className="text-[var(--mu)] [overflow-wrap:anywhere]">
+                                <b className="font-semibold text-[var(--tx)]">Notes:</b>{' '}
+                                {debugNotes.join(' · ')}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
@@ -1295,7 +1847,7 @@ export function ProfileView({
 
         {/* Search sources */}
         {activePage === 'sources' && (
-          <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
+          <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
             <div className="mb-[14px] flex items-center justify-between gap-[10px]">
               <span className="tabular-nums text-[13px] font-medium text-[var(--mu)]">
                 {activeSourcesCount} of {state.sources.length} enabled
@@ -1422,7 +1974,7 @@ export function ProfileView({
 
         {/* Matching rules */}
         {activePage === 'matching' && (
-          <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
+          <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
             <label className="mb-[8px] block text-[12.5px] font-medium text-[var(--mu)]">
               Opportunity types
             </label>
@@ -1432,6 +1984,75 @@ export function ProfileView({
               multi
               onToggle={(v) => onToggleMulti('kinds', v)}
             />
+
+            <label className="mt-[18px] mb-[8px] flex flex-wrap items-baseline justify-between gap-[6px] text-[12.5px] font-medium text-[var(--mu)]">
+              <span>Fields & disciplines</span>
+              <span className="text-[11.5px] font-normal">
+                {(state.domains || []).length === 0
+                  ? 'Auto-matched from your profile'
+                  : `${state.domains?.length} selected`}
+              </span>
+            </label>
+            <ChipGroup
+              options={DOMAINS}
+              selected={state.domains || []}
+              multi
+              onToggle={(v) => onToggleMulti('domains', v)}
+            />
+
+            <div className="mt-[18px] grid grid-cols-1 gap-[16px] sm:grid-cols-2">
+              <div>
+                <label className="mb-[8px] block text-[12.5px] font-medium text-[var(--mu)]">
+                  Work mode
+                </label>
+                <div className="flex flex-wrap gap-[7px]">
+                  {WORK_MODE_OPTIONS.map((opt) => {
+                    const active = (state.workMode || 'any') === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onSetWorkMode(opt.key)}
+                        className={`min-h-[36px] cursor-pointer rounded-[10px] border px-[11px] py-[6px] text-[13px] font-medium transition-colors ${
+                          active
+                            ? 'border-[var(--pr)] bg-[var(--pl)] font-semibold text-[var(--pr)]'
+                            : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--tx)] hover:border-[var(--pr)]/50'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-[8px] block text-[12.5px] font-medium text-[var(--mu)]">
+                  Funding / pay
+                </label>
+                <div className="flex flex-wrap gap-[7px]">
+                  {FUNDING_OPTIONS.map((opt) => {
+                    const active = (state.fundingPref || 'any') === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onSetFundingPref(opt.key)}
+                        className={`min-h-[36px] cursor-pointer rounded-[10px] border px-[11px] py-[6px] text-[13px] font-medium transition-colors ${
+                          active
+                            ? 'border-[var(--pr)] bg-[var(--pl)] font-semibold text-[var(--pr)]'
+                            : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--tx)] hover:border-[var(--pr)]/50'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
 
             <label className="mt-[18px] mb-[8px] block text-[12.5px] font-medium text-[var(--mu)]">
               Level
@@ -1456,8 +2077,53 @@ export function ProfileView({
               minHeight={82}
               value={state.q}
               onChange={onUpdateQuery}
-              placeholder="e.g. fully funded, engineering, remote"
+              placeholder="e.g. fully funded, software engineering, remote"
             />
+
+            <label className="mt-[16px] mb-[6px] block text-[12.5px] font-medium text-[var(--mu)]">
+              Exclude keywords
+            </label>
+            <ClearableInput
+              value={state.excludeKeywords || ''}
+              onChange={onUpdateExcludeKeywords}
+              placeholder="e.g. law, paralegal, nursing, sales, unpaid"
+            />
+
+            <div className="mt-[18px] grid grid-cols-1 gap-[14px] border-t border-[var(--bd)] pt-[16px] sm:grid-cols-2">
+              <label className="flex cursor-pointer items-center justify-between gap-[10px]">
+                <span className="min-w-0">
+                  <span className="block text-[13.5px] font-semibold text-[var(--tx)]">
+                    Strict profile match
+                  </span>
+                  <span className="block text-[12px] leading-[1.35] text-[var(--mu)]">
+                    Filters out off-domain, senior, and wrong-level listings
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={state.strictMatch !== false}
+                  onChange={(e) => onToggleStrictMatch(e.target.checked)}
+                  className="h-[17px] w-[17px] shrink-0 cursor-pointer accent-[var(--pr)]"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between gap-[10px]">
+                <span className="min-w-0">
+                  <span className="block text-[13.5px] font-semibold text-[var(--tx)]">
+                    Official portals only
+                  </span>
+                  <span className="block text-[12px] leading-[1.35] text-[var(--mu)]">
+                    Skips blog roundups and aggregator feeds
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(state.officialOnly)}
+                  onChange={(e) => onToggleOfficialOnly(e.target.checked)}
+                  className="h-[17px] w-[17px] shrink-0 cursor-pointer accent-[var(--pr)]"
+                />
+              </label>
+            </div>
 
             <div className="mt-[18px] grid grid-cols-1 gap-[16px] sm:grid-cols-2">
               <div>
@@ -1491,8 +2157,11 @@ export function ProfileView({
         {/* Schedule & App */}
         {activePage === 'preferences' && (
           <div className="flex flex-col gap-[14px]">
-            <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
-              <label className="mb-[16px] flex cursor-pointer items-center justify-between gap-[12px] border-b border-[var(--bd)] pb-[14px]">
+            <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
+              <div
+                onClick={() => onToggleAutoSearch(!autoSearch)}
+                className="mb-[16px] flex cursor-pointer items-center justify-between gap-[12px] border-b border-[var(--bd)] pb-[14px]"
+              >
                 <span className="min-w-0">
                   <span className="block text-[14px] font-semibold text-[var(--tx)]">
                     Auto-search
@@ -1501,13 +2170,12 @@ export function ProfileView({
                     Run searches automatically without asking each time
                   </span>
                 </span>
-                <input
-                  type="checkbox"
+                <ToggleSwitch
                   checked={autoSearch}
-                  onChange={(e) => onToggleAutoSearch(e.target.checked)}
-                  className="h-[18px] w-[18px] shrink-0 cursor-pointer accent-[var(--pr)]"
+                  onChange={onToggleAutoSearch}
+                  ariaLabel="Auto-search"
                 />
-              </label>
+              </div>
 
               <div className="grid grid-cols-1 gap-[14px] sm:grid-cols-2">
                 <div>
@@ -1635,7 +2303,75 @@ export function ProfileView({
               </div>
             </div>
 
-            <div className="vigil-card rounded-[14px] p-[18px] sm:p-[22px]">
+            {/* Local JSON Backup & Restore */}
+            <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
+              <h2 className="font-display mb-[4px] text-[15.5px] font-semibold text-[var(--tx)]">
+                Backup & restore
+              </h2>
+              <p className="m-0 mb-[14px] text-[12.5px] leading-[1.45] text-[var(--mu)]">
+                Your profile, essays, awards, and applications stay local. Export a JSON copy anytime to move devices or keep a backup.
+              </p>
+              <input
+                ref={backupInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(e) => void handleBackupFileChange(e.target.files)}
+              />
+              <div className="flex flex-wrap gap-[8px]">
+                <button
+                  type="button"
+                  onClick={handleExportBackup}
+                  className="vigil-press inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-full border border-[var(--bd)] bg-[var(--s)] px-[16px] text-[13px] font-semibold text-[var(--tx)] hover:border-[var(--pr)]/45"
+                >
+                  <Download className="h-[14px] w-[14px] text-[var(--pr)]" />
+                  Export JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => backupInputRef.current?.click()}
+                  className="vigil-press inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-full border border-[var(--bd)] bg-[var(--bg)] px-[16px] text-[13px] font-semibold text-[var(--tx)] hover:border-[var(--pr)]/45"
+                >
+                  <Upload className="h-[14px] w-[14px]" />
+                  Restore JSON
+                </button>
+              </div>
+              {pendingBackup && (
+                <div className="anim-panel-in mt-[14px] rounded-[16px] border border-[var(--bd)] bg-[var(--bg)] p-[14px]">
+                  <div className="text-[13.5px] font-semibold text-[var(--tx)]">
+                    Restore backup for {pendingBackup.summary.name}?
+                  </div>
+                  <p className="tabular-nums m-0 mt-[4px] text-[12.5px] text-[var(--mu)]">
+                    {pendingBackup.summary.items} opportunities · {pendingBackup.summary.essays} essays · {pendingBackup.summary.awards} awards · {pendingBackup.summary.referees} referees · {pendingBackup.summary.docs} files
+                  </p>
+                  <div className="mt-[12px] flex flex-wrap justify-end gap-[8px]">
+                    <button
+                      type="button"
+                      onClick={() => setPendingBackup(null)}
+                      className="vigil-press min-h-[34px] cursor-pointer rounded-full border border-[var(--bd)] bg-[var(--s)] px-[14px] text-[12.5px] font-medium text-[var(--tx)]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmImportBackup('merge')}
+                      className="vigil-press min-h-[34px] cursor-pointer rounded-full border border-[var(--pr)]/40 bg-[var(--pl)] px-[14px] text-[12.5px] font-semibold text-[var(--pr)]"
+                    >
+                      Merge
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmImportBackup('replace')}
+                      className="vigil-press min-h-[34px] cursor-pointer rounded-full border-0 bg-[var(--pr)] px-[14px] text-[12.5px] font-semibold text-[var(--pt)]"
+                    >
+                      Replace all
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="vigil-card rounded-[22px] p-[18px] sm:p-[22px]">
               {confirmReset ? (
                 <div className="flex items-center justify-between gap-[10px]">
                   <span className="text-[13.5px] font-medium text-[var(--tx)]">
@@ -1645,14 +2381,14 @@ export function ProfileView({
                     <button
                       type="button"
                       onClick={() => setConfirmReset(false)}
-                      className="vigil-press min-h-[38px] cursor-pointer rounded-[9px] border border-[var(--bd)] bg-[var(--s)] px-[14px] text-[13px] font-semibold text-[var(--tx)]"
+                      className="vigil-press min-h-[38px] cursor-pointer rounded-full border border-[var(--bd)] bg-[var(--s)] px-[14px] text-[13px] font-semibold text-[var(--tx)]"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
                       onClick={onResetAll}
-                      className="vigil-press min-h-[38px] cursor-pointer rounded-[9px] border-0 bg-[var(--rd)] px-[14px] text-[13px] font-semibold text-white"
+                      className="vigil-press min-h-[38px] cursor-pointer rounded-full border-0 bg-[var(--rd)] px-[14px] text-[13px] font-semibold text-white"
                     >
                       Reset
                     </button>
@@ -1662,7 +2398,7 @@ export function ProfileView({
                 <button
                   type="button"
                   onClick={() => setConfirmReset(true)}
-                  className="vigil-press min-h-[40px] w-full cursor-pointer rounded-[9px] border border-[var(--bd)] bg-transparent text-[13.5px] font-medium text-[var(--mu)] hover:border-[var(--rd)]/40 hover:text-[var(--rd)]"
+                  className="vigil-press min-h-[40px] w-full cursor-pointer rounded-full border border-[var(--bd)] bg-transparent text-[13.5px] font-medium text-[var(--mu)] hover:border-[var(--rd)]/40 hover:text-[var(--rd)]"
                 >
                   Reset local data
                 </button>
@@ -1682,11 +2418,11 @@ export function ProfileView({
       </h1>
 
       {/* Compact Identity Card */}
-      <div className="vigil-card mb-[22px] rounded-[14px] p-[18px]">
+      <div className="vigil-card mb-[22px] rounded-[22px] p-[18px]">
         <div className="flex items-center gap-[14px]">
           <div
             aria-hidden="true"
-            className="font-display flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[11px] border border-[var(--bd)] bg-[var(--pl)] text-[16px] font-bold text-[var(--pr)]"
+            className="font-display flex h-[50px] w-[50px] shrink-0 items-center justify-center rounded-full border border-[var(--pr)]/20 bg-[var(--pl)] text-[17px] font-bold text-[var(--pr)]"
           >
             {initialsFromName(state.p.name)}
           </div>
@@ -1702,13 +2438,264 @@ export function ProfileView({
             {completion}%
           </span>
         </div>
-        <div className="mt-[12px] h-[3px] overflow-hidden rounded-full bg-[var(--s2)]">
+        <div className="mt-[12px] h-[5px] overflow-hidden rounded-full bg-[var(--s2)]">
           <div
             className="anim-bar-fill h-full rounded-full bg-[var(--pr)]"
             style={{ width: `${completion}%` }}
           />
         </div>
+        <input
+          ref={cvInputRef}
+          type="file"
+          accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,application/pdf,image/*"
+          className="hidden"
+          onChange={(e) => void handleCvFileChange(e.target.files)}
+        />
+        <div className="mt-[14px] flex flex-wrap items-center justify-between gap-[10px] border-t border-[var(--bd)] pt-[12px]">
+          <span className="min-w-[160px] flex-1 text-[12.5px] text-[var(--mu)]">
+            Fill from a CV/transcript or tighten your profile text
+          </span>
+          <div className="flex flex-wrap items-center gap-[8px]">
+            <button
+              type="button"
+              disabled={cvBusy}
+              onClick={() => cvInputRef.current?.click()}
+              className="vigil-press inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-[5px] rounded-full border border-[var(--bd)] bg-[var(--bg)] px-[12px] text-[12.5px] font-medium text-[var(--tx)] transition-colors hover:border-[var(--pr)]/45 disabled:opacity-55"
+            >
+              <Upload className="h-[12px] w-[12px] text-[var(--pr)]" />
+              {cvBusy ? 'Reading…' : 'Import CV'}
+            </button>
+            <button
+              type="button"
+              disabled={profileRewriteBusy}
+              onClick={() => void handleRewriteWholeProfile()}
+              className="vigil-press inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-[5px] rounded-full border border-[var(--bd)] bg-[var(--s)] px-[12px] text-[12.5px] font-medium text-[var(--tx)] transition-colors hover:border-[var(--bd-strong)] disabled:opacity-55"
+            >
+              <Sparkles className="h-[12px] w-[12px] text-[var(--pr)]" />
+              {profileRewriteBusy ? 'Rewriting…' : 'Rewrite profile'}
+            </button>
+          </div>
+        </div>
       </div>
+
+      {/* Review panel for CV / transcript extraction */}
+      {parsedCv && (
+        <div className="anim-panel-in vigil-card mb-[22px] rounded-[22px] p-[18px]">
+          <div className="mb-[6px] flex items-center justify-between gap-[10px]">
+            <h2 className="font-display text-[15px] font-bold text-[var(--tx)]">
+              Extracted from document
+            </h2>
+            <button
+              type="button"
+              onClick={() => setParsedCv(null)}
+              className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--mu)] hover:text-[var(--tx)]"
+            >
+              Discard
+            </button>
+          </div>
+          <p className="m-0 mb-[10px] text-[12.5px] leading-[1.45] text-[var(--mu)]">
+            {parsedCv.summary}
+          </p>
+          <div className="flex flex-col divide-y divide-[var(--bd)]">
+            {Object.entries(parsedCv.fields).map(([key, nextVal]) => {
+              const checked = Boolean(parsedCv.selectedFields[key]);
+              const currentVal = (state.p[key] || '').trim();
+              return (
+                <label key={key} className="flex cursor-pointer items-start gap-[10px] py-[10px]">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) =>
+                      setParsedCv((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              selectedFields: {
+                                ...prev.selectedFields,
+                                [key]: e.target.checked,
+                              },
+                            }
+                          : prev
+                      )
+                    }
+                    className="mt-[3px] h-[15px] w-[15px] accent-[var(--pr)]"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] font-medium text-[var(--mu)]">
+                      {PROFILE_KEY_LABELS[key] || key}
+                      {currentVal && (
+                        <span className="ml-[6px] text-[11px] text-[var(--am)]">
+                          · Will replace current
+                        </span>
+                      )}
+                    </div>
+                    {currentVal && (
+                      <div className="mt-[2px] truncate text-[12px] text-[var(--mu)] line-through">
+                        {currentVal}
+                      </div>
+                    )}
+                    <div className="mt-[2px] whitespace-pre-wrap text-[13.5px] leading-[1.48] text-[var(--tx)] [overflow-wrap:anywhere]">
+                      {nextVal}
+                    </div>
+                  </div>
+                </label>
+              );
+            })}
+            {parsedCv.awards.map((award, idx) => {
+              const checked = Boolean(parsedCv.selectedAwards[idx]);
+              return (
+                <label key={`aw-${idx}`} className="flex cursor-pointer items-start gap-[10px] py-[10px]">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) =>
+                      setParsedCv((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              selectedAwards: {
+                                ...prev.selectedAwards,
+                                [idx]: e.target.checked,
+                              },
+                            }
+                          : prev
+                      )
+                    }
+                    className="mt-[3px] h-[15px] w-[15px] accent-[var(--pr)]"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] font-medium text-[var(--mu)]">Award</div>
+                    <div className="mt-[2px] text-[13.5px] font-medium text-[var(--tx)]">
+                      {award.title}
+                      {award.issuer ? ` · ${award.issuer}` : ''}
+                      {award.year ? ` (${award.year})` : ''}
+                    </div>
+                    {award.note && (
+                      <div className="mt-[2px] text-[12.5px] text-[var(--mu)]">{award.note}</div>
+                    )}
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+          <div className="mt-[14px] flex justify-end gap-[8px]">
+            <button
+              type="button"
+              onClick={() => setParsedCv(null)}
+              className="vigil-press h-[36px] cursor-pointer rounded-full border border-[var(--bd)] bg-[var(--s)] px-[14px] text-[13px] font-medium text-[var(--tx)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleApplyParsedCv}
+              className="vigil-press h-[36px] cursor-pointer rounded-full border-0 bg-[var(--pr)] px-[16px] text-[13px] font-semibold text-[var(--pt)]"
+            >
+              Apply selected
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Review panel for whole-profile rewrite (only visible after clicking Rewrite profile) */}
+      {profileDraft && (
+        <div className="anim-panel-in vigil-card mb-[22px] rounded-[22px] p-[18px]">
+          <div className="mb-[12px] flex items-center justify-between gap-[10px]">
+            <h2 className="font-display text-[15px] font-bold text-[var(--tx)]">
+              Suggested rewrite
+            </h2>
+            <button
+              type="button"
+              onClick={() => setProfileDraft(null)}
+              className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--mu)] hover:text-[var(--tx)]"
+            >
+              Discard
+            </button>
+          </div>
+          <div className="flex flex-col divide-y divide-[var(--bd)]">
+            {Object.entries(profileDraft.fields).map(([key, nextVal]) => {
+              const checked = Boolean(profileDraft.selectedFields[key]);
+              return (
+                <label key={key} className="flex cursor-pointer items-start gap-[10px] py-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) =>
+                      setProfileDraft((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              selectedFields: {
+                                ...prev.selectedFields,
+                                [key]: e.target.checked,
+                              },
+                            }
+                          : prev
+                      )
+                    }
+                    className="mt-[3px] h-[15px] w-[15px] accent-[var(--pr)]"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] font-medium text-[var(--mu)]">
+                      {PROFILE_KEY_LABELS[key] || key}
+                    </div>
+                    <div className="mt-[3px] whitespace-pre-wrap text-[13.5px] leading-[1.52] text-[var(--tx)]">
+                      {nextVal}
+                    </div>
+                  </div>
+                </label>
+              );
+            })}
+            {profileDraft.extra.map((item) => {
+              const checked = Boolean(profileDraft.selectedExtra[item.id]);
+              return (
+                <label key={item.id} className="flex cursor-pointer items-start gap-[10px] py-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) =>
+                      setProfileDraft((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              selectedExtra: {
+                                ...prev.selectedExtra,
+                                [item.id]: e.target.checked,
+                              },
+                            }
+                          : prev
+                      )
+                    }
+                    className="mt-[3px] h-[15px] w-[15px] accent-[var(--pr)]"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] font-medium text-[var(--mu)]">{item.l}</div>
+                    <div className="mt-[3px] whitespace-pre-wrap text-[13.5px] leading-[1.52] text-[var(--tx)]">
+                      {item.v}
+                    </div>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+          <div className="mt-[14px] flex justify-end gap-[8px]">
+            <button
+              type="button"
+              onClick={() => setProfileDraft(null)}
+              className="vigil-press h-[36px] cursor-pointer rounded-[8px] border border-[var(--bd)] bg-[var(--s)] px-[14px] text-[13px] font-medium text-[var(--tx)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleApplyProfileDraft}
+              className="vigil-press h-[36px] cursor-pointer rounded-[8px] border-0 bg-[var(--pr)] px-[15px] text-[13px] font-semibold text-[var(--pt)]"
+            >
+              Apply changes
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Grouped Drill-Down Directory */}
       <div className="flex flex-col gap-[20px]">
@@ -1717,7 +2704,7 @@ export function ProfileView({
             <h2 className="mb-[7px] px-[2px] text-[12px] font-semibold tracking-[0.02em] text-[var(--mu)]">
               {group.label}
             </h2>
-            <div className="vigil-card overflow-hidden rounded-[14px]">
+            <div className="vigil-card overflow-hidden rounded-[22px]">
               {group.rows.map(({ key, label, meta, Icon }, idx) => (
                 <button
                   key={key}
@@ -1747,7 +2734,7 @@ export function ProfileView({
 
         {/* Quick link to Notifications (Inbox) */}
         <section>
-          <div className="vigil-card overflow-hidden rounded-[14px]">
+          <div className="vigil-card overflow-hidden rounded-[22px]">
             <button
               type="button"
               onClick={onOpenInbox}

@@ -352,8 +352,40 @@ export function loadState(): VigilState {
       Array.isArray(merged.sources) && merged.sources.length > 0
         ? merged.sources
         : DEFAULT_SOURCES;
-    merged.cadence = merged.cadence || 'daily';
+    merged.cadence = merged.cadence || 'every_6h';
     merged.minMatch = typeof merged.minMatch === 'number' ? merged.minMatch : 70;
+    merged.domains = Array.isArray(merged.domains) ? merged.domains : [];
+    merged.workMode =
+      merged.workMode === 'remote' ||
+      merged.workMode === 'hybrid' ||
+      merged.workMode === 'onsite'
+        ? merged.workMode
+        : 'any';
+    merged.fundingPref =
+      merged.fundingPref === 'paid' ||
+      merged.fundingPref === 'fully_funded' ||
+      merged.fundingPref === 'stipend'
+        ? merged.fundingPref
+        : 'any';
+    merged.excludeKeywords =
+      typeof merged.excludeKeywords === 'string' ? merged.excludeKeywords : '';
+    merged.strictMatch = merged.strictMatch !== false;
+    merged.officialOnly = Boolean(merged.officialOnly);
+    merged.autoApplyMaxPerRun =
+      typeof merged.autoApplyMaxPerRun === 'number' && Number.isFinite(merged.autoApplyMaxPerRun)
+        ? Math.max(1, Math.min(5, Math.round(merged.autoApplyMaxPerRun)))
+        : 3;
+    merged.writingTone =
+      merged.writingTone === 'warm' ||
+      merged.writingTone === 'concise' ||
+      merged.writingTone === 'confident' ||
+      merged.writingTone === 'academic'
+        ? merged.writingTone
+        : 'natural';
+    merged.writingStyleNote =
+      typeof merged.writingStyleNote === 'string'
+        ? merged.writingStyleNote.slice(0, 300)
+        : '';
 
     merged.items = (merged.items || []).map((item) =>
       item.st === 'busy' ? { ...item, st: 'need' } : item

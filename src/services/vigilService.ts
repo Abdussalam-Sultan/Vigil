@@ -70,10 +70,17 @@ export async function syncDiscoveryConfig(state: VigilState): Promise<void> {
       minMatch: state.minMatch,
       autoApplyOnDiscover: Boolean(state.autoApplyOnDiscover),
       autoApplyMode: state.autoApplyMode || 'fill_and_review',
+      autoApplyMaxPerRun: state.autoApplyMaxPerRun ?? 3,
       kinds: state.kinds,
+      domains: state.domains || [],
       level: state.level,
       dest: state.dest,
+      workMode: state.workMode || 'any',
+      fundingPref: state.fundingPref || 'any',
       q: state.q,
+      excludeKeywords: state.excludeKeywords || '',
+      strictMatch: state.strictMatch !== false,
+      officialOnly: Boolean(state.officialOnly),
       sources: state.sources,
       profileSummary: {
         name: state.p.name || '',
@@ -95,10 +102,33 @@ export async function syncDiscoveryConfig(state: VigilState): Promise<void> {
         portfolio: state.p.portfolio || '',
         skills: state.p.skills || '',
         interests: state.p.interests || '',
+        experience: state.p.experience || '',
         careerGoals: state.p.careerGoals || '',
         financialNeed: state.p.financialNeed || '',
         availability: state.p.availability || '',
         bio: state.p.bio || '',
+      },
+      vaultSummary: {
+        extra: (state.extra || []).map((x) => ({ l: x.l, v: x.v })),
+        essays: (state.essays || []).map((e) => ({
+          title: e.title,
+          body: e.body,
+          ...(e.isSample ? { isSample: true } : {}),
+        })),
+        referees: (state.referees || []).map((r) => ({
+          name: r.name,
+          role: r.role,
+          email: r.email,
+          relation: r.relation,
+        })),
+        awards: (state.awards || []).map((a) => ({
+          title: a.title,
+          issuer: a.issuer,
+          year: a.year,
+          note: a.note,
+        })),
+        writingTone: state.writingTone || 'natural',
+        writingStyleNote: state.writingStyleNote || '',
       },
     }),
   });
@@ -116,9 +146,15 @@ export async function scanOpportunities(
     signal,
     body: JSON.stringify({
       kinds: state.kinds,
+      domains: state.domains || [],
       level: state.level,
       dest: state.dest,
+      workMode: state.workMode || 'any',
+      fundingPref: state.fundingPref || 'any',
       q: state.q,
+      excludeKeywords: state.excludeKeywords || '',
+      strictMatch: state.strictMatch !== false,
+      officialOnly: Boolean(state.officialOnly),
       minMatch: state.minMatch,
       profile: {
         name: state.p.name || '',
@@ -133,6 +169,7 @@ export async function scanOpportunities(
         testScores: state.p.testScores || '',
         skills: state.p.skills || '',
         interests: state.p.interests || '',
+        experience: state.p.experience || '',
         careerGoals: state.p.careerGoals || '',
         financialNeed: state.p.financialNeed || '',
         availability: state.p.availability || '',
@@ -227,7 +264,11 @@ export async function generateApplicationPack(
       },
       profile: resolveProfileForItem(state, item),
       extra: state.extra.map((x) => ({ l: x.l, v: x.v })),
-      essays: state.essays.map((e) => ({ title: e.title, body: e.body })),
+      essays: state.essays.map((e) => ({
+        title: e.title,
+        body: e.body,
+        ...(e.isSample ? { isSample: true } : {}),
+      })),
       referees: state.referees.map((r) => ({
         name: r.name,
         role: r.role,
@@ -241,6 +282,8 @@ export async function generateApplicationPack(
         note: a.note,
       })),
       docs: resolveDocsForItem(state, item).map((d) => ({ l: d.l, n: d.n })),
+      tone: state.writingTone || 'natural',
+      styleNote: state.writingStyleNote || '',
     }),
   });
 
@@ -359,6 +402,22 @@ export async function triggerScheduledRunNow(jobId: string): Promise<{
     method: 'POST',
   });
   return parseJsonOrThrow(res, 'Could not start automation run');
+}
+
+export async function retryScheduledRun(
+  jobId: string,
+  mode?: import('../types/vigil').AutomationMode
+): Promise<{
+  dispatched: boolean;
+  reason?: string;
+  job?: import('../types/vigil').AutomationJobSummary;
+}> {
+  const res = await fetch(`/api/automation/jobs/${encodeURIComponent(jobId)}/retry`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(mode ? { mode } : {}),
+  });
+  return parseJsonOrThrow(res, 'Could not retry automation run');
 }
 
 export async function inspectOpportunityFormUrl(
@@ -552,3 +611,141 @@ export async function sendTestPushNotification(): Promise<{
   return parseJsonOrThrow(res, 'Could not send test push notification');
 }
 
+export interface ParsedProfileDocumentResponse {
+  documentType: 'cv' | 'transcript' | 'certificate' | 'other';
+  summary: string;
+  fields: Record<string, string>;
+  awards: Array<{ title: string; issuer: string; year: string; note: string }>;
+}
+
+export async function parseProfileDocumentFile(
+  file: File
+): Promise<ParsedProfileDocumentResponse> {
+  if (file.size > 8 * 1024 * 1024) {
+    throw new Error(`${file.name} is larger than the 8 MB limit.`);
+  }
+  const lower = file.name.toLowerCase();
+  const isText =
+    file.type === 'text/plain' ||
+    file.type === 'text/markdown' ||
+    lower.endsWith('.txt') ||
+    lower.endsWith('.md');
+
+  const body = isText
+    ? {
+        filename: file.name,
+        mimeType: file.type || 'text/plain',
+        textContent: await file.text(),
+      }
+    : {
+        filename: file.name,
+        mimeType: file.type || 'application/pdf',
+        contentBase64: await blobToBase64(file, file.name),
+      };
+
+  const res = await fetch('/api/profile/parse-document', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return parseJsonOrThrow<ParsedProfileDocumentResponse>(
+    res,
+    `Could not read ${file.name}`
+  );
+}
+
+export async function aiWriteField(input: {
+  state: VigilState;
+  fieldLabel: string;
+  fieldKey?: string;
+  fieldType?: string;
+  currentValue?: string;
+  instruction?: string;
+  toneOverride?: import('../types/vigil').WritingTone;
+  opportunity?: {
+    title?: string;
+    provider?: string;
+    category?: string;
+    fit?: string[];
+  };
+}): Promise<string> {
+  const res = await fetch('/api/ai/write', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: 'field',
+      fieldLabel: input.fieldLabel,
+      fieldKey: input.fieldKey,
+      fieldType: input.fieldType,
+      currentValue: input.currentValue,
+      instruction: input.instruction,
+      tone: input.toneOverride || input.state.writingTone || 'natural',
+      styleNote: input.state.writingStyleNote || '',
+      opportunity: input.opportunity,
+      profile: input.state.p,
+      extra: input.state.extra,
+      essays: input.state.essays,
+      awards: input.state.awards,
+    }),
+  });
+  const data = await parseJsonOrThrow<{ text: string }>(res, 'Could not write text');
+  return data.text;
+}
+
+export async function aiWriteLetter(input: {
+  state: VigilState;
+  opportunity: {
+    title: string;
+    provider: string;
+    category?: string;
+    amount?: string;
+    deadline?: string;
+    fit?: string[];
+  };
+  currentValue?: string;
+  instruction?: string;
+  toneOverride?: import('../types/vigil').WritingTone;
+}): Promise<string> {
+  const res = await fetch('/api/ai/write', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: 'letter',
+      opportunity: input.opportunity,
+      currentValue: input.currentValue,
+      instruction: input.instruction,
+      tone: input.toneOverride || input.state.writingTone || 'natural',
+      styleNote: input.state.writingStyleNote || '',
+      profile: input.state.p,
+      extra: input.state.extra,
+      essays: input.state.essays,
+      awards: input.state.awards,
+    }),
+  });
+  const data = await parseJsonOrThrow<{ text: string }>(res, 'Could not draft letter');
+  return data.text;
+}
+
+export async function aiRewriteProfile(
+  state: VigilState,
+  instruction?: string
+): Promise<{
+  fields: Record<string, string>;
+  extra: Array<{ id: string; l: string; v: string }>;
+}> {
+  const res = await fetch('/api/ai/write', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: 'profile',
+      instruction,
+      tone: state.writingTone || 'natural',
+      styleNote: state.writingStyleNote || '',
+      profile: state.p,
+      extra: state.extra,
+      essays: state.essays,
+      awards: state.awards,
+    }),
+  });
+  return parseJsonOrThrow(res, 'Could not rewrite profile');
+}

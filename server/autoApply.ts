@@ -6,9 +6,10 @@ import {
 import { generateTailoredApplicationPack } from './discovery.ts';
 import { listStoredDocuments } from './files.ts';
 import { createServerNotification } from './notifications.ts';
-import type { DiscoveryScheduleConfig, ServerOpportunity } from './store.ts';
+import { evaluateCandidateRelevance } from './relevance.ts';
+import { readStore, type DiscoveryScheduleConfig, type ServerOpportunity } from './store.ts';
 
-const MAX_AUTO_QUEUE_PER_SCAN = 3;
+const DEFAULT_MAX_AUTO_QUEUE_PER_SCAN = 3;
 
 export interface AutoQueueResult {
   queued: number;
@@ -31,7 +32,7 @@ export interface AutoQueueResult {
 export async function autoQueueDiscoveredOpportunities(
   items: ServerOpportunity[],
   config: DiscoveryScheduleConfig,
-  maxItems: number = MAX_AUTO_QUEUE_PER_SCAN
+  maxItems?: number
 ): Promise<AutoQueueResult> {
   if (!config.autoApplyOnDiscover || items.length === 0) {
     return { queued: 0, dispatched: 0, jobs: [] };
@@ -47,14 +48,79 @@ export async function autoQueueDiscoveredOpportunities(
     };
   }
 
-  const limit = Math.max(1, Math.min(5, Math.floor(Number(maxItems) || MAX_AUTO_QUEUE_PER_SCAN)));
+  const configuredLimit = Number(maxItems ?? config.autoApplyMaxPerRun ?? DEFAULT_MAX_AUTO_QUEUE_PER_SCAN);
+  const limit = Math.max(1, Math.min(5, Math.floor(configuredLimit || DEFAULT_MAX_AUTO_QUEUE_PER_SCAN)));
+  const minMatch = Math.max(0, Math.min(95, Number(config.minMatch) || 0));
   const mode = config.autoApplyMode === 'submit_approved' ? 'submit_approved' : 'fill_and_review';
   const storedDocs = listStoredDocuments();
   const autoCfg = getAutomationConfig();
+  const vault = config.vaultSummary || {};
+  const extraVault = Array.isArray(vault.extra) ? vault.extra : [];
+  const essaysVault = Array.isArray(vault.essays) ? vault.essays : [];
+  const refereesVault = Array.isArray(vault.referees) ? vault.referees : [];
+  const awardsVault = Array.isArray(vault.awards) ? vault.awards : [];
+
+  const existingJobs = readStore().automationJobs || [];
+  const alreadyHandledIds = new Set(
+    existingJobs
+      .filter((j) => ['scheduled', 'running', 'ready_for_review', 'completed'].includes(j.status))
+      .map((j) => j.opportunityId)
+  );
+  const alreadyHandledUrls = new Set(
+    existingJobs
+      .filter((j) => ['scheduled', 'running', 'ready_for_review', 'completed'].includes(j.status))
+      .map((j) => (j.url || '').toLowerCase())
+  );
+
+  const relevanceCtx = {
+    kinds: config.kinds || [],
+    domains: config.domains || [],
+    level: config.level || 'Undergraduate',
+    dest: config.dest || [],
+    workMode: config.workMode || 'any',
+    fundingPref: config.fundingPref || 'any',
+    q: config.q || '',
+    excludeKeywords: config.excludeKeywords || '',
+    strictMatch: config.strictMatch !== false,
+    officialOnly: Boolean(config.officialOnly),
+    profile,
+  };
 
   const candidates = items
-    .filter((item) => /^https?:\/\//i.test(item.url || ''))
+    .filter((item) => {
+      if (!/^https?:\/\//i.test(item.url || '')) return false;
+      if (alreadyHandledIds.has(item.id) || alreadyHandledUrls.has(item.url.toLowerCase())) {
+        return false;
+      }
+      if (minMatch > 0 && (item.match || 0) < minMatch) return false;
+      if (config.strictMatch !== false) {
+        const verdict = evaluateCandidateRelevance(
+          {
+            title: item.title,
+            provider: item.provider,
+            url: item.url,
+            summary: (item.fit || []).join(' '),
+            amount: item.amount,
+            categoryHint: item.category,
+            isAggregator: !item.isOfficialSource,
+          },
+          relevanceCtx
+        );
+        if (!verdict.allowed) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (b.match || 0) - (a.match || 0))
     .slice(0, limit);
+
+  if (candidates.length === 0) {
+    return {
+      queued: 0,
+      dispatched: 0,
+      jobs: [],
+      skippedReason: `No new matches met your ${minMatch}% minimum fit and relevance rules.`,
+    };
+  }
 
   let queued = 0;
   let dispatched = 0;
@@ -80,15 +146,17 @@ export async function autoQueueDiscoveredOpportunities(
               req: item.req || [],
             },
             profile: { ...profile },
-            extra: [],
-            essays: [],
-            referees: [],
-            awards: [],
+            extra: extraVault,
+            essays: essaysVault,
+            referees: refereesVault,
+            awards: awardsVault,
             docs: storedDocs.map((d) => ({
               k: d.key,
               l: d.label,
               n: d.filename,
             })),
+            tone: vault.writingTone,
+            styleNote: vault.writingStyleNote,
           });
           statement = pack.statement || '';
           answers = Array.isArray(pack.answers) ? pack.answers : [];
@@ -109,6 +177,9 @@ export async function autoQueueDiscoveredOpportunities(
         mode,
         payload: {
           profile: { ...profile },
+          extra: extraVault.map((e) => ({ label: e.l, value: e.v })),
+          referees: refereesVault,
+          awards: awardsVault,
           statement,
           answers,
           checklist,

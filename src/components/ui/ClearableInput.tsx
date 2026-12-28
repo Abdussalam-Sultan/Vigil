@@ -81,8 +81,8 @@ export function ClearableInput({
           tabIndex={-1}
           onClick={handleClear}
           aria-label="Clear"
-          className={`absolute right-[7px] flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-[7px] border-0 bg-transparent text-[var(--mu)] transition-colors duration-150 hover:bg-[var(--s2)] hover:text-[var(--tx)] active:scale-90 ${
-            multiline ? 'top-[8px]' : 'top-1/2 -translate-y-1/2'
+          className={`absolute right-[8px] flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--mu)] transition-colors duration-150 hover:bg-[var(--s2)] hover:text-[var(--tx)] active:scale-90 ${
+            multiline ? 'top-[9px]' : 'top-1/2 -translate-y-1/2'
           }`}
         >
           <X className="h-[14px] w-[14px]" strokeWidth={2} />

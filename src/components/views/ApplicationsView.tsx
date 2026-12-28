@@ -269,10 +269,10 @@ export function ApplicationsView({
             type="button"
             onClick={() => setShowMoreFilters((v) => !v)}
             aria-expanded={showMoreFilters}
-            className={`vigil-press inline-flex min-h-[42px] cursor-pointer items-center gap-[6px] rounded-[10px] border px-[12px] text-[13.5px] font-medium whitespace-nowrap shrink-0 ${
+            className={`vigil-press inline-flex min-h-[46px] cursor-pointer items-center gap-[6px] rounded-full border px-[16px] text-[13.5px] font-medium whitespace-nowrap shrink-0 ${
               showMoreFilters || activeAdvancedCount > 0
-                ? 'border-[var(--pr)] bg-[var(--pl)] text-[var(--pr)]'
-                : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--bd-strong)]'
+                ? 'border-[var(--pr)]/40 bg-[var(--pl)] text-[var(--pr)]'
+                : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--pr)]/45'
             }`}
           >
             <SlidersHorizontal className="h-[15px] w-[15px]" />
@@ -293,7 +293,7 @@ export function ApplicationsView({
       </div>
 
       {showMoreFilters && (
-        <div className="vigil-card anim-panel-in mt-[10px] rounded-[14px] p-[14px]">
+        <div className="vigil-card anim-panel-in mt-[10px] rounded-[22px] p-[16px]">
           <div className="mb-[12px] flex items-center justify-between gap-[8px]">
             <span className="text-[12.5px] font-semibold text-[var(--tx)]">
               Filters
@@ -365,7 +365,7 @@ export function ApplicationsView({
   );
 
   const renderItemList = (list: Opportunity[]) => (
-    <div className="vigil-card divide-y divide-[var(--bd)] overflow-hidden rounded-[14px]">
+    <div className="vigil-card divide-y divide-[var(--bd)] overflow-hidden rounded-[22px]">
       {list.map((item, idx) => {
         const days = daysUntil(item.deadline);
         const isReady = item.st === 'ready';
@@ -487,7 +487,7 @@ export function ApplicationsView({
         {renderToolbar()}
 
         {currentSectionItems.length === 0 ? (
-          <div className="vigil-card rounded-[14px] px-[22px] py-[38px] text-center">
+          <div className="vigil-card rounded-[22px] px-[22px] py-[38px] text-center">
             <p className="m-0 mb-[14px] text-[14px] text-[var(--mu)]">
               No matching items in {currentSectionDef.title}.
             </p>
@@ -495,7 +495,7 @@ export function ApplicationsView({
               <button
                 type="button"
                 onClick={clearAllFilters}
-                className="vigil-press min-h-[40px] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)]"
+                className="vigil-press min-h-[40px] cursor-pointer rounded-full border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)]"
               >
                 Clear filters
               </button>
@@ -503,7 +503,7 @@ export function ApplicationsView({
               <button
                 type="button"
                 onClick={() => setActiveSection(null)}
-                className="vigil-press min-h-[40px] cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[16px] text-[13.5px] font-semibold text-[var(--tx)]"
+                className="vigil-press min-h-[40px] cursor-pointer rounded-full border border-[var(--bd)] bg-[var(--s)] px-[16px] text-[13.5px] font-semibold text-[var(--tx)]"
               >
                 Back
               </button>
@@ -528,7 +528,7 @@ export function ApplicationsView({
           onClick={onOpenAddUrl}
           aria-label="Add opportunity from link"
           title="Add link"
-          className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-[10px] border-0 bg-[var(--pr)] text-[var(--pt)] shrink-0 hover:opacity-90 lg:hidden"
+          className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--pr)] text-[var(--pt)] shrink-0 shadow-xs hover:opacity-92 lg:hidden"
         >
           <Plus className="h-[18px] w-[18px]" strokeWidth={2.3} />
         </button>
@@ -537,7 +537,7 @@ export function ApplicationsView({
       {items.length > 0 && renderToolbar()}
 
       {items.length === 0 ? (
-        <div className="vigil-card rounded-[14px] px-[24px] py-[44px] text-center">
+        <div className="vigil-card rounded-[22px] px-[24px] py-[44px] text-center">
           <h2 className="font-display mb-[6px] text-[18px] font-bold text-[var(--tx)]">
             No applications yet
           </h2>
@@ -547,21 +547,21 @@ export function ApplicationsView({
           <button
             type="button"
             onClick={onOpenAddUrl}
-            className="vigil-press min-h-[42px] cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[18px] text-[13.5px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
+            className="vigil-press min-h-[42px] cursor-pointer rounded-full border border-[var(--bd)] bg-[var(--s)] px-[18px] text-[13.5px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
           >
             Add link
           </button>
         </div>
       ) : isFiltering ? (
         baseMatched.length === 0 ? (
-          <div className="vigil-card rounded-[14px] px-[22px] py-[38px] text-center">
+          <div className="vigil-card rounded-[22px] px-[22px] py-[38px] text-center">
             <p className="m-0 mb-[14px] text-[14px] text-[var(--mu)]">
               No matching applications.
             </p>
             <button
               type="button"
               onClick={clearAllFilters}
-              className="vigil-press min-h-[40px] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)]"
+              className="vigil-press min-h-[40px] cursor-pointer rounded-full border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)]"
             >
               Clear filters
             </button>
@@ -570,7 +570,7 @@ export function ApplicationsView({
           renderItemList(sortList(baseMatched))
         )
       ) : (
-        <div className="vigil-card overflow-hidden rounded-[14px]">
+        <div className="vigil-card overflow-hidden rounded-[22px]">
           {sectionSummaries.map(({ key, title, Icon, tone, list, dueSoon }, idx) => (
             <button
               key={key}

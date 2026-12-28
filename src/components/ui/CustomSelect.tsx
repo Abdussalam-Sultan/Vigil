@@ -97,9 +97,9 @@ export function CustomSelect<T extends string | number = string>({
         aria-label={ariaLabel}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={handleKeyDown}
-        className={`flex w-full cursor-pointer items-center justify-between gap-[8px] rounded-[10px] border bg-[var(--s)] px-[12px] text-left font-medium transition-all duration-150 ${heightCls} ${
+        className={`flex w-full cursor-pointer items-center justify-between gap-[8px] rounded-[14px] border bg-[var(--s)] px-[14px] text-left font-medium transition-all duration-150 ${heightCls} ${
           open
-            ? 'border-[var(--pr)] shadow-[0_0_0_3px_var(--ring)]'
+            ? 'border-[var(--pr)] shadow-[0_0_0_4px_var(--ring)]'
             : 'border-[var(--bd)] hover:border-[var(--bd-strong)]'
         } ${selected ? 'text-[var(--tx)]' : 'text-[var(--mu)]'}`}
       >
@@ -116,7 +116,7 @@ export function CustomSelect<T extends string | number = string>({
         <ul
           id={listId}
           role="listbox"
-          className={`anim-panel-in vigil-scroll absolute z-40 mt-[6px] max-h-[248px] min-w-full overflow-y-auto rounded-[12px] border border-[var(--bd)] bg-[var(--s)] p-[5px] ${
+          className={`anim-panel-in vigil-scroll absolute z-40 mt-[6px] max-h-[248px] min-w-full overflow-y-auto rounded-[18px] border border-[var(--bd)] bg-[var(--s)] p-[6px] ${
             align === 'right' ? 'right-0' : 'left-0'
           }`}
           style={{ boxShadow: 'var(--sh-menu)' }}
@@ -134,7 +134,7 @@ export function CustomSelect<T extends string | number = string>({
                   onChange(opt.value);
                   setOpen(false);
                 }}
-                className={`flex min-h-[38px] cursor-pointer items-center justify-between gap-[10px] rounded-[8px] px-[10px] py-[7px] text-[13.5px] transition-colors ${
+                className={`flex min-h-[38px] cursor-pointer items-center justify-between gap-[10px] rounded-[12px] px-[11px] py-[7px] text-[13.5px] transition-colors ${
                   isSelected
                     ? 'bg-[var(--pl)] font-semibold text-[var(--pr)]'
                     : isHighlighted

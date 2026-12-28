@@ -4,9 +4,42 @@ export interface OfficialSourceEntry {
   url: string;
   categories: string[];
   region: string;
+  domains?: string[];
 }
 
 export const CURATED_OFFICIAL_SOURCES: OfficialSourceEntry[] = [
+  {
+    id: 'src_gsoc',
+    name: 'Google Summer of Code',
+    url: 'https://summerofcode.withgoogle.com/',
+    categories: ['Open-source stipends', 'Internships', 'Fellowships'],
+    region: 'Anywhere',
+    domains: ['Software Engineering', 'AI & Data Science', 'Cloud & DevOps', 'Cybersecurity', 'Embedded & Hardware'],
+  },
+  {
+    id: 'src_outreachy',
+    name: 'Outreachy Open-Source Internships',
+    url: 'https://www.outreachy.org/',
+    categories: ['Open-source stipends', 'Internships'],
+    region: 'Anywhere',
+    domains: ['Software Engineering', 'AI & Data Science', 'Cloud & DevOps', 'Product & Design'],
+  },
+  {
+    id: 'src_mlh',
+    name: 'MLH Fellowship',
+    url: 'https://fellowship.mlh.io/',
+    categories: ['Fellowships', 'Internships', 'Open-source stipends'],
+    region: 'Anywhere',
+    domains: ['Software Engineering', 'AI & Data Science', 'Cybersecurity', 'Cloud & DevOps'],
+  },
+  {
+    id: 'src_lfx',
+    name: 'Linux Foundation LFX Mentorship',
+    url: 'https://mentorship.lfx.linuxfoundation.org/',
+    categories: ['Open-source stipends', 'Internships', 'Fellowships'],
+    region: 'Anywhere',
+    domains: ['Software Engineering', 'Cloud & DevOps', 'Cybersecurity', 'Embedded & Hardware'],
+  },
   {
     id: 'src_chevening',
     name: 'Chevening Scholarships',
@@ -48,6 +81,7 @@ export const CURATED_OFFICIAL_SOURCES: OfficialSourceEntry[] = [
     url: 'https://buildyourfuture.withgoogle.com/scholarships',
     categories: ['Scholarships', 'Internships', 'Graduate programmes'],
     region: 'Anywhere',
+    domains: ['Software Engineering', 'AI & Data Science', 'Cloud & DevOps', 'Cybersecurity'],
   },
   {
     id: 'src_google_careers',
@@ -55,6 +89,7 @@ export const CURATED_OFFICIAL_SOURCES: OfficialSourceEntry[] = [
     url: 'https://www.google.com/about/careers/applications/students/',
     categories: ['Internships', 'Graduate programmes', 'Entry-level jobs'],
     region: 'Anywhere',
+    domains: ['Software Engineering', 'AI & Data Science', 'Cloud & DevOps', 'Embedded & Hardware'],
   },
   {
     id: 'src_microsoft',
@@ -62,6 +97,23 @@ export const CURATED_OFFICIAL_SOURCES: OfficialSourceEntry[] = [
     url: 'https://careers.microsoft.com/students/',
     categories: ['Internships', 'Graduate programmes', 'Entry-level jobs'],
     region: 'Anywhere',
+    domains: ['Software Engineering', 'AI & Data Science', 'Cloud & DevOps', 'Cybersecurity'],
+  },
+  {
+    id: 'src_canonical',
+    name: 'Canonical Early Careers',
+    url: 'https://canonical.com/careers/all',
+    categories: ['Entry-level jobs', 'Graduate programmes', 'Internships'],
+    region: 'Anywhere',
+    domains: ['Software Engineering', 'Cloud & DevOps', 'Embedded & Hardware', 'Cybersecurity'],
+  },
+  {
+    id: 'src_cloudflare',
+    name: 'Cloudflare Internships',
+    url: 'https://www.cloudflare.com/careers/jobs/',
+    categories: ['Internships', 'Entry-level jobs', 'Graduate programmes'],
+    region: 'Anywhere',
+    domains: ['Software Engineering', 'Cloud & DevOps', 'Cybersecurity'],
   },
   {
     id: 'src_itf_siwes',
@@ -76,6 +128,7 @@ export const CURATED_OFFICIAL_SOURCES: OfficialSourceEntry[] = [
     url: 'https://nitda.gov.ng/',
     categories: ['Scholarships', 'Grants', 'Internships', 'SIWES placements'],
     region: 'Nigeria',
+    domains: ['Software Engineering', 'AI & Data Science', 'Cybersecurity', 'Cloud & DevOps'],
   },
   {
     id: 'src_ptdf',
@@ -83,12 +136,13 @@ export const CURATED_OFFICIAL_SOURCES: OfficialSourceEntry[] = [
     url: 'https://ptdf.gov.ng/',
     categories: ['Scholarships', 'Fellowships'],
     region: 'Nigeria',
+    domains: ['Electrical & Mechanical', 'Climate & Energy', 'Software Engineering'],
   },
   {
     id: 'src_tef',
     name: 'Tony Elumelu Foundation',
     url: 'https://www.tonyelumelufoundation.org/',
-    categories: ['Grants', 'Fellowships', 'Competitions'],
+    categories: ['Grants', 'Fellowships', 'Startup programs', 'Competitions'],
     region: 'Nigeria',
   },
   {
@@ -97,6 +151,7 @@ export const CURATED_OFFICIAL_SOURCES: OfficialSourceEntry[] = [
     url: 'https://careers.cern/students',
     categories: ['Internships', 'Research opportunities', 'Fellowships'],
     region: 'Europe',
+    domains: ['Software Engineering', 'AI & Data Science', 'Embedded & Hardware', 'Research & Academia'],
   },
   {
     id: 'src_mitacs',
@@ -104,6 +159,7 @@ export const CURATED_OFFICIAL_SOURCES: OfficialSourceEntry[] = [
     url: 'https://www.mitacs.ca/our-programs/globalink-research-internship-students/',
     categories: ['Research opportunities', 'Internships'],
     region: 'USA/Canada',
+    domains: ['Software Engineering', 'AI & Data Science', 'Research & Academia', 'Electrical & Mechanical'],
   },
   {
     id: 'src_rhodes',
@@ -125,13 +181,15 @@ export const CURATED_OFFICIAL_SOURCES: OfficialSourceEntry[] = [
     url: 'https://devpost.com/hackathons',
     categories: ['Hackathons', 'Competitions'],
     region: 'Anywhere',
+    domains: ['Software Engineering', 'AI & Data Science', 'Cybersecurity', 'Product & Design'],
   },
   {
     id: 'src_imagine_cup',
     name: 'Microsoft Imagine Cup',
     url: 'https://imaginecup.microsoft.com/',
-    categories: ['Competitions', 'Hackathons'],
+    categories: ['Competitions', 'Hackathons', 'Startup programs'],
     region: 'Anywhere',
+    domains: ['Software Engineering', 'AI & Data Science', 'Cloud & DevOps'],
   },
   {
     id: 'src_eth_ssrf',
@@ -139,6 +197,15 @@ export const CURATED_OFFICIAL_SOURCES: OfficialSourceEntry[] = [
     url: 'https://inf.ethz.ch/studies/summer-research-fellowship.html',
     categories: ['Research opportunities', 'Fellowships', 'Internships'],
     region: 'Europe',
+    domains: ['Software Engineering', 'AI & Data Science', 'Research & Academia'],
+  },
+  {
+    id: 'src_github_edu',
+    name: 'GitHub Careers & Early Talent',
+    url: 'https://www.github.careers/',
+    categories: ['Internships', 'Entry-level jobs', 'Apprenticeships'],
+    region: 'Anywhere',
+    domains: ['Software Engineering', 'Cloud & DevOps', 'Cybersecurity'],
   },
   {
     id: 'src_unilever',
@@ -261,6 +328,8 @@ export function sourceAuthorityScore(rawUrl: string, providerName = ''): number 
 export function selectSourceBatch(options: {
   categories: string[];
   destinations: string[];
+  domains?: string[];
+  level?: string;
   customSources: Array<{ name: string; url: string; enabled: boolean }>;
   runIndex: number;
   batchSize?: number;
@@ -268,6 +337,9 @@ export function selectSourceBatch(options: {
   const batchSize = options.batchSize ?? 6;
   const catTokens = options.categories.map((c) => c.toLowerCase().split(' ')[0]);
   const destTokens = options.destinations.map((d) => d.toLowerCase());
+  const domainTokens = (options.domains || []).map((d) => d.toLowerCase().trim()).filter(Boolean);
+  const isUndergrad = (options.level || '').toLowerCase() === 'undergraduate';
+  const MASTERS_ONLY_NAMES = /\b(chevening|erasmus\s*mundus|rhodes|fulbright|commonwealth\s*scholarships)\b/i;
 
   const disabledUrls = new Set(
     options.customSources
@@ -306,23 +378,36 @@ export function selectSourceBatch(options: {
     );
   };
 
+  const domainMatchesSource = (src: OfficialSourceEntry) => {
+    if (domainTokens.length === 0) return true;
+    if (!src.domains || src.domains.length === 0) return false;
+    return src.domains.some((sd) => {
+      const sdl = sd.toLowerCase();
+      return domainTokens.some((dt) => sdl === dt || sdl.includes(dt) || dt.includes(sdl));
+    });
+  };
+
   const scoredCurated = CURATED_OFFICIAL_SOURCES.filter(
     (src) => !disabledUrls.has(normalizeKey(src.url))
   )
     .map((src) => {
       const catMatch = catMatchesSource(src);
       const destMatch = destMatchesSource(src);
+      const domainMatch = domainMatchesSource(src);
+      const isMastersOnly = isUndergrad && MASTERS_ONLY_NAMES.test(src.name);
       let score = 0;
       if (catMatch) score += 4;
       if (destMatch) score += 2;
       if (catMatch && destMatch) score += 2;
-      return { src, score, catMatch, destMatch };
+      if (domainTokens.length > 0 && domainMatch) score += 5;
+      if (isMastersOnly) score -= 6;
+      return { src, score, catMatch, destMatch, domainMatch, isMastersOnly };
     })
-    .filter((x) => x.catMatch || x.destMatch)
+    .filter((x) => (x.catMatch || x.destMatch) && !x.isMastersOnly)
     .sort((a, b) => b.score - a.score);
 
   const strictCurated = scoredCurated
-    .filter((x) => x.catMatch && x.destMatch)
+    .filter((x) => x.catMatch && x.destMatch && (domainTokens.length === 0 || x.domainMatch || !x.src.domains?.length))
     .map((x) => ({ name: x.src.name, url: x.src.url }));
 
   const fallbackCurated = scoredCurated.map((x) => ({
@@ -347,10 +432,14 @@ export function selectSourceBatch(options: {
 
   const pool = Array.from(poolMap.values());
   if (pool.length === 0) {
-    return CURATED_OFFICIAL_SOURCES.slice(0, batchSize).map((c) => ({
-      name: c.name,
-      url: c.url,
-    }));
+    return CURATED_OFFICIAL_SOURCES.filter(
+      (c) => !(isUndergrad && MASTERS_ONLY_NAMES.test(c.name))
+    )
+      .slice(0, batchSize)
+      .map((c) => ({
+        name: c.name,
+        url: c.url,
+      }));
   }
   if (pool.length <= batchSize) return pool;
 

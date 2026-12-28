@@ -63,10 +63,13 @@ export interface ExtraDetail {
   v: string;
 }
 
+export type WritingTone = 'natural' | 'warm' | 'concise' | 'confident' | 'academic';
+
 export interface EssaySnippet {
   id: string;
   title: string;
   body: string;
+  isSample?: boolean;
 }
 
 export interface RefereeRecord {
@@ -106,6 +109,9 @@ export type SearchCadence =
   | 'daily'
   | 'weekdays'
   | 'weekly';
+
+export type WorkModePref = 'any' | 'remote' | 'hybrid' | 'onsite';
+export type FundingPref = 'any' | 'paid' | 'fully_funded' | 'stipend';
 
 export type ApplicationSort = 'deadline' | 'match' | 'recent';
 
@@ -185,6 +191,13 @@ export interface DiscoveryStatusResponse {
     cadence: SearchCadence;
     time: string;
     lastRunAt?: string;
+    domains?: string[];
+    workMode?: WorkModePref;
+    fundingPref?: FundingPref;
+    excludeKeywords?: string;
+    strictMatch?: boolean;
+    officialOnly?: boolean;
+    autoApplyMaxPerRun?: number;
   };
 }
 
@@ -237,9 +250,15 @@ export interface VigilState {
   autoSearch?: boolean;
   minMatch: number;
   kinds: string[];
+  domains?: string[];
   level: string;
   dest: string[];
+  workMode?: WorkModePref;
+  fundingPref?: FundingPref;
   q: string;
+  excludeKeywords?: string;
+  strictMatch?: boolean;
+  officialOnly?: boolean;
   cap: number;
   time: string;
   notif: boolean;
@@ -252,6 +271,9 @@ export interface VigilState {
   autoRunWhenReady?: boolean;
   autoApplyOnDiscover?: boolean;
   autoApplyMode?: 'fill_and_review' | 'submit_approved';
+  autoApplyMaxPerRun?: number;
+  writingTone?: WritingTone;
+  writingStyleNote?: string;
 }
 
 export type AutomationMode =
@@ -291,11 +313,34 @@ export interface AutomationJobReport {
   summary: string;
   artifactRunUrl?: string;
   error?: string;
+  attempts?: number;
+  submitStrategy?: string;
+  fallbackUsed?: string;
+  validationErrors?: string[];
+  skippedFields?: string[];
+  debugNotes?: string[];
 }
 
 export interface AutomationJobProgressLogEntry {
   at: string;
   message: string;
+}
+
+export interface AutomationConsoleEntry {
+  at: string;
+  level: 'log' | 'info' | 'warn' | 'error';
+  text: string;
+}
+
+export interface AutomationStepArtifact {
+  id: string;
+  step: string;
+  title: string;
+  at: string;
+  screenshotId?: string;
+  mimeType?: string;
+  url?: string;
+  note?: string;
 }
 
 export interface AutomationJobProgress {
@@ -323,6 +368,8 @@ export interface AutomationJobSummary {
   actionsUrl?: string;
   progress?: AutomationJobProgress;
   report?: AutomationJobReport;
+  stepArtifacts?: AutomationStepArtifact[];
+  consoleLogs?: AutomationConsoleEntry[];
 }
 
 export interface AutomationStatusResponse {

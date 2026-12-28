@@ -12,19 +12,25 @@ import {
 } from 'lucide-react';
 import {
   DESTINATIONS,
+  DOMAINS,
+  FUNDING_OPTIONS,
   KINDS,
   LEVELS,
   STATUS_LABELS,
+  WORK_MODE_OPTIONS,
 } from '../../constants/vigil';
 import type {
   DiscoveryRunLog,
+  FundingPref,
   Opportunity,
   OpportunityStatus,
   VigilState,
+  WorkModePref,
 } from '../../types/vigil';
 import { daysUntil, isSafeHttpsUrl } from '../../utils/vigil';
 import { ClearableInput } from '../ui/ClearableInput';
 import { CustomSelect } from '../ui/CustomSelect';
+import { ToggleSwitch } from '../ui/ToggleSwitch';
 
 interface SearchViewProps {
   state: VigilState;
@@ -33,8 +39,13 @@ interface SearchViewProps {
   scanMessage?: string;
   onRunScan: () => void;
   onCancelScan: () => void;
-  onToggleMulti: (field: 'kinds' | 'dest', value: string) => void;
+  onToggleMulti: (field: 'kinds' | 'dest' | 'domains', value: string) => void;
   onSetLevel: (level: string) => void;
+  onSetWorkMode: (mode: WorkModePref) => void;
+  onSetFundingPref: (pref: FundingPref) => void;
+  onUpdateExcludeKeywords: (val: string) => void;
+  onToggleStrictMatch: (enabled: boolean) => void;
+  onToggleOfficialOnly: (enabled: boolean) => void;
   onUpdateQuery: (q: string) => void;
   onSetMinMatch: (minMatch: number) => void;
   onOpenItem: (item: Opportunity) => void;
@@ -99,6 +110,11 @@ export function SearchView({
   onCancelScan,
   onToggleMulti,
   onSetLevel,
+  onSetWorkMode,
+  onSetFundingPref,
+  onUpdateExcludeKeywords,
+  onToggleStrictMatch,
+  onToggleOfficialOnly,
   onUpdateQuery,
   onSetMinMatch,
   onOpenItem,
@@ -113,7 +129,14 @@ export function SearchView({
 
   const enabledSourcesCount = state.sources.filter((s) => s.enabled).length;
   const activeFilterCount =
-    state.kinds.length + (state.level ? 1 : 0) + state.dest.length;
+    state.kinds.length +
+    (state.domains?.length || 0) +
+    (state.level ? 1 : 0) +
+    state.dest.length +
+    (state.workMode && state.workMode !== 'any' ? 1 : 0) +
+    (state.fundingPref && state.fundingPref !== 'any' ? 1 : 0) +
+    (state.excludeKeywords?.trim() ? 1 : 0) +
+    (state.officialOnly ? 1 : 0);
 
   const categories = useMemo(() => {
     const seen = new Set<string>();
@@ -196,7 +219,7 @@ export function SearchView({
             type="button"
             onClick={onOpenAddUrl}
             aria-label="Add opportunity from link"
-            className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-[10px] border-0 bg-[var(--pr)] text-[var(--pt)] shrink-0 hover:opacity-90 lg:hidden"
+            className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--pr)] text-[var(--pt)] shrink-0 shadow-xs hover:opacity-92 lg:hidden"
           >
             <Plus className="h-[18px] w-[18px]" strokeWidth={2.3} />
           </button>
@@ -204,7 +227,7 @@ export function SearchView({
       </div>
 
       {/* Primary Open-Web Search */}
-      <section className="vigil-card mb-[26px] rounded-[14px] p-[14px] sm:p-[16px]">
+      <section className="vigil-card mb-[26px] rounded-[24px] p-[16px] sm:p-[20px]">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -242,15 +265,15 @@ export function SearchView({
             onClick={() => setPrefsOpen((v) => !v)}
             aria-expanded={prefsOpen}
             aria-label="Toggle search filters"
-            className={`vigil-press relative flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border ${
+            className={`vigil-press relative flex h-[46px] w-[46px] shrink-0 cursor-pointer items-center justify-center rounded-full border ${
               prefsOpen
-                ? 'border-[var(--pr)] bg-[var(--pl)] text-[var(--pr)]'
-                : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--bd-strong)]'
+                ? 'border-[var(--pr)]/40 bg-[var(--pl)] text-[var(--pr)]'
+                : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--pr)]/45'
             }`}
           >
             <SlidersHorizontal className="h-[16px] w-[16px]" />
             {activeFilterCount > 0 && !prefsOpen && (
-              <span className="absolute top-[8px] right-[8px] h-[6px] w-[6px] rounded-full bg-[var(--pr)]" />
+              <span className="absolute top-[9px] right-[9px] h-[6px] w-[6px] rounded-full bg-[var(--pr)]" />
             )}
           </button>
 
@@ -258,7 +281,7 @@ export function SearchView({
             <button
               type="button"
               onClick={onCancelScan}
-              className="vigil-press inline-flex min-h-[42px] shrink-0 cursor-pointer items-center justify-center gap-[6px] rounded-[10px] border border-[var(--bd)] bg-[var(--s2)] px-[14px] text-[13.5px] font-semibold text-[var(--tx)] whitespace-nowrap hover:text-[var(--rd)]"
+              className="vigil-press inline-flex min-h-[46px] shrink-0 cursor-pointer items-center justify-center gap-[6px] rounded-full border border-[var(--bd)] bg-[var(--s2)] px-[16px] text-[13.5px] font-semibold text-[var(--tx)] whitespace-nowrap hover:text-[var(--rd)]"
             >
               <Loader2 className="h-[14px] w-[14px] animate-spin text-[var(--pr)]" />
               <span className="hidden sm:inline">Cancel</span>
@@ -266,7 +289,7 @@ export function SearchView({
           ) : (
             <button
               type="submit"
-              className="vigil-press inline-flex min-h-[42px] shrink-0 cursor-pointer items-center justify-center gap-[6px] rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-90"
+              className="vigil-press inline-flex min-h-[46px] shrink-0 cursor-pointer items-center justify-center gap-[6px] rounded-full border-0 bg-[var(--pr)] px-[22px] text-[14px] font-semibold text-[var(--pt)] whitespace-nowrap shadow-xs hover:opacity-92"
             >
               <span>Find</span>
             </button>
@@ -329,7 +352,7 @@ export function SearchView({
                       type="button"
                       aria-pressed={active}
                       onClick={() => onToggleMulti('kinds', kind)}
-                      className={`inline-flex min-h-[36px] cursor-pointer items-center gap-[5px] rounded-[10px] border px-[11px] py-[6px] text-[13px] font-medium transition-colors ${
+                      className={`inline-flex min-h-[36px] cursor-pointer items-center gap-[5px] rounded-full border px-[13px] py-[6px] text-[13px] font-medium transition-colors ${
                         active
                           ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)] font-semibold'
                           : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--tx)] hover:border-[var(--pr)]/50'
@@ -357,7 +380,7 @@ export function SearchView({
                         type="button"
                         aria-pressed={active}
                         onClick={() => onSetLevel(lvl)}
-                        className={`min-h-[36px] cursor-pointer rounded-[10px] border px-[11px] py-[6px] text-[13px] font-medium transition-colors ${
+                        className={`min-h-[36px] cursor-pointer rounded-full border px-[13px] py-[6px] text-[13px] font-medium transition-colors ${
                           active
                             ? 'border-[var(--pr)] bg-[var(--pl)] font-semibold text-[var(--pr)]'
                             : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--tx)] hover:border-[var(--pr)]/50'
@@ -393,6 +416,94 @@ export function SearchView({
             </div>
 
             <div>
+              <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-[6px]">
+                <span className="text-[12.5px] font-semibold text-[var(--tx)]">
+                  Fields & disciplines
+                </span>
+                <span className="text-[11.5px] text-[var(--mu)]">
+                  {(state.domains || []).length === 0
+                    ? 'Auto-matched from your profile'
+                    : `${state.domains?.length} selected`}
+                </span>
+              </div>
+              <div className="mt-[8px] flex flex-wrap gap-[7px]">
+                {DOMAINS.map((domain) => {
+                  const active = (state.domains || []).includes(domain);
+                  return (
+                    <button
+                      key={domain}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onToggleMulti('domains', domain)}
+                      className={`inline-flex min-h-[34px] cursor-pointer items-center gap-[5px] rounded-full border px-[12px] py-[5px] text-[12.5px] font-medium transition-colors ${
+                        active
+                          ? 'border-[var(--pr)] bg-[var(--pl)] font-semibold text-[var(--pr)]'
+                          : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--tx)] hover:border-[var(--pr)]/50'
+                      }`}
+                    >
+                      {active && <Check className="h-[12px] w-[12px]" strokeWidth={2.5} />}
+                      {domain}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-[16px] sm:grid-cols-2">
+              <div>
+                <div className="mb-[8px] text-[12.5px] font-semibold text-[var(--tx)]">
+                  Work mode
+                </div>
+                <div className="flex flex-wrap gap-[7px]">
+                  {WORK_MODE_OPTIONS.map((opt) => {
+                    const active = (state.workMode || 'any') === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onSetWorkMode(opt.key)}
+                        className={`min-h-[34px] cursor-pointer rounded-full border px-[12px] py-[5px] text-[12.5px] font-medium transition-colors ${
+                          active
+                            ? 'border-[var(--pr)] bg-[var(--pl)] font-semibold text-[var(--pr)]'
+                            : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--tx)] hover:border-[var(--pr)]/50'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-[8px] text-[12.5px] font-semibold text-[var(--tx)]">
+                  Funding / pay
+                </div>
+                <div className="flex flex-wrap gap-[7px]">
+                  {FUNDING_OPTIONS.map((opt) => {
+                    const active = (state.fundingPref || 'any') === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onSetFundingPref(opt.key)}
+                        className={`min-h-[34px] cursor-pointer rounded-full border px-[12px] py-[5px] text-[12.5px] font-medium transition-colors ${
+                          active
+                            ? 'border-[var(--pr)] bg-[var(--pl)] font-semibold text-[var(--pr)]'
+                            : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--tx)] hover:border-[var(--pr)]/50'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div>
               <div className="mb-[8px] text-[12.5px] font-semibold text-[var(--tx)]">
                 Locations
               </div>
@@ -405,7 +516,7 @@ export function SearchView({
                       type="button"
                       aria-pressed={active}
                       onClick={() => onToggleMulti('dest', dest)}
-                      className={`min-h-[36px] cursor-pointer rounded-[10px] border px-[11px] py-[6px] text-[13px] font-medium transition-colors ${
+                      className={`min-h-[36px] cursor-pointer rounded-full border px-[13px] py-[6px] text-[13px] font-medium transition-colors ${
                         active
                           ? 'border-[var(--pr)] bg-[var(--pl)] font-semibold text-[var(--pr)]'
                           : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--tx)] hover:border-[var(--pr)]/50'
@@ -415,6 +526,61 @@ export function SearchView({
                     </button>
                   );
                 })}
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="search-exclude-keywords"
+                className="mb-[6px] block text-[12.5px] font-semibold text-[var(--tx)]"
+              >
+                Exclude keywords
+              </label>
+              <ClearableInput
+                id="search-exclude-keywords"
+                value={state.excludeKeywords || ''}
+                onChange={onUpdateExcludeKeywords}
+                placeholder="e.g. law, paralegal, nursing, sales, unpaid"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-[14px] rounded-[18px] border border-[var(--bd)] bg-[var(--s2)]/55 p-[16px] sm:grid-cols-2">
+              <div
+                onClick={() => onToggleStrictMatch(state.strictMatch === false)}
+                className="flex cursor-pointer items-center justify-between gap-[12px]"
+              >
+                <span className="min-w-0">
+                  <span className="block text-[13.5px] font-semibold text-[var(--tx)]">
+                    Strict profile match
+                  </span>
+                  <span className="block text-[12px] leading-[1.35] text-[var(--mu)]">
+                    Hides off-field, senior, and wrong-level listings
+                  </span>
+                </span>
+                <ToggleSwitch
+                  checked={state.strictMatch !== false}
+                  onChange={onToggleStrictMatch}
+                  ariaLabel="Strict profile match"
+                />
+              </div>
+
+              <div
+                onClick={() => onToggleOfficialOnly(!state.officialOnly)}
+                className="flex cursor-pointer items-center justify-between gap-[12px]"
+              >
+                <span className="min-w-0">
+                  <span className="block text-[13.5px] font-semibold text-[var(--tx)]">
+                    Official portals only
+                  </span>
+                  <span className="block text-[12px] leading-[1.35] text-[var(--mu)]">
+                    Skips blog roundups and aggregator feeds
+                  </span>
+                </span>
+                <ToggleSwitch
+                  checked={Boolean(state.officialOnly)}
+                  onChange={onToggleOfficialOnly}
+                  ariaLabel="Official portals only"
+                />
               </div>
             </div>
           </div>
@@ -486,7 +652,7 @@ export function SearchView({
                       type="button"
                       aria-pressed={active}
                       onClick={() => setStatusFilter(opt.key)}
-                      className={`min-h-[34px] cursor-pointer whitespace-nowrap shrink-0 rounded-[9px] border px-[11px] py-[5px] text-[12.5px] font-semibold transition-colors ${
+                      className={`min-h-[34px] cursor-pointer whitespace-nowrap shrink-0 rounded-full border px-[13px] py-[5px] text-[12.5px] font-semibold transition-colors ${
                         active
                           ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)]'
                           : 'border-[var(--bd)] bg-[var(--s)] text-[var(--mu)] hover:text-[var(--tx)]'
@@ -518,7 +684,7 @@ export function SearchView({
         )}
 
         {state.items.length === 0 ? (
-          <div className="vigil-card rounded-[14px] px-[24px] py-[44px] text-center">
+          <div className="vigil-card rounded-[24px] px-[24px] py-[44px] text-center">
             <p className="m-0 text-[14.5px] leading-[1.55] text-[var(--mu)]">
               Nothing saved yet. Run a search above or paste a link directly.
             </p>
@@ -526,27 +692,27 @@ export function SearchView({
               <button
                 type="button"
                 onClick={onOpenAddUrl}
-                className="vigil-press min-h-[42px] cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[16px] text-[13.5px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
+                className="vigil-press min-h-[44px] cursor-pointer rounded-full border border-[var(--bd)] bg-[var(--s)] px-[20px] text-[13.5px] font-semibold text-[var(--tx)] hover:border-[var(--pr)]/45"
               >
                 Paste a link
               </button>
             </div>
           </div>
         ) : results.length === 0 ? (
-          <div className="vigil-card rounded-[14px] px-[24px] py-[38px] text-center">
+          <div className="vigil-card rounded-[24px] px-[24px] py-[38px] text-center">
             <p className="m-0 mb-[14px] text-[14px] text-[var(--mu)]">
               No saved items match those filters.
             </p>
             <button
               type="button"
               onClick={clearLocalFilters}
-              className="vigil-press min-h-[40px] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)]"
+              className="vigil-press min-h-[42px] cursor-pointer rounded-full border-0 bg-[var(--pr)] px-[20px] text-[13.5px] font-semibold text-[var(--pt)] shadow-xs"
             >
               Clear filters
             </button>
           </div>
         ) : (
-          <div className="vigil-card divide-y divide-[var(--bd)] overflow-hidden rounded-[14px]">
+          <div className="vigil-card divide-y divide-[var(--bd)] overflow-hidden rounded-[22px]">
             {results.map((item, idx) => {
               const d = daysUntil(item.deadline);
               const isUrgent = d !== null && d >= 0 && d <= 14;

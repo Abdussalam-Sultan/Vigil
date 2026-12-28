@@ -9,12 +9,19 @@ import {
   withRetry,
   withTimeout,
 } from './gemini.ts';
+import { HUMAN_VOICE_RULES } from './writer.ts';
 import {
   extractHostname,
   isOfficialSourceUrl,
   selectSourceBatch,
 } from './sources.ts';
 import { discoverFromOpenWeb, type LiveWebCandidate } from './openWebDiscovery.ts';
+import {
+  evaluateCandidateRelevance,
+  resolveTargetDomains,
+  type FundingPref,
+  type WorkModePref,
+} from './relevance.ts';
 import {
   readStore,
   writeStore,
@@ -25,9 +32,15 @@ import {
 
 export interface DiscoveryInput {
   kinds: string[];
+  domains?: string[];
   level: string;
   dest: string[];
+  workMode?: WorkModePref;
+  fundingPref?: FundingPref;
   q: string;
+  excludeKeywords?: string;
+  strictMatch?: boolean;
+  officialOnly?: boolean;
   minMatch: number;
   profile: {
     name?: string;
@@ -42,6 +55,7 @@ export interface DiscoveryInput {
     testScores?: string;
     skills?: string;
     interests?: string;
+    experience?: string;
     careerGoals?: string;
     financialNeed?: string;
     availability?: string;
@@ -320,7 +334,8 @@ function clampTier(rawTier?: string, match = 75): 'strong' | 'good' | 'stretch' 
 function buildCandidateRankingPrompt(
   input: DiscoveryInput,
   categories: string[],
-  candidates: LiveWebCandidate[]
+  candidates: LiveWebCandidate[],
+  resolvedDomainLabels: string[]
 ): string {
   const today = new Date().toISOString().slice(0, 10);
   const compactCandidates = candidates.map((c, idx) => ({
@@ -328,32 +343,40 @@ function buildCandidateRankingPrompt(
     title: c.title,
     provider: c.provider,
     category: c.categoryHint,
+    location: c.locationHint || 'See site',
     amount: c.amount,
     deadline: c.deadlineHint,
     url: c.url,
     source: c.sourceName,
+    relevanceScore: c.relevanceScore,
+    relevanceReasons: c.relevanceReasons || [],
     summary: c.summary,
   }));
 
-  return `Today is ${today}. Below are REAL, LIVE opportunities fetched just now from open-web feeds and public APIs across the web. Pick the 6 to 8 BEST, most relevant individual opportunities for this student and extract clean structured entries.
+  return `Today is ${today}. Below are REAL, LIVE opportunities fetched just now from open-web feeds and official public APIs. They have already passed initial filtering — pick the 6 to 8 BEST, most genuinely relevant individual opportunities for this exact profile and extract clean structured entries.
 
-Student profile:
+Student / applicant profile:
 - Level: ${input.level || 'Undergraduate'}
 - Country: ${input.profile.country || 'Nigeria'}${input.profile.city ? ` (${input.profile.city})` : ''}
 - Nationality: ${input.profile.nationality || input.profile.country || 'Not specified'}
-- Languages: ${input.profile.languages || 'Not specified'}
+- Languages: ${input.profile.languages || 'English'}
 - School: ${input.profile.school || 'Not specified'}
-- Course: ${input.profile.course || 'Not specified'}
+- Course / field: ${input.profile.course || 'Not specified'}
+- Target disciplines: ${resolvedDomainLabels.length > 0 ? resolvedDomainLabels.join(', ') : 'Inferred from profile'}
 - Graduation year: ${input.profile.gradYear || 'Not specified'}
 - GPA: ${input.profile.gpa || 'Not specified'}
 - Test scores: ${input.profile.testScores || 'Not specified'}
 - Skills: ${input.profile.skills || 'Not specified'}
+- Experience: ${input.profile.experience || 'Not specified'}
 - Interests: ${input.profile.interests || 'Not specified'}
-- Funding preference: ${input.profile.financialNeed || 'Any'}
+- Work mode preference: ${input.workMode || 'any'}
+- Funding / pay preference: ${input.fundingPref || input.profile.financialNeed || 'any'}
 - Availability: ${input.profile.availability || 'Not specified'}
 - Career goals: ${input.profile.careerGoals || input.profile.bio || 'Not specified'}
 - Requested categories: ${categories.join(', ')}
 - Preferred locations: ${input.dest.length > 0 ? input.dest.join(', ') : 'Anywhere'}
+- Excluded keywords: ${input.excludeKeywords || 'None'}
+- Strict match mode: ${input.strictMatch !== false ? 'ON (reject any off-domain, senior, or wrong-level role)' : 'Relaxed'}
 - Extra notes / focus: ${input.q || 'None'}
 
 Live candidate list:
@@ -363,13 +386,13 @@ Return ONLY a valid JSON array (no extra prose) where each item has:
 {
   "title": "Exact program or role name copied from candidate",
   "provider": "Official organization or company name",
-  "category": "Best matching category (Scholarships, Internships, SIWES placements, Fellowships, Grants, Competitions, Hackathons, Graduate programmes, Entry-level jobs, Research opportunities)",
+  "category": "Best matching category (Scholarships, Internships, SIWES placements, Fellowships, Grants, Competitions, Hackathons, Open-source stipends, Apprenticeships, Startup programs, Graduate programmes, Entry-level jobs, Research opportunities)",
   "amount": "Exact amount/prize/salary from candidate or 'See site'",
   "deadline": "YYYY-MM-DD ONLY if clearly present in candidate, otherwise ''",
   "url": "EXACT url copied verbatim from the chosen candidate above",
   "tier": "strong | good | stretch",
-  "match": 60-96 integer fit score for this student,
-  "fit": ["short reason grounded in student profile & candidate 1", "short reason 2"],
+  "match": 60-96 integer fit score for this applicant,
+  "fit": ["short reason grounded in profile & candidate 1", "short reason 2"],
   "watch": "Eligibility caveat or ''",
   "minutes": 15-35 integer prep estimate,
   "req": [
@@ -378,8 +401,10 @@ Return ONLY a valid JSON array (no extra prose) where each item has:
 }
 STRICT RULES:
 - ONLY select items from the candidate list above. Copy each item's exact "url" verbatim — NEVER invent, alter, or fabricate URLs, titles, deadlines, or funding amounts.
+- REJECT any item whose discipline does NOT fit the applicant (e.g., never return law, legal, nursing, public health, journalism, retail banking, accounting, HR, or sales for a tech/engineering profile).
+- REJECT any senior/director/principal/lead role or wrong degree level (e.g., PhD-only or Masters-only if applicant is Undergraduate).
 - Skip generic roundup posts like "New Scholarships in X, Y, Z" if individual opportunities exist.
-- Prefer diversity across providers/sources so the student discovers fresh opportunities.
+- Prefer diversity across providers/sources so results stay high-signal and varied.
 - Use t="file" ONLY for actual file/document uploads (CV PDF, transcript, passport scan). NEVER use "file" for links, URLs, emails, handles, usernames, or ID numbers (use "url", "email", or "text").
 - Include 3 to 5 clear, practical requirements per opportunity.`;
 }
@@ -438,10 +463,29 @@ export async function runDiscoveryScan(
           'Grants',
           'Competitions',
           'Hackathons',
+          'Open-source stipends',
+          'Apprenticeships',
+          'Startup programs',
           'Graduate programmes',
           'Entry-level jobs',
           'Research opportunities',
         ];
+
+  const resolvedDomains = resolveTargetDomains(input.profile, input.domains, input.q);
+  const strictMatch = input.strictMatch !== false;
+  const relevanceCtx = {
+    kinds: categories,
+    domains: input.domains,
+    level: input.level,
+    dest: input.dest,
+    workMode: input.workMode || 'any',
+    fundingPref: input.fundingPref || 'any',
+    q: input.q,
+    excludeKeywords: input.excludeKeywords || '',
+    strictMatch,
+    officialOnly: Boolean(input.officialOnly),
+    profile: input.profile,
+  };
 
   const store = readStore();
   const runId = 'run_' + crypto.randomBytes(5).toString('hex');
@@ -449,12 +493,18 @@ export async function runDiscoveryScan(
   try {
     const ai = getGeminiClient();
 
-    // Step 1: Discover fresh, real opportunities across live open-web feeds & public APIs (fast, zero search quota!)
+    // Step 1: Discover fresh, real opportunities across live open-web feeds & official ATS boards
     const { candidates } = await discoverFromOpenWeb({
       kinds: categories,
+      domains: input.domains,
       level: input.level,
       dest: input.dest,
+      workMode: input.workMode || 'any',
+      fundingPref: input.fundingPref || 'any',
       q: input.q,
+      excludeKeywords: input.excludeKeywords || '',
+      strictMatch,
+      officialOnly: Boolean(input.officialOnly),
       profile: input.profile,
       existingUrls: input.existingUrls,
       existingTitles: input.existingTitles,
@@ -469,8 +519,8 @@ export async function runDiscoveryScan(
     let safeCitations: Array<{ url: string; title: string }> = [];
 
     if (candidates.length > 0) {
-      // Step 2: Fast grounded Gemini ranking & requirement extraction strictly from the verified live candidates
-      const prompt = buildCandidateRankingPrompt(input, categories, candidates);
+      // Step 2: Fast grounded Gemini ranking & requirement extraction strictly from verified live candidates
+      const prompt = buildCandidateRankingPrompt(input, categories, candidates, resolvedDomains.labels);
       const interaction = await withRetry(
         () =>
           withTimeout(
@@ -478,7 +528,7 @@ export async function runDiscoveryScan(
               model: GEMINI_MODEL,
               input: prompt,
               system_instruction:
-                'You are Vigil, a strict, zero-hallucination opportunity curator. Select and enrich ONLY items from the provided live candidate list. Copy each candidate URL verbatim. Always output ONLY a valid JSON array.',
+                'You are Vigil, a strict, zero-hallucination opportunity curator. Select and enrich ONLY items from the provided live candidate list that genuinely match the applicant field, level, and filters. Copy each candidate URL verbatim. Always output ONLY a valid JSON array.',
               store: false,
             }),
             20_000,
@@ -502,6 +552,8 @@ export async function runDiscoveryScan(
       const sourceBatch = selectSourceBatch({
         categories,
         destinations: input.dest,
+        domains: resolvedDomains.labels,
+        level: input.level,
         customSources: enabledCustom,
         runIndex: store.runs.filter((r) => r.status === 'ok').length,
         batchSize: 5,
@@ -511,7 +563,7 @@ export async function runDiscoveryScan(
           model: GEMINI_MODEL,
           input: buildFallbackUrlContextPrompt(input, categories, sourceBatch),
           system_instruction:
-            'Extract ONLY real opportunities verified from the provided URLs. Never invent titles, URLs, deadlines, or amounts. Output ONLY a valid JSON array.',
+            'Extract ONLY real opportunities verified from the provided URLs that match the applicant field and level. Never invent titles, URLs, deadlines, or amounts. Output ONLY a valid JSON array.',
           tools: [{ type: 'url_context' }],
           store: false,
         }),
@@ -547,7 +599,7 @@ export async function runDiscoveryScan(
       const candidateUrl = sanitizeHttpUrl(raw.url);
       if (!candidateUrl && candidates.length > 0) continue;
 
-      // When ranking open-web candidates, enforce exact match against verified live URLs or url_context citations
+      // Enforce exact match against verified live URLs or url_context citations
       const liveMatch = candidateUrl ? allowedCandidateUrls.get(candidateUrl.toLowerCase()) : undefined;
       const citationMatch =
         candidateUrl &&
@@ -560,28 +612,61 @@ export async function runDiscoveryScan(
 
       const resolvedUrl = liveMatch?.url || candidateUrl!;
       if (seenMappedUrls.has(resolvedUrl.toLowerCase())) continue;
+
+      const resolvedTitle = (liveMatch?.title || title).slice(0, 140);
+      const resolvedCategory = String(
+        raw.category || liveMatch?.categoryHint || categories[0] || 'Opportunities'
+      ).slice(0, 60);
+      const resolvedAmount = String(raw.amount || liveMatch?.amount || 'See site').slice(0, 80);
+
+      // Post-ranking deterministic hard gate: Gemini cannot bypass field, level, seniority, or exclude filters
+      const verdict = evaluateCandidateRelevance(
+        {
+          title: resolvedTitle,
+          provider,
+          url: resolvedUrl,
+          summary: liveMatch?.summary || (Array.isArray(raw.fit) ? raw.fit.join(' ') : ''),
+          amount: resolvedAmount,
+          categoryHint: resolvedCategory,
+          locationHint: liveMatch?.locationHint || '',
+          isAggregator: liveMatch ? liveMatch.isAggregator : !isOfficialSourceUrl(resolvedUrl, provider),
+          tags: liveMatch?.tags,
+          jobLevel: liveMatch?.jobLevel,
+        },
+        relevanceCtx
+      );
+      if (!verdict.allowed) continue;
+
       seenMappedUrls.add(resolvedUrl.toLowerCase());
 
-      const match = Math.max(0, Math.min(100, Math.round(Number(raw.match) || 76)));
+      // Conservative score blend so off-domain items are never inflated past deterministic scoring
+      const rawGeminiScore = Math.max(0, Math.min(100, Math.round(Number(raw.match) || verdict.score)));
+      const match = Math.max(
+        0,
+        Math.min(96, Math.round(Math.min(rawGeminiScore, verdict.score + 10) * 0.45 + verdict.score * 0.55))
+      );
       const req = sanitizeRequirements(raw.req);
 
       mapped.push({
         id: 'opp_' + crypto.randomBytes(5).toString('hex'),
-        title: (liveMatch?.title || title).slice(0, 140),
+        title: resolvedTitle,
         provider: provider.slice(0, 120),
-        category: String(raw.category || liveMatch?.categoryHint || categories[0] || 'Opportunities').slice(0, 60),
-        amount: String(raw.amount || liveMatch?.amount || 'See site').slice(0, 80),
+        category: resolvedCategory,
+        amount: resolvedAmount,
         deadline: normalizeDate(raw.deadline || liveMatch?.deadlineHint),
         url: resolvedUrl,
-        tier: clampTier(raw.tier, match),
+        tier: clampTier(undefined, match),
         match,
-        fit: Array.isArray(raw.fit)
-          ? raw.fit.map((s) => String(s).trim()).filter(Boolean).slice(0, 3)
-          : ['Discovered via live open-web search'],
-        watch: String(raw.watch || '').trim().slice(0, 220),
+        fit:
+          Array.isArray(raw.fit) && raw.fit.length > 0
+            ? raw.fit.map((s) => String(s).trim()).filter(Boolean).slice(0, 3)
+            : verdict.reasons.length > 0
+              ? verdict.reasons.slice(0, 3)
+              : ['Matched your profile and active filters'],
+        watch: String(raw.watch || verdict.watch || '').trim().slice(0, 220),
         minutes: Math.max(5, Math.min(90, Math.round(Number(raw.minutes) || 20))),
         req,
-        isOfficialSource: isOfficialSourceUrl(resolvedUrl, provider),
+        isOfficialSource: isOfficialSourceUrl(resolvedUrl, provider) || Boolean(liveMatch && !liveMatch.isAggregator),
         sourceVerified: true,
         discoveredAt: new Date(now).toISOString(),
         createdAt: now - mapped.length * 1000,
@@ -590,7 +675,7 @@ export async function runDiscoveryScan(
 
     if (mapped.length === 0) {
       throw new Error(
-        'No new verified opportunities matched this search right now. Try broadening your filters or focus keywords.'
+        'No verified opportunities matched your profile and active filters right now. Try broadening your fields, locations, or focus keywords.'
       );
     }
 
@@ -609,28 +694,17 @@ export async function runDiscoveryScan(
       })),
     ];
 
-    // Enforce minimum match threshold when explicitly set (fallback to top scored items only if all fall below)
+    // Strict threshold enforcement — never fall back to low-relevance or off-category matches
     const minMatchThreshold = Math.max(0, Math.min(95, Number(input.minMatch) || 0));
-    const aboveThreshold =
-      minMatchThreshold > 0
-        ? mapped.filter((item) => item.match >= minMatchThreshold)
-        : mapped;
-    const categoryFiltered =
-      input.kinds && input.kinds.length > 0 && aboveThreshold.length > 0
-        ? aboveThreshold.filter((item) => {
-            const cat = (item.category || '').toLowerCase();
-            return input.kinds.some((k) => {
-              const token = k.toLowerCase().split(' ')[0];
-              return !cat || cat.includes(token) || token.includes(cat.split(' ')[0]);
-            });
-          })
-        : aboveThreshold;
-    const candidatePool =
-      categoryFiltered.length > 0
-        ? categoryFiltered
-        : aboveThreshold.length > 0
-          ? aboveThreshold
-          : mapped.sort((a, b) => b.match - a.match);
+    const candidatePool = mapped
+      .filter((item) => (minMatchThreshold > 0 ? item.match >= minMatchThreshold : true))
+      .sort((a, b) => b.match - a.match);
+
+    if (candidatePool.length === 0) {
+      throw new Error(
+        `No new opportunities scored at or above your ${minMatchThreshold}% minimum fit right now. Try lowering the minimum fit or broadening your search filters.`
+      );
+    }
 
     const { unique, duplicatesRemoved } = deduplicateOpportunities(
       candidatePool,
@@ -1027,10 +1101,12 @@ export interface PrepareApplicationInput {
   };
   profile: Record<string, string | undefined>;
   extra: Array<{ l: string; v: string }>;
-  essays: Array<{ title: string; body: string }>;
+  essays: Array<{ title: string; body: string; isSample?: boolean }>;
   referees: Array<{ name: string; role: string; email: string; relation: string }>;
   awards: Array<{ title: string; issuer: string; year: string; note: string }>;
   docs: Array<{ l: string; n: string }>;
+  tone?: 'natural' | 'warm' | 'concise' | 'confident' | 'academic';
+  styleNote?: string;
 }
 
 export async function generateTailoredApplicationPack(
@@ -1087,7 +1163,14 @@ ${fileFields.map((r) => `- ${r.l}`).join('\n') || 'None'}
 Existing student answers for specific keys: ${JSON.stringify(input.opportunity.ans || {})}
 Student profile: ${JSON.stringify(input.profile)}
 Additional details: ${input.extra.map((e) => `${e.l}: ${e.v}`).join('; ') || 'None'}
-Saved essays: ${input.essays.map((e) => `[${e.title}] ${e.body}`).join('\n') || 'None'}
+Saved essays: ${
+    [
+      ...input.essays.filter((e) => e.isSample),
+      ...input.essays.filter((e) => !e.isSample),
+    ]
+      .map((e) => `[${e.isSample ? 'Voice sample · ' : ''}${e.title}] ${e.body}`)
+      .join('\n') || 'None'
+  }
 Awards: ${input.awards.map((a) => `${a.title} (${a.issuer} ${a.year}): ${a.note}`).join('; ') || 'None'}
 Referees: ${input.referees.map((r) => `${r.name}, ${r.role} (${r.email})`).join('; ') || 'None'}
 Documents on file: ${input.docs.map((d) => `${d.l}: ${d.n}`).join('; ') || 'None'}
@@ -1102,12 +1185,17 @@ Instructions:
 7. Only populate "statement" if ${hasLongFormField ? 'a statement/essay field exists (copy the main essay there)' : 'no fields were scanned yet (in which case keep it empty "")'}.
 8. Populate "checklist" with the real file upload fields needed (or matching saved filenames).`;
 
+  const toneDirective = input.tone
+    ? `Preferred tone: ${input.tone}.${input.styleNote?.trim() ? ` Personal style note: ${input.styleNote.trim().slice(0, 300)}` : ''}`
+    : input.styleNote?.trim()
+      ? `Personal style note: ${input.styleNote.trim().slice(0, 300)}`
+      : '';
+
   const interaction = await withTimeout(
     ai.interactions.create({
       model: GEMINI_MODEL,
       input: prompt,
-      system_instruction:
-        'You are Vigil, a grounded scholarship, internship, SIWES, and career application writer. Return values ONLY for the exact form field keys provided. Use ONLY facts present in the student profile, saved essays, awards, referees, documents, and answers. Never invent achievements, GPAs, employers, dates, or generic Q&A questions.',
+      system_instruction: `You are Vigil, a sharp, grounded scholarship, internship, SIWES, and career application writer. Return values ONLY for the exact form field keys provided. Use ONLY facts present in the student profile, saved essays, awards, referees, documents, and answers. Never invent achievements, GPAs, employers, dates, or generic Q&A questions.${toneDirective ? `\n${toneDirective}` : ''}\n\n${HUMAN_VOICE_RULES}`,
       store: false,
       response_format: {
         type: 'text',

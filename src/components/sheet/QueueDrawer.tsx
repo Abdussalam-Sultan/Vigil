@@ -63,7 +63,7 @@ export function QueueDrawer({
       }`}
     >
       <div
-        className={`flex max-h-[88vh] w-full max-w-[560px] flex-col rounded-t-[20px] border border-[var(--bd)] bg-[var(--s)] lg:h-full lg:max-h-full lg:w-[410px] lg:max-w-[90vw] lg:rounded-none lg:rounded-l-[20px] lg:border-y-0 lg:border-r-0 ${
+        className={`flex max-h-[88vh] w-full max-w-[560px] flex-col rounded-t-[28px] border border-[var(--bd)] bg-[var(--s)] lg:h-full lg:max-h-full lg:w-[410px] lg:max-w-[90vw] lg:rounded-none lg:rounded-l-[26px] lg:border-y-0 lg:border-r-0 ${
           closing ? 'anim-sheet-down' : 'anim-sheet-up'
         }`}
         style={{ boxShadow: 'var(--sh-menu)' }}
@@ -89,7 +89,7 @@ export function QueueDrawer({
                 handleClose();
                 onOpenAddUrl();
               }}
-              className="vigil-press min-h-[36px] cursor-pointer whitespace-nowrap shrink-0 rounded-[9px] border border-[var(--bd)] bg-[var(--pl)] px-[12px] text-[12.5px] font-semibold text-[var(--pr)]"
+              className="vigil-press min-h-[36px] cursor-pointer whitespace-nowrap shrink-0 rounded-full border border-[var(--pr)]/25 bg-[var(--pl)] px-[14px] text-[12.5px] font-semibold text-[var(--pr)]"
             >
               + Add
             </button>
@@ -97,7 +97,7 @@ export function QueueDrawer({
               type="button"
               onClick={handleClose}
               aria-label="Close"
-              className="flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-[9px] border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+              className="flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
             >
               <X className="h-[18px] w-[18px]" />
             </button>
@@ -148,7 +148,7 @@ export function QueueDrawer({
                             onSelectFront(item.id);
                             handleClose();
                           }}
-                          className="vigil-press min-h-[38px] flex-1 cursor-pointer rounded-[9px] border-0 bg-[var(--pr)] px-[12px] text-[13px] font-semibold text-[var(--pt)] hover:opacity-90"
+                          className="vigil-press min-h-[40px] flex-1 cursor-pointer rounded-full border-0 bg-[var(--pr)] px-[14px] text-[13px] font-semibold text-[var(--pt)] shadow-xs hover:opacity-92"
                         >
                           Review next
                         </button>
@@ -156,7 +156,7 @@ export function QueueDrawer({
                       <button
                         type="button"
                         onClick={() => onSkip(item)}
-                        className="vigil-press min-h-[38px] cursor-pointer rounded-[9px] border border-[var(--bd)] bg-transparent px-[14px] text-[13px] font-medium text-[var(--tx)] hover:bg-[var(--s2)]"
+                        className="vigil-press min-h-[40px] cursor-pointer rounded-full border border-[var(--bd)] bg-transparent px-[16px] text-[13px] font-medium text-[var(--tx)] hover:bg-[var(--s2)]"
                       >
                         Skip
                       </button>

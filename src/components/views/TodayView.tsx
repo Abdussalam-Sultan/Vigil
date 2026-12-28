@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { TIER_LABELS } from '../../constants/vigil';
-import type { Opportunity, VigilState } from '../../types/vigil';
+import type { AutomationJobSummary, Opportunity, VigilState } from '../../types/vigil';
 import {
   daysUntil,
   greetingForHour,
@@ -33,6 +33,7 @@ const QUEUE_FIT_OPTIONS = [
 
 interface TodayViewProps {
   state: VigilState;
+  automationJobs?: AutomationJobSummary[];
   busy: boolean;
   scanMessage?: string;
   onSkip: (item: Opportunity) => void;
@@ -42,6 +43,7 @@ interface TodayViewProps {
   onOpenSearch: () => void;
   onOpenProfile: () => void;
   onOpenQueue: () => void;
+  onOpenPipe?: () => void;
   onOpenAddUrl: () => void;
   onBringToFront: (id: string) => void;
 }
@@ -50,6 +52,7 @@ type QueueDeadlineFilter = 'all' | 'soon' | 'open';
 
 export function TodayView({
   state,
+  automationJobs,
   busy,
   scanMessage,
   onSkip,
@@ -59,6 +62,7 @@ export function TodayView({
   onOpenSearch,
   onOpenProfile,
   onOpenQueue,
+  onOpenPipe,
   onOpenAddUrl,
   onBringToFront,
 }: TodayViewProps) {
@@ -118,6 +122,31 @@ export function TodayView({
     day: 'numeric',
   });
 
+  const activeCount = useMemo(
+    () => state.items.filter((i) => i.st === 'need' || i.st === 'ready' || i.st === 'busy').length,
+    [state.items]
+  );
+  const submittedCount = useMemo(
+    () => state.items.filter((i) => i.st === 'done').length,
+    [state.items]
+  );
+  const closingSoonCount = useMemo(
+    () =>
+      state.items.filter((i) => {
+        if (i.st === 'done' || i.st === 'skip') return false;
+        const d = daysUntil(i.deadline);
+        return d !== null && d >= 0 && d <= 14;
+      }).length,
+    [state.items]
+  );
+  const runningJobsCount = useMemo(
+    () =>
+      (automationJobs || []).filter(
+        (j) => j.status === 'running' || j.status === 'scheduled'
+      ).length,
+    [automationJobs]
+  );
+
   return (
     <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_328px] lg:items-start lg:gap-[28px]">
       {/* Main Focus Column */}
@@ -135,7 +164,7 @@ export function TodayView({
                 onClick={onOpenSearch}
                 aria-label="Search opportunities"
                 title="Search"
-                className="vigil-press flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-[10px] border border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--bd-strong)] hover:text-[var(--pr)]"
+                className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] shadow-xs hover:border-[var(--pr)]/45 hover:text-[var(--pr)]"
               >
                 <Search className="h-[16px] w-[16px]" strokeWidth={1.9} />
               </button>
@@ -155,10 +184,10 @@ export function TodayView({
                       ? `Filtered (${filteredWaiting.length})`
                       : 'Filter'
                   }
-                  className={`vigil-press relative flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-[10px] border ${
+                  className={`vigil-press relative flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border shadow-xs ${
                     filtersOpen || hasActiveFilters
-                      ? 'border-[var(--pr)] bg-[var(--pl)] text-[var(--pr)]'
-                      : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--bd-strong)] hover:text-[var(--pr)]'
+                      ? 'border-[var(--pr)]/40 bg-[var(--pl)] text-[var(--pr)]'
+                      : 'border-[var(--bd)] bg-[var(--s)] text-[var(--tx)] hover:border-[var(--pr)]/45 hover:text-[var(--pr)]'
                   }`}
                 >
                   <SlidersHorizontal className="h-[16px] w-[16px]" strokeWidth={1.9} />
@@ -176,7 +205,7 @@ export function TodayView({
                 onClick={onOpenAddUrl}
                 aria-label="Add opportunity from link"
                 title="Add link"
-                className="vigil-press flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-[10px] border-0 bg-[var(--pr)] text-[var(--pt)] hover:opacity-90 lg:hidden"
+                className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--pr)] text-[var(--pt)] shadow-xs hover:opacity-92 lg:hidden"
               >
                 <Plus className="h-[18px] w-[18px]" strokeWidth={2.25} />
               </button>
@@ -187,9 +216,73 @@ export function TodayView({
             {greeting}
           </h1>
 
+          {/* Compact Today overview strip */}
+          <div className="vigil-card mt-[14px] grid grid-cols-4 divide-x divide-[var(--bd)]/80 overflow-hidden rounded-[20px]">
+            <button
+              type="button"
+              onClick={onOpenQueue}
+              className="flex cursor-pointer flex-col items-start border-0 bg-transparent px-[12px] py-[11px] text-left transition-colors hover:bg-[var(--s2)]/65 sm:px-[16px]"
+            >
+              <span className="font-display tabular-nums text-[18px] font-bold leading-tight text-[var(--tx)] sm:text-[20px]">
+                {allWaiting.length}
+              </span>
+              <span className="mt-[2px] truncate text-[11px] font-medium text-[var(--mu)] sm:text-[12px]">
+                Waiting
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => (onOpenPipe ? onOpenPipe() : onOpenQueue())}
+              className="flex cursor-pointer flex-col items-start border-0 bg-transparent px-[12px] py-[11px] text-left transition-colors hover:bg-[var(--s2)]/65 sm:px-[16px]"
+            >
+              <span className="font-display tabular-nums text-[18px] font-bold leading-tight text-[var(--tx)] sm:text-[20px]">
+                {activeCount}
+              </span>
+              <span className="mt-[2px] truncate text-[11px] font-medium text-[var(--mu)] sm:text-[12px]">
+                Active
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => (onOpenPipe ? onOpenPipe() : onOpenQueue())}
+              className="flex cursor-pointer flex-col items-start border-0 bg-transparent px-[12px] py-[11px] text-left transition-colors hover:bg-[var(--s2)]/65 sm:px-[16px]"
+            >
+              <span
+                className={`font-display tabular-nums text-[18px] font-bold leading-tight sm:text-[20px] ${
+                  submittedCount > 0 ? 'text-[var(--pr)]' : 'text-[var(--tx)]'
+                }`}
+              >
+                {submittedCount}
+              </span>
+              <span className="mt-[2px] truncate text-[11px] font-medium text-[var(--mu)] sm:text-[12px]">
+                Submitted
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => (onOpenPipe ? onOpenPipe() : onOpenQueue())}
+              className="flex cursor-pointer flex-col items-start border-0 bg-transparent px-[12px] py-[11px] text-left transition-colors hover:bg-[var(--s2)]/65 sm:px-[16px]"
+            >
+              <span
+                className={`font-display tabular-nums text-[18px] font-bold leading-tight sm:text-[20px] ${
+                  runningJobsCount > 0
+                    ? 'text-[var(--pr)]'
+                    : closingSoonCount > 0
+                      ? 'text-[var(--am)]'
+                      : 'text-[var(--tx)]'
+                }`}
+              >
+                {runningJobsCount > 0 ? runningJobsCount : closingSoonCount}
+              </span>
+              <span className="mt-[2px] truncate text-[11px] font-medium text-[var(--mu)] sm:text-[12px]">
+                {runningJobsCount > 0 ? 'Auto runs' : 'Due ≤14d'}
+              </span>
+            </button>
+          </div>
+
           {/* Active live search strip with Cancel */}
           {busy && (
-            <div className="vigil-card anim-panel-in mt-[12px] flex items-center justify-between gap-[10px] rounded-[14px] px-[14px] py-[10px]">
+            <div className="vigil-card anim-panel-in mt-[12px] flex items-center justify-between gap-[10px] rounded-[18px] px-[16px] py-[11px]">
               <div className="flex min-w-0 items-center gap-[10px]">
                 <Loader2 className="h-[16px] w-[16px] shrink-0 animate-spin text-[var(--pr)]" />
                 <span className="truncate text-[13.5px] font-medium text-[var(--tx)]">
@@ -199,7 +292,7 @@ export function TodayView({
               <button
                 type="button"
                 onClick={onCancelScan}
-                className="vigil-press min-h-[34px] cursor-pointer rounded-[9px] border-0 bg-[var(--s2)] px-[12px] text-[12.5px] font-semibold text-[var(--tx)] whitespace-nowrap shrink-0 hover:text-[var(--rd)]"
+                className="vigil-press min-h-[34px] cursor-pointer rounded-full border-0 bg-[var(--s2)] px-[14px] text-[12.5px] font-semibold text-[var(--tx)] whitespace-nowrap shrink-0 hover:text-[var(--rd)]"
               >
                 Cancel
               </button>
@@ -208,7 +301,7 @@ export function TodayView({
 
           {/* Collapsible Queue Filter Panel */}
           {filtersOpen && allWaiting.length > 0 && (
-            <div className="vigil-card anim-panel-in mt-[12px] rounded-[14px] p-[14px]">
+            <div className="vigil-card anim-panel-in mt-[12px] rounded-[22px] p-[16px]">
               <div className="mb-[10px] flex items-center justify-between gap-[8px]">
                 <span className="text-[12.5px] font-semibold text-[var(--tx)]">
                   Filter waiting queue
@@ -244,7 +337,7 @@ export function TodayView({
                           key={cat}
                           type="button"
                           onClick={() => setCategoryFilter(cat)}
-                          className={`min-h-[34px] cursor-pointer whitespace-nowrap shrink-0 rounded-[9px] border px-[10px] py-[4px] text-[12.5px] font-medium transition-colors ${
+                          className={`min-h-[34px] cursor-pointer whitespace-nowrap shrink-0 rounded-full border px-[12px] py-[4px] text-[12.5px] font-medium transition-colors ${
                             active
                               ? 'border-[var(--pr)] bg-[var(--pr)] text-[var(--pt)]'
                               : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--mu)] hover:text-[var(--tx)]'
@@ -271,9 +364,9 @@ export function TodayView({
                         key={key}
                         type="button"
                         onClick={() => setDeadlineFilter(key)}
-                        className={`min-h-[34px] cursor-pointer whitespace-nowrap shrink-0 rounded-[9px] border px-[10px] py-[4px] text-[12.5px] font-medium transition-colors ${
+                        className={`min-h-[34px] cursor-pointer whitespace-nowrap shrink-0 rounded-full border px-[12px] py-[4px] text-[12.5px] font-medium transition-colors ${
                           active
-                            ? 'border-[var(--pr)] bg-[var(--pl)] text-[var(--pr)] font-semibold'
+                            ? 'border-[var(--pr)]/40 bg-[var(--pl)] text-[var(--pr)] font-semibold'
                             : 'border-[var(--bd)] bg-[var(--bg)] text-[var(--mu)] hover:text-[var(--tx)]'
                         }`}
                       >
@@ -298,8 +391,8 @@ export function TodayView({
 
         {/* Main Match Card / Empty / Filtered-Out State */}
         {allWaiting.length === 0 ? (
-          <div className="vigil-card anim-card-swap rounded-[14px] px-[24px] py-[44px] text-center">
-            <h2 className="font-display mb-[6px] text-[21px] font-bold text-[var(--tx)]">
+          <div className="vigil-card anim-card-swap rounded-[24px] px-[24px] py-[46px] text-center">
+            <h2 className="font-display mb-[6px] text-[22px] font-bold text-[var(--tx)]">
               {busy ? 'Looking for matches…' : 'You’re all caught up'}
             </h2>
             <p className="m-0 mx-auto max-w-[340px] text-[14.5px] leading-[1.55] text-[var(--mu)]">
@@ -307,12 +400,12 @@ export function TodayView({
                 ? 'Searching across the web for opportunities that fit your profile.'
                 : `Next check at ${state.time}.`}
             </p>
-            <div className="mt-[22px] flex flex-col gap-[10px] sm:mx-auto sm:max-w-[360px] sm:flex-row">
+            <div className="mt-[22px] flex flex-col gap-[10px] sm:mx-auto sm:max-w-[370px] sm:flex-row">
               {busy ? (
                 <button
                   type="button"
                   onClick={onCancelScan}
-                  className="min-h-[44px] flex-1 cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--s2)] px-[18px] py-[10px] text-[14px] font-semibold text-[var(--tx)] transition-colors hover:text-[var(--rd)]"
+                  className="min-h-[46px] flex-1 cursor-pointer rounded-full border border-[var(--bd)] bg-[var(--s2)] px-[18px] py-[10px] text-[14px] font-semibold text-[var(--tx)] transition-colors hover:text-[var(--rd)]"
                 >
                   Cancel search
                 </button>
@@ -320,7 +413,7 @@ export function TodayView({
                 <button
                   type="button"
                   onClick={onScan}
-                  className="vigil-press inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-[8px] rounded-[10px] border-0 bg-[var(--pr)] px-[18px] py-[10px] text-[14px] font-semibold text-[var(--pt)] hover:opacity-90"
+                  className="vigil-press inline-flex min-h-[46px] flex-1 cursor-pointer items-center justify-center gap-[8px] rounded-full border-0 bg-[var(--pr)] px-[20px] py-[10px] text-[14px] font-semibold text-[var(--pt)] shadow-xs hover:opacity-92"
                 >
                   <RefreshCw className="h-[15px] w-[15px]" />
                   Find new matches
@@ -329,14 +422,14 @@ export function TodayView({
               <button
                 type="button"
                 onClick={onOpenAddUrl}
-                className="vigil-press min-h-[44px] flex-1 cursor-pointer rounded-[10px] border border-[var(--bd)] bg-[var(--s)] px-[18px] py-[10px] text-[14px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
+                className="vigil-press min-h-[46px] flex-1 cursor-pointer rounded-full border border-[var(--bd)] bg-[var(--s)] px-[20px] py-[10px] text-[14px] font-semibold text-[var(--tx)] hover:border-[var(--pr)]/45"
               >
                 Paste a link
               </button>
             </div>
           </div>
         ) : !current ? (
-          <div className="vigil-card anim-card-swap rounded-[14px] px-[24px] py-[40px] text-center">
+          <div className="vigil-card anim-card-swap rounded-[24px] px-[24px] py-[42px] text-center">
             <h2 className="font-display mb-[6px] text-[19px] font-bold text-[var(--tx)]">
               No waiting matches fit these filters
             </h2>
@@ -346,7 +439,7 @@ export function TodayView({
             <button
               type="button"
               onClick={clearFilters}
-              className="vigil-press min-h-[42px] cursor-pointer rounded-[10px] border-0 bg-[var(--pr)] px-[18px] py-[10px] text-[14px] font-semibold text-[var(--pt)]"
+              className="vigil-press min-h-[44px] cursor-pointer rounded-full border-0 bg-[var(--pr)] px-[22px] py-[10px] text-[14px] font-semibold text-[var(--pt)] shadow-xs"
             >
               Reset filters
             </button>
@@ -371,7 +464,7 @@ export function TodayView({
           <button
             type="button"
             onClick={onOpenProfile}
-            className="vigil-card vigil-press mt-[14px] flex w-full cursor-pointer items-center gap-[14px] rounded-[14px] px-[16px] py-[14px] text-left hover:border-[var(--bd-strong)] lg:hidden"
+            className="vigil-card vigil-press mt-[14px] flex w-full cursor-pointer items-center gap-[14px] rounded-[22px] px-[18px] py-[16px] text-left hover:border-[var(--pr)]/35 lg:hidden"
           >
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-[8px]">
@@ -403,7 +496,7 @@ export function TodayView({
 
       {/* Desktop Companion Rail */}
       <aside className="hidden lg:flex lg:flex-col lg:gap-[16px]">
-        <div className="vigil-card rounded-[14px] p-[18px]">
+        <div className="vigil-card rounded-[24px] p-[20px]">
           <div className="mb-[12px] flex items-baseline justify-between gap-[8px]">
             <h3 className="font-display text-[16px] font-bold text-[var(--tx)]">
               Up next
@@ -465,7 +558,7 @@ export function TodayView({
               <button
                 type="button"
                 onClick={onCancelScan}
-                className="min-h-[42px] w-full cursor-pointer rounded-[11px] border border-[var(--bd)] bg-[var(--s2)] px-[12px] py-[8px] text-[13px] font-semibold text-[var(--tx)] hover:text-[var(--rd)]"
+                className="min-h-[42px] w-full cursor-pointer rounded-full border border-[var(--bd)] bg-[var(--s2)] px-[14px] py-[8px] text-[13px] font-semibold text-[var(--tx)] hover:text-[var(--rd)]"
               >
                 Cancel search
               </button>
@@ -474,7 +567,7 @@ export function TodayView({
                 <button
                   type="button"
                   onClick={onScan}
-                  className="inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-[11px] border-0 bg-[var(--s2)] px-[12px] py-[8px] text-[13px] font-semibold text-[var(--tx)] transition-opacity hover:opacity-90 active:scale-[0.98]"
+                  className="vigil-press inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-full border-0 bg-[var(--pl)] px-[14px] py-[8px] text-[13px] font-semibold text-[var(--pr)] transition-opacity hover:opacity-90"
                 >
                   <RefreshCw className="h-[14px] w-[14px]" />
                   Search now
@@ -483,7 +576,7 @@ export function TodayView({
                   type="button"
                   onClick={onOpenSearch}
                   aria-label="Open full search page"
-                  className="inline-flex min-h-[42px] cursor-pointer items-center justify-center rounded-[11px] border border-[var(--bd)] bg-transparent px-[12px] py-[8px] text-[13px] font-semibold text-[var(--tx)] transition-colors hover:bg-[var(--s2)]/60"
+                  className="vigil-press inline-flex min-h-[42px] w-[42px] cursor-pointer items-center justify-center rounded-full border border-[var(--bd)] bg-transparent text-[var(--tx)] transition-colors hover:bg-[var(--s2)]/60"
                 >
                   <Search className="h-[14px] w-[14px]" />
                 </button>
@@ -493,7 +586,7 @@ export function TodayView({
         </div>
 
         {/* Desktop Profile Context Card */}
-        <div className="vigil-card rounded-[14px] p-[18px]">
+        <div className="vigil-card rounded-[24px] p-[20px]">
           <div className="flex items-baseline justify-between gap-[8px]">
             <span className="text-[14.5px] font-semibold text-[var(--tx)]">
               Profile context
@@ -502,7 +595,7 @@ export function TodayView({
               {completion}%
             </span>
           </div>
-          <div className="mt-[8px] mb-[10px] h-[5px] overflow-hidden rounded-full bg-[var(--bd)]">
+          <div className="mt-[8px] mb-[10px] h-[6px] overflow-hidden rounded-full bg-[var(--s2)]">
             <div
               className="h-full rounded-full bg-[var(--pr)] transition-[width] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
               style={{ width: `${completion}%` }}
@@ -519,7 +612,7 @@ export function TodayView({
           <button
             type="button"
             onClick={onOpenProfile}
-            className="min-h-[40px] w-full cursor-pointer rounded-[11px] border border-[var(--bd)] bg-transparent px-[12px] py-[8px] text-[13px] font-semibold text-[var(--tx)] transition-colors hover:bg-[var(--s2)]/70"
+            className="vigil-press min-h-[42px] w-full cursor-pointer rounded-full border border-[var(--bd)] bg-transparent px-[14px] py-[8px] text-[13px] font-semibold text-[var(--tx)] transition-colors hover:border-[var(--pr)]/40 hover:bg-[var(--s2)]/70"
           >
             Edit profile
           </button>
@@ -567,7 +660,7 @@ function MatchCard({
 
   return (
     <>
-      <article className="vigil-card anim-card-swap mb-[14px] rounded-[14px] p-[20px] sm:p-[26px]">
+      <article className="vigil-card anim-card-swap mb-[14px] rounded-[24px] p-[22px] sm:p-[28px]">
         {/* Unboxed Header Kicker + Match Score */}
         <div className="flex items-start justify-between gap-[14px]">
           <p
@@ -670,7 +763,7 @@ function MatchCard({
         {/* Quiet Eligibility Note */}
         {item.watch && (
           <p
-            className="m-0 mb-[16px] flex max-w-[65ch] items-start gap-[8px] rounded-[10px] border px-[12px] py-[10px] text-[13px] leading-[1.5] [overflow-wrap:anywhere]"
+            className="m-0 mb-[16px] flex max-w-[65ch] items-start gap-[8px] rounded-[14px] border px-[14px] py-[11px] text-[13px] leading-[1.5] [overflow-wrap:anywhere]"
             style={{
               backgroundColor: 'var(--warn-bg)',
               borderColor: 'var(--warn-bd)',
@@ -720,18 +813,18 @@ function MatchCard({
         )}
 
         {/* Primary actions */}
-        <div className="mt-[22px] flex items-center gap-[10px]">
+        <div className="mt-[24px] flex items-center gap-[10px]">
           <button
             type="button"
             onClick={() => onSkip(item)}
-            className="vigil-press h-[44px] shrink-0 cursor-pointer rounded-[9px] border border-[var(--bd)] bg-transparent px-[18px] text-[14px] font-medium text-[var(--tx)] whitespace-nowrap hover:bg-[var(--s2)]"
+            className="vigil-press h-[46px] shrink-0 cursor-pointer rounded-full border border-[var(--bd)] bg-transparent px-[22px] text-[14.5px] font-medium text-[var(--tx)] whitespace-nowrap hover:bg-[var(--s2)]"
           >
             Skip
           </button>
           <button
             type="button"
             onClick={() => onApply(item)}
-            className="group vigil-press inline-flex h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-[9px] border-0 bg-[var(--pr)] px-[16px] text-[14px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-90"
+            className="group vigil-press inline-flex h-[46px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-full border-0 bg-[var(--pr)] px-[20px] text-[14.5px] font-semibold text-[var(--pt)] whitespace-nowrap shadow-xs hover:opacity-92"
           >
             <span>Prepare</span>
             <ArrowRight

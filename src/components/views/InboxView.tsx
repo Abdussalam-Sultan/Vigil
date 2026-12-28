@@ -19,7 +19,7 @@ export function InboxView({ inbox, onOpenItem, onClearInbox }: InboxViewProps) {
           <button
             type="button"
             onClick={onClearInbox}
-            className="vigil-press min-h-[36px] cursor-pointer whitespace-nowrap shrink-0 rounded-[9px] border-0 bg-transparent px-[10px] py-[6px] text-[13px] font-medium text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+            className="vigil-press min-h-[36px] cursor-pointer whitespace-nowrap shrink-0 rounded-full border-0 bg-transparent px-[12px] py-[6px] text-[13px] font-medium text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
           >
             Clear all
           </button>
@@ -27,11 +27,11 @@ export function InboxView({ inbox, onOpenItem, onClearInbox }: InboxViewProps) {
       </div>
 
       {inbox.length === 0 ? (
-        <div className="vigil-card rounded-[14px] px-[24px] py-[46px] text-center">
-          <div className="mx-auto mb-[12px] flex h-[40px] w-[40px] items-center justify-center rounded-[10px] bg-[var(--s2)] text-[var(--mu)]">
-            <Bell className="h-[18px] w-[18px]" strokeWidth={1.8} />
+        <div className="vigil-card rounded-[24px] px-[24px] py-[48px] text-center">
+          <div className="mx-auto mb-[14px] flex h-[48px] w-[48px] items-center justify-center rounded-full bg-[var(--pl)] text-[var(--pr)]">
+            <Bell className="h-[20px] w-[20px]" strokeWidth={1.9} />
           </div>
-          <h2 className="font-display mb-[4px] text-[16px] font-semibold text-[var(--tx)]">
+          <h2 className="font-display mb-[4px] text-[17px] font-semibold text-[var(--tx)]">
             All caught up
           </h2>
           <p className="m-0 text-[13.5px] text-[var(--mu)]">
@@ -39,7 +39,7 @@ export function InboxView({ inbox, onOpenItem, onClearInbox }: InboxViewProps) {
           </p>
         </div>
       ) : (
-        <div className="vigil-card divide-y divide-[var(--bd)] overflow-hidden rounded-[14px]">
+        <div className="vigil-card divide-y divide-[var(--bd)] overflow-hidden rounded-[22px]">
           {inbox.map((note, idx) => {
             const clickable = Boolean(note.id);
             const staggerStyle = { '--stagger': idx } as CSSProperties;

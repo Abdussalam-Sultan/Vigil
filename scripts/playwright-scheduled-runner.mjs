@@ -1109,7 +1109,165 @@ async function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function postCallback(apiBase, secret, jobId, status, report) {
+async function gotoWithRetry(page, url, debugNotes, label = 'portal') {
+  const strategies = [
+    { waitUntil: 'domcontentloaded', timeout: 25000, waitAfter: 2000 },
+    { waitUntil: 'load', timeout: 30000, waitAfter: 2400 },
+  ];
+  let lastErr = null;
+  for (let i = 0; i < strategies.length; i += 1) {
+    const s = strategies[i];
+    try {
+      await page.goto(url, { waitUntil: s.waitUntil, timeout: s.timeout });
+      await page.waitForTimeout(s.waitAfter);
+      if (i > 0) debugNotes.push(`Recovered ${label} load on retry (${s.waitUntil}).`);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message.slice(0, 120) : String(err);
+      debugNotes.push(`Load attempt ${i + 1} (${s.waitUntil}) failed for ${label}: ${msg}`);
+      if (i < strategies.length - 1) await sleep(1500);
+    }
+  }
+  throw lastErr || new Error(`Could not load ${label}.`);
+}
+
+async function findActiveFormFrame(page) {
+  const frames = page.frames();
+  let bestFrame = page;
+  let bestScore = 0;
+  for (const frame of frames) {
+    if (frame === page.mainFrame()) continue;
+    const fUrl = (frame.url() || '').toLowerCase();
+    if (!fUrl || fUrl === 'about:blank' || /recaptcha|hcaptcha|turnstile|doubleclick|googletagmanager/.test(fUrl)) {
+      continue;
+    }
+    try {
+      const score = await frame.evaluate(() => {
+        const inputs = Array.from(document.querySelectorAll('input, textarea, select')).filter((el) => {
+          const r = el.getBoundingClientRect();
+          const t = (el.getAttribute('type') || 'text').toLowerCase();
+          return r.width > 0 && r.height > 0 && !['hidden', 'submit', 'button', 'reset', 'password'].includes(t);
+        });
+        return inputs.length;
+      });
+      if (score >= 2 && score > bestScore) {
+        bestScore = score;
+        bestFrame = frame;
+      }
+    } catch {
+      // Cross-origin frame detached or blocked; ignore
+    }
+  }
+  return { scope: bestFrame, isIframe: bestFrame !== page, fieldCount: bestScore };
+}
+
+async function extractValidationErrors(scope) {
+  try {
+    return await scope.evaluate(() => {
+      const messages = [];
+      const seen = new Set();
+      const pushMsg = (text) => {
+        const clean = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+        if (!clean || clean.length < 3 || seen.has(clean.toLowerCase())) return;
+        seen.add(clean.toLowerCase());
+        messages.push(clean);
+      };
+
+      const invalidControls = document.querySelectorAll('input, select, textarea');
+      for (const el of invalidControls) {
+        if (el.disabled || el.type === 'hidden') continue;
+        const rect = el.getBoundingClientRect();
+        if (el.type !== 'file' && (rect.width === 0 || rect.height === 0)) continue;
+        const ariaInvalid = el.getAttribute('aria-invalid') === 'true';
+        const nativeInvalid = typeof el.checkValidity === 'function' && !el.checkValidity();
+        if (!ariaInvalid && !nativeInvalid) continue;
+        let label = '';
+        if (el.id) {
+          const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+          if (l?.textContent) label = l.textContent;
+        }
+        if (!label) label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || 'Required field';
+        const cleanLabel = label.replace(/\s+/g, ' ').replace(/\*/g, '').trim().slice(0, 60);
+        const reason = el.validationMessage ? ` (${el.validationMessage.slice(0, 60)})` : '';
+        pushMsg(`${cleanLabel}${reason}`);
+      }
+
+      const alertEls = document.querySelectorAll(
+        '[role="alert"], .error-message, .invalid-feedback, .field-error, [data-error="true"], .form-error'
+      );
+      for (const el of alertEls) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        const txt = (el.textContent || '').trim();
+        if (txt && txt.length <= 160) pushMsg(txt);
+      }
+
+      return messages.slice(0, 8);
+    });
+  } catch {
+    return [];
+  }
+}
+
+function redactConsoleLine(raw) {
+  return String(raw || '')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/(pass(word|code)?|token|secret)\s*[:=]\s*\S+/gi, '$1=[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240);
+}
+
+async function postStepSnapshot(apiBase, secret, jobId, page, step, title, note, consoleLogs) {
+  try {
+    let imageBase64 = '';
+    try {
+      const buf = await page.screenshot({
+        type: 'jpeg',
+        quality: 68,
+        fullPage: false,
+        timeout: 10_000,
+      });
+      if (buf && buf.byteLength > 0 && buf.byteLength <= 2.8 * 1024 * 1024) {
+        imageBase64 = buf.toString('base64');
+      }
+    } catch {
+      // Screenshot optional if page is transitioning
+    }
+    const pageUrl = (() => {
+      try {
+        const u = page.url();
+        return /^https:\/\//i.test(u) ? u : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    await fetch(`${apiBase}/api/automation/step`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secret}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        jobId,
+        step,
+        title,
+        note: note ? String(note).slice(0, 200) : undefined,
+        url: pageUrl,
+        ...(imageBase64 ? { imageBase64, mimeType: 'image/jpeg' } : {}),
+        ...(Array.isArray(consoleLogs) && consoleLogs.length > 0
+          ? { consoleLogs: consoleLogs.slice(-60) }
+          : {}),
+      }),
+      signal: AbortSignal.timeout(12_000),
+    });
+  } catch {
+    // Non-blocking step snapshot upload
+  }
+}
+
+async function postCallback(apiBase, secret, jobId, status, report, consoleLogs) {
   const delays = [0, 1200, 3000];
   for (let attempt = 0; attempt < delays.length; attempt += 1) {
     if (delays[attempt] > 0) await sleep(delays[attempt]);
@@ -1120,7 +1278,14 @@ async function postCallback(apiBase, secret, jobId, status, report) {
           Authorization: `Bearer ${secret}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ jobId, status, report }),
+        body: JSON.stringify({
+          jobId,
+          status,
+          report,
+          ...(Array.isArray(consoleLogs) && consoleLogs.length > 0
+            ? { consoleLogs: consoleLogs.slice(-60) }
+            : {}),
+        }),
         signal: AbortSignal.timeout(15_000),
       });
       if (res.ok) return true;
@@ -1256,8 +1421,32 @@ async function runCloudMode() {
           'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
       });
       const page = await context.newPage();
+      const consoleLogs = [];
+      const pushConsole = (rawLevel, rawText) => {
+        const text = redactConsoleLine(rawText);
+        if (!text) return;
+        const level =
+          rawLevel === 'error' || rawLevel === 'warning' || rawLevel === 'warn'
+            ? rawLevel === 'warning' ? 'warn' : rawLevel
+            : rawLevel === 'info'
+              ? 'info'
+              : 'log';
+        consoleLogs.push({ at: new Date().toISOString(), level, text });
+        if (consoleLogs.length > 60) consoleLogs.shift();
+      };
+      page.on('console', (msg) => {
+        pushConsole(msg.type(), msg.text());
+      });
+      page.on('pageerror', (err) => {
+        pushConsole('error', err instanceof Error ? err.message : String(err));
+      });
 
       try {
+        const debugNotes = [];
+        let attempts = 1;
+        let submitStrategy = '';
+        let fallbackUsed = '';
+        let validationErrors = [];
         const needsDocs = job.mode === 'fill_and_review' || job.mode === 'submit_approved';
         await postProgress(
           apiBase,
@@ -1274,8 +1463,14 @@ async function runCloudMode() {
           ? await downloadJobDocuments(apiBase, secret, job.payload?.documents || [], tempDocsDir)
           : [];
 
-        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
-        await page.waitForTimeout(2200);
+        try {
+          await gotoWithRetry(page, targetUrl, debugNotes, 'portal');
+        } catch (navErr) {
+          attempts = 2;
+          debugNotes.push(`Retrying initial navigation in a fresh load: ${navErr instanceof Error ? navErr.message.slice(0, 120) : navErr}`);
+          await sleep(1800);
+          await gotoWithRetry(page, targetUrl, debugNotes, 'portal retry');
+        }
 
         await postProgress(
           apiBase,
@@ -1287,6 +1482,17 @@ async function runCloudMode() {
         );
 
         let gates = await detectPortalGates(page);
+        await postStepSnapshot(
+          apiBase,
+          secret,
+          job.id,
+          page,
+          'open',
+          'Portal opened',
+          gates.pageTitle || targetUrl,
+          consoleLogs
+        );
+        let formScope = page;
         let filled = [];
         let filledDetails = [];
         let uploadedFiles = [];
@@ -1376,10 +1582,32 @@ async function runCloudMode() {
             gates = await detectPortalGates(page);
             if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
           }
+          // Fallback: if the top-level page still has < 2 fields, inspect embedded child iframes in place
+          const topFieldsNow = await extractVisibleFormFields(page, 1).catch(() => []);
+          if (topFieldsNow.length < 2) {
+            const iframeCheck = await findActiveFormFrame(page);
+            if (iframeCheck.isIframe) {
+              formScope = iframeCheck.scope;
+              fallbackUsed = 'embedded_iframe';
+              debugNotes.push(`Switched into embedded iframe (${iframeCheck.fieldCount} fields detected).`);
+            }
+          }
+          if (followedApplyLink || fallbackUsed === 'embedded_iframe') {
+            await postStepSnapshot(
+              apiBase,
+              secret,
+              job.id,
+              page,
+              'form',
+              'Form reached',
+              fallbackUsed === 'embedded_iframe' ? 'Embedded form detected' : gates.pageTitle || page.url(),
+              consoleLogs
+            );
+          }
         }
 
         if (job.mode === 'scan_fields' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
-          const stepFields = await extractVisibleFormFields(page, 1);
+          const stepFields = await extractVisibleFormFields(formScope, 1);
           discoveredFields = mergeDiscoveredFields(discoveredFields, stepFields);
           missingRequiredFields = stepFields
             .filter((f) => f.required && !f.filled)
@@ -1407,7 +1635,7 @@ async function runCloudMode() {
                 ? 'Filling matching answers on the form…'
                 : `Filling step ${step} of the application form…`
             );
-            const textRes = await fillVisibleFields(page, rules);
+            const textRes = await fillVisibleFields(formScope, rules);
             filled = Array.from(new Set([...filled, ...textRes.filled]));
             const detailMap = new Map(filledDetails.map((d) => [d.label.toLowerCase(), d]));
             for (const d of textRes.filledDetails || []) {
@@ -1416,11 +1644,24 @@ async function runCloudMode() {
             filledDetails = Array.from(detailMap.values()).slice(0, 40);
             skipped = Array.from(new Set([...skipped, ...textRes.skipped]));
 
-            const fileRes = await uploadMatchingFiles(page, localDocs);
+            const fileRes = await uploadMatchingFiles(formScope, localDocs);
             uploadedFiles = Array.from(new Set([...uploadedFiles, ...fileRes.uploaded]));
             skipped = Array.from(new Set([...skipped, ...fileRes.unmatched]));
 
-            const snapshotFields = await extractVisibleFormFields(page, step);
+            if (step <= 3 && (textRes.filled.length > 0 || fileRes.uploaded.length > 0)) {
+              await postStepSnapshot(
+                apiBase,
+                secret,
+                job.id,
+                page,
+                `fill_${step}`,
+                step === 1 ? 'Fields filled' : `Step ${step} filled`,
+                `${textRes.filled.length} field${textRes.filled.length === 1 ? '' : 's'}${fileRes.uploaded.length > 0 ? `, ${fileRes.uploaded.length} file${fileRes.uploaded.length === 1 ? '' : 's'}` : ''}`,
+                consoleLogs
+              );
+            }
+
+            const snapshotFields = await extractVisibleFormFields(formScope, step);
             discoveredFields = mergeDiscoveredFields(discoveredFields, snapshotFields);
 
             const stepMissing = snapshotFields
@@ -1441,9 +1682,10 @@ async function runCloudMode() {
               stepMissing.length === 0 &&
               (textRes.filled.length > 0 || fileRes.uploaded.length > 0)
             ) {
-              const nextBtn = await findSafeNextButton(page);
+              const nextBtn = await findSafeNextButton(formScope);
               if (!nextBtn) break;
               console.log(`Advancing safely via "${nextBtn.label}" (step ${step} -> ${step + 1})`);
+              debugNotes.push(`Advanced step ${step} -> ${step + 1} via "${nextBtn.label}".`);
               await postProgress(
                 apiBase,
                 secret,
@@ -1454,15 +1696,18 @@ async function runCloudMode() {
               );
               const prevUrl = page.url();
               try {
+                await nextBtn.locator.scrollIntoViewIfNeeded().catch(() => null);
                 await nextBtn.locator.click({ timeout: 5000 });
                 await page.waitForTimeout(2000);
                 gates = await detectPortalGates(page);
                 if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
-                const afterFields = await extractVisibleFormFields(page, step + 1);
+                const afterFields = await extractVisibleFormFields(formScope, step + 1);
                 if (page.url() === prevUrl && JSON.stringify(afterFields.map((f) => f.k)) === JSON.stringify(snapshotFields.map((f) => f.k))) {
+                  debugNotes.push(`Step ${step} did not advance after clicking "${nextBtn.label}".`);
                   break;
                 }
-              } catch {
+              } catch (stepErr) {
+                debugNotes.push(`Could not click Next button: ${stepErr instanceof Error ? stepErr.message.slice(0, 100) : stepErr}`);
                 break;
               }
             } else {
@@ -1481,14 +1726,14 @@ async function runCloudMode() {
         } catch {
           // keep fallback
         }
-        const hasSubmitOnPage = Boolean(await findSafeSubmitButton(page));
+        const hasSubmitOnPage = Boolean(await findSafeSubmitButton(formScope));
         const formDetected =
           discoveredFields.length >= 2 ||
           uploadedFiles.length > 0 ||
           (discoveredFields.length === 1 && filled.length > 0 && hasSubmitOnPage);
         const noFormMessage = `Opened "${gates.pageTitle || finalHost}" (${finalHost}) — this looks like an info page, not the application form (no form fields found). Open the direct application link and try again.`;
 
-        // Strictly gated user-approved submission path
+        // Strictly gated user-approved submission path with multi-strategy fallbacks
         if (job.mode === 'submit_approved' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
           if (!formDetected) {
             submitErrorReason = noFormMessage;
@@ -1500,33 +1745,23 @@ async function runCloudMode() {
           } else if (filled.length === 0 && uploadedFiles.length === 0) {
             submitErrorReason = 'Stopped before Submit because no matching form fields were filled.';
           } else {
-            const invalidLabels = await page.evaluate(() => {
-              const out = [];
-              const els = document.querySelectorAll('input, select, textarea');
-              for (const el of els) {
-                if (el.disabled || el.type === 'hidden') continue;
-                const rect = el.getBoundingClientRect();
-                if (el.type !== 'file' && (rect.width === 0 || rect.height === 0)) continue;
-                if (typeof el.checkValidity === 'function' && !el.checkValidity()) {
-                  let label = '';
-                  if (el.id) {
-                    const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-                    if (l?.textContent) label = l.textContent;
-                  }
-                  if (!label) label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || 'Required field';
-                  out.push(label.replace(/\s+/g, ' ').trim().slice(0, 60));
-                }
-              }
-              return Array.from(new Set(out)).slice(0, 6);
-            });
+            validationErrors = await extractValidationErrors(formScope);
 
-            if (invalidLabels.length > 0) {
-              submitErrorReason = `Stopped before Submit — invalid or incomplete fields: ${invalidLabels.join(', ')}.`;
+            if (validationErrors.length > 0) {
+              submitErrorReason = `Stopped before Submit — invalid or incomplete fields: ${validationErrors.slice(0, 4).join(', ')}.`;
+              debugNotes.push(`Blocked pre-submit due to ${validationErrors.length} validation error(s).`);
             } else {
-              const submitBtn = await findSafeSubmitButton(page);
-              if (!submitBtn) {
-                submitErrorReason = 'Filled your details, but could not find a clear Submit button to click safely. Review the screenshot and submit manually.';
-              } else {
+              const submitBtn = await findSafeSubmitButton(formScope);
+              const preUrl = page.url();
+              const preFormCount = await formScope
+                .locator('form input:visible, form textarea:visible, form select:visible')
+                .count()
+                .catch(() => 0);
+
+              let clickSucceeded = false;
+
+              if (submitBtn) {
+                submitStrategy = 'scoped_submit_button';
                 await postProgress(
                   apiBase,
                   secret,
@@ -1535,63 +1770,112 @@ async function runCloudMode() {
                   5,
                   `Clicking "${submitBtn.label}" and waiting for confirmation…`
                 );
-                const preUrl = page.url();
-                const preFormCount = await page.locator('form input:visible, form textarea:visible, form select:visible').count();
                 try {
+                  await submitBtn.locator.scrollIntoViewIfNeeded().catch(() => null);
                   await Promise.all([
                     page.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => null),
                     submitBtn.locator.click({ timeout: 6000 }),
                   ]);
                   await page.waitForTimeout(3000);
+                  clickSucceeded = true;
                 } catch (clickErr) {
-                  submitErrorReason = `Could not complete Submit click: ${clickErr instanceof Error ? clickErr.message.slice(0, 120) : 'button blocked'}.`;
-                }
-
-                if (!submitErrorReason) {
-                  const postCheck = await page.evaluate(() => {
-                    const bodyText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
-                    const lower = bodyText.toLowerCase();
-                    const confirmMatch = bodyText.match(
-                      /([^.!?\n]{0,60}(?:thank you|thanks for applying|application (?:has been )?(?:received|submitted|complete)|successfully submitted|submitted successfully|we(?:'ve| have) received your|been sent|submission confirmed|confirmation (?:number|id|code))[^.!?\n]{0,110})/i
+                  debugNotes.push(
+                    `Primary click on "${submitBtn.label}" failed: ${clickErr instanceof Error ? clickErr.message.slice(0, 120) : clickErr}`
+                  );
+                  // Fallback 1: DOM click inside evaluate (handles sticky overlays or slight scroll intercept)
+                  try {
+                    await submitBtn.locator.evaluate((el) => el.click());
+                    await page.waitForTimeout(3000);
+                    submitStrategy = 'dom_click_fallback';
+                    fallbackUsed = fallbackUsed ? `${fallbackUsed}+dom_click` : 'dom_click';
+                    debugNotes.push(`Fallback DOM click succeeded on "${submitBtn.label}".`);
+                    clickSucceeded = true;
+                  } catch (domErr) {
+                    debugNotes.push(
+                      `DOM click fallback failed: ${domErr instanceof Error ? domErr.message.slice(0, 120) : domErr}`
                     );
-                    const hitCaptchaOnSubmit =
-                      /(?:complete|verify|solve|failed).{0,30}(?:captcha|recaptcha|human)/i.test(lower);
-                    const hasValidationError =
-                      /please (?:fill|enter|complete|provide|fix|check).{0,40}(?:required|valid|field|error)/i.test(lower) ||
-                      document.querySelectorAll('[aria-invalid="true"], .error-message:not(:empty)').length > 0;
-                    const visibleFields = Array.from(
-                      document.querySelectorAll('form input, form textarea, form select')
-                    ).filter((el) => {
-                      const r = el.getBoundingClientRect();
-                      return r.width > 0 && r.height > 0 && el.type !== 'hidden';
-                    }).length;
-                    return {
-                      confirmSnippet: confirmMatch ? confirmMatch[1].trim().slice(0, 220) : '',
-                      hitCaptchaOnSubmit,
-                      hasValidationError,
-                      visibleFields,
-                      title: document.title || '',
-                    };
-                  });
-                  const postUrl = page.url();
-                  const urlLooksConfirmed = /thank|confirm|success|submitted|complete|received/i.test(postUrl);
-                  const formCleared = preFormCount >= 2 && postCheck.visibleFields === 0;
-
-                  if (postCheck.confirmSnippet) {
-                    submitted = true;
-                    confirmationText = postCheck.confirmSnippet;
-                  } else if (postCheck.hitCaptchaOnSubmit) {
-                    submitErrorReason = 'The portal requested a verification check (CAPTCHA) on Submit. Vigil never bypasses CAPTCHAs — finish manually on your device.';
-                  } else if (!postCheck.hasValidationError && (urlLooksConfirmed || (postUrl !== preUrl && formCleared) || formCleared)) {
-                    submitted = true;
-                    confirmationText = postCheck.title
-                      ? `Redirected to confirmation page: ${postCheck.title}`
-                      : 'Form submitted — check your email for the receipt.';
-                  } else if (postCheck.hasValidationError) {
-                    submitErrorReason = 'The portal reported validation errors after clicking Submit. Open the screenshot to see which field needs fixing.';
-                  } else {
-                    submitErrorReason = 'Clicked Submit, but could not confirm a receipt message. Open the screenshot and check your email before retrying so you do not submit twice.';
                   }
+                }
+              }
+
+              // Fallback 2: form.requestSubmit() on the active filled form if no button or click failed
+              if (!clickSucceeded) {
+                try {
+                  const requested = await formScope.evaluate(() => {
+                    const activeForm =
+                      document.querySelector('form[data-vigil-active-form="1"]') ||
+                      document.querySelector('form');
+                    if (activeForm && typeof activeForm.requestSubmit === 'function') {
+                      activeForm.requestSubmit();
+                      return true;
+                    }
+                    return false;
+                  });
+                  if (requested) {
+                    await page.waitForTimeout(3200);
+                    submitStrategy = 'form_request_submit';
+                    fallbackUsed = fallbackUsed ? `${fallbackUsed}+request_submit` : 'request_submit';
+                    debugNotes.push('Submitted via form.requestSubmit() fallback.');
+                    clickSucceeded = true;
+                  }
+                } catch (reqErr) {
+                  debugNotes.push(
+                    `form.requestSubmit() fallback failed: ${reqErr instanceof Error ? reqErr.message.slice(0, 120) : reqErr}`
+                  );
+                }
+              }
+
+              if (!clickSucceeded) {
+                submitErrorReason = submitBtn
+                  ? 'Could not trigger the Submit button cleanly (may be blocked by an overlay or script). Open the portal to submit manually.'
+                  : 'Filled your details, but could not find a clear Submit button to click safely. Review the screenshot and submit manually.';
+              } else {
+                const postCheck = await formScope.evaluate(() => {
+                  const bodyText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
+                  const lower = bodyText.toLowerCase();
+                  const confirmMatch = bodyText.match(
+                    /([^.!?\n]{0,60}(?:thank you|thanks for applying|application (?:has been )?(?:received|submitted|complete)|successfully submitted|submitted successfully|we(?:'ve| have) received your|been sent|submission confirmed|confirmation (?:number|id|code))[^.!?\n]{0,110})/i
+                  );
+                  const hitCaptchaOnSubmit =
+                    /(?:complete|verify|solve|failed).{0,30}(?:captcha|recaptcha|human)/i.test(lower);
+                  const hasValidationError =
+                    /please (?:fill|enter|complete|provide|fix|check).{0,40}(?:required|valid|field|error)/i.test(lower) ||
+                    document.querySelectorAll('[aria-invalid="true"], .error-message:not(:empty), .invalid-feedback:not(:empty)').length > 0;
+                  const visibleFields = Array.from(
+                    document.querySelectorAll('form input, form textarea, form select')
+                  ).filter((el) => {
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0 && el.type !== 'hidden';
+                  }).length;
+                  return {
+                    confirmSnippet: confirmMatch ? confirmMatch[1].trim().slice(0, 220) : '',
+                    hitCaptchaOnSubmit,
+                    hasValidationError,
+                    visibleFields,
+                    title: document.title || '',
+                  };
+                });
+                const postUrl = page.url();
+                const urlLooksConfirmed = /thank|confirm|success|submitted|complete|received/i.test(postUrl);
+                const formCleared = preFormCount >= 2 && postCheck.visibleFields === 0;
+
+                if (postCheck.confirmSnippet) {
+                  submitted = true;
+                  confirmationText = postCheck.confirmSnippet;
+                } else if (postCheck.hitCaptchaOnSubmit) {
+                  submitErrorReason = 'The portal requested a verification check (CAPTCHA) on Submit. Vigil never bypasses CAPTCHAs — finish manually on your device.';
+                } else if (!postCheck.hasValidationError && (urlLooksConfirmed || (postUrl !== preUrl && formCleared) || formCleared)) {
+                  submitted = true;
+                  confirmationText = postCheck.title
+                    ? `Redirected to confirmation page: ${postCheck.title}`
+                    : 'Form submitted — check your email for the receipt.';
+                } else if (postCheck.hasValidationError) {
+                  validationErrors = await extractValidationErrors(formScope);
+                  submitErrorReason = validationErrors.length > 0
+                    ? `Portal validation errors after Submit: ${validationErrors.slice(0, 4).join(', ')}.`
+                    : 'The portal reported validation errors after clicking Submit. Open the screenshot to see which field needs fixing.';
+                } else {
+                  submitErrorReason = 'Clicked Submit, but could not confirm a receipt message. Open the screenshot and check your email before retrying so you do not submit twice.';
                 }
               }
             }
@@ -1638,6 +1922,17 @@ async function runCloudMode() {
             ((job.mode === 'fill_and_review' || job.mode === 'submit_approved') &&
               filled.length === 0 &&
               uploadedFiles.length === 0));
+
+        await postStepSnapshot(
+          apiBase,
+          secret,
+          job.id,
+          page,
+          submitted ? 'submitted' : 'final',
+          submitted ? 'Submitted' : needsUserAction ? 'Needs review' : 'Ready to review',
+          submitted ? (confirmationText || 'Confirmation captured') : (submitErrorReason || `${filled.length} filled`),
+          consoleLogs
+        );
 
         let summary = '';
         if (submitted) {
@@ -1700,38 +1995,63 @@ async function runCloudMode() {
           ...(confirmationText ? { confirmationText } : {}),
           summary,
           artifactRunUrl: runUrl,
+          attempts,
+          ...(submitStrategy ? { submitStrategy } : {}),
+          ...(fallbackUsed ? { fallbackUsed } : {}),
+          ...(validationErrors.length > 0 ? { validationErrors } : {}),
+          ...(skipped.length > 0 ? { skippedFields: skipped.slice(0, 25) } : {}),
+          ...(debugNotes.length > 0 ? { debugNotes: debugNotes.slice(0, 20) } : {}),
         };
 
         const reportPath = safeArtifactPath(`${safeId}.json`);
-        fs.writeFileSync(reportPath, JSON.stringify({ jobId: safeId, title: job.title, ...report }, null, 2));
+        fs.writeFileSync(reportPath, JSON.stringify({ jobId: safeId, title: job.title, ...report, consoleLogs }, null, 2));
 
         await postCallback(
           apiBase,
           secret,
           job.id,
           submitted ? 'completed' : needsUserAction ? 'action_needed' : 'ready_for_review',
-          report
+          report,
+          consoleLogs
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unexpected Playwright error.';
+        pushConsole('error', msg);
         console.error(`Job ${safeId} failed:`, msg);
-        await postCallback(apiBase, secret, job.id, 'error', {
-          filledCount: 0,
-          filledFields: [],
-          filledFieldDetails: [],
-          formDetected: false,
-          uploadedFiles: [],
-          manualItems: [],
-          discoveredFields: [],
-          missingRequiredFields: [],
-          stepsVisited: 0,
-          requiresLogin: false,
-          hasCaptcha: false,
-          portalOpen: false,
-          summary: 'Could not open the portal during the scheduled check.',
-          error: msg.slice(0, 260),
-          artifactRunUrl: runUrl,
-        });
+        await postStepSnapshot(
+          apiBase,
+          secret,
+          job.id,
+          page,
+          'error',
+          'Run failed',
+          msg.slice(0, 140),
+          consoleLogs
+        );
+        await postCallback(
+          apiBase,
+          secret,
+          job.id,
+          'error',
+          {
+            filledCount: 0,
+            filledFields: [],
+            filledFieldDetails: [],
+            formDetected: false,
+            uploadedFiles: [],
+            manualItems: [],
+            discoveredFields: [],
+            missingRequiredFields: [],
+            stepsVisited: 0,
+            requiresLogin: false,
+            hasCaptcha: false,
+            portalOpen: false,
+            summary: 'Could not open the portal during the scheduled check.',
+            error: msg.slice(0, 260),
+            artifactRunUrl: runUrl,
+          },
+          consoleLogs
+        );
       } finally {
         cleanupTempDir(tempDocsDir);
         await context.close();

@@ -14,10 +14,11 @@ import {
   Play,
   RotateCcw,
   ScanSearch,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
-import { PREP_STEPS, PROFILE_FIELDS } from '../../constants/vigil';
+import { PREP_STEPS, PROFILE_FIELDS, WRITING_TONE_OPTIONS } from '../../constants/vigil';
 import type {
   AutomationJobSummary,
   AutomationMode,
@@ -25,6 +26,7 @@ import type {
   Opportunity,
   RequirementField,
   VigilState,
+  WritingTone,
 } from '../../types/vigil';
 import {
   daysUntil,
@@ -37,6 +39,8 @@ import {
   resolveProfileForItem,
   uid,
 } from '../../utils/vigil';
+import { aiWriteField, aiWriteLetter } from '../../services/vigilService';
+import { AiWriteButton } from '../ui/AiWriteButton';
 import { ClearableInput } from '../ui/ClearableInput';
 import { CopyButton } from '../ui/CopyButton';
 import { CustomSelect } from '../ui/CustomSelect';
@@ -58,6 +62,7 @@ interface ApplicationSheetProps {
   onScheduleJob: (item: Opportunity, scheduledForIso: string, mode: AutomationMode) => Promise<void>;
   onCancelJob: (jobId: string) => Promise<void>;
   onDispatchJob: (jobId: string) => Promise<void>;
+  onRetryJob?: (jobId: string, mode?: AutomationMode) => Promise<void>;
   onClose: () => void;
   onPrepare: (
     item: Opportunity,
@@ -142,6 +147,7 @@ export function ApplicationSheet({
   onScheduleJob,
   onCancelJob,
   onDispatchJob,
+  onRetryJob,
   onClose,
   onPrepare,
   onUpdateStatement,
@@ -167,10 +173,14 @@ export function ApplicationSheet({
   const [scheduleBusy, setScheduleBusy] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
   const [showLog, setShowLog] = useState(false);
+  const [showDebug, setShowDebug] = useState(false);
   const [showVariants, setShowVariants] = useState(false);
   const [inspectBusy, setInspectBusy] = useState(false);
   const [customEntryKeys, setCustomEntryKeys] = useState<Record<string, boolean>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [aiBusyKey, setAiBusyKey] = useState<string | null>(null);
+  const [showLetterBox, setShowLetterBox] = useState(false);
+  const [letterTone, setLetterTone] = useState<WritingTone>(state.writingTone || 'natural');
 
   useEffect(() => {
     setAnswers({});
@@ -182,10 +192,68 @@ export function ApplicationSheet({
     setScheduleBusy(false);
     setShowSchedule(false);
     setShowLog(false);
+    setShowDebug(false);
     setShowVariants(false);
     setCustomEntryKeys({});
+    setAiBusyKey(null);
+    setShowLetterBox(false);
+    setLetterTone(state.writingTone || 'natural');
     setActiveTab('apply');
-  }, [item?.id]);
+  }, [item?.id, state.writingTone]);
+
+  const handleAiFormField = async (req: RequirementField, currentValue: string) => {
+    if (!item) return;
+    setAiBusyKey(req.k);
+    try {
+      const text = await aiWriteField({
+        state,
+        fieldLabel: req.l,
+        fieldKey: req.k,
+        fieldType: req.t,
+        currentValue,
+        opportunity: {
+          title: item.title,
+          provider: item.provider,
+          category: item.category,
+          fit: item.fit,
+        },
+      });
+      onUpdateFieldAnswer(item.id, req.k, text);
+      onNotify(currentValue.trim() ? 'Answer rewritten.' : 'Answer drafted.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not write answer.');
+    } finally {
+      setAiBusyKey(null);
+    }
+  };
+
+  const handleAiLetter = async (instruction?: string) => {
+    if (!item) return;
+    setShowLetterBox(true);
+    setAiBusyKey('letter');
+    try {
+      const text = await aiWriteLetter({
+        state,
+        opportunity: {
+          title: item.title,
+          provider: item.provider,
+          category: item.category,
+          amount: item.amount,
+          deadline: item.deadline,
+          fit: item.fit,
+        },
+        currentValue: item.pack?.statement || '',
+        instruction,
+        toneOverride: letterTone,
+      });
+      onUpdateStatement(item.id, text);
+      onNotify(item.pack?.statement?.trim() ? 'Letter rewritten.' : 'Letter drafted.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not write letter.');
+    } finally {
+      setAiBusyKey(null);
+    }
+  };
 
   useEffect(() => {
     if (!item) return;
@@ -538,6 +606,23 @@ export function ApplicationSheet({
     const uploadedFiles = job?.report?.uploadedFiles || [];
     const missingRequired = job?.report?.missingRequiredFields || [];
     const manualItems = job?.report?.manualItems || [];
+    const validationErrors = job?.report?.validationErrors || [];
+    const skippedFields = job?.report?.skippedFields || [];
+    const debugNotes = job?.report?.debugNotes || [];
+    const hasDebugDetails =
+      validationErrors.length > 0 ||
+      skippedFields.length > 0 ||
+      debugNotes.length > 0;
+    const metaDebugParts: string[] = [];
+    if (job?.report?.attempts && job.report.attempts > 0) {
+      metaDebugParts.push(`Attempts: ${job.report.attempts}`);
+    }
+    if (job?.report?.submitStrategy) {
+      metaDebugParts.push(`Strategy: ${job.report.submitStrategy.replace(/_/g, ' ')}`);
+    }
+    if (job?.report?.fallbackUsed) {
+      metaDebugParts.push(`Fallback: ${job.report.fallbackUsed.replace(/_/g, ' ')}`);
+    }
 
     return (
       <section className="border-b border-[var(--bd)] pb-[18px]">
@@ -580,6 +665,25 @@ export function ApplicationSheet({
         {status === 'error' && job?.report?.error && (
           <p className="m-0 mt-[8px] text-[12.5px] leading-[1.45] text-[var(--rd)] [overflow-wrap:anywhere]">
             {job.report.error}
+          </p>
+        )}
+
+        {validationErrors.length > 0 && (
+          <div className="mt-[8px] flex flex-col gap-[3px] text-[12.5px] leading-[1.45] text-[var(--warn-tx)]">
+            <span className="font-semibold">
+              Form validation flagged {validationErrors.length} item{validationErrors.length === 1 ? '' : 's'}:
+            </span>
+            {validationErrors.slice(0, 4).map((errText, idx) => (
+              <span key={`${errText}-${idx}`} className="[overflow-wrap:anywhere]">
+                • {errText}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {metaDebugParts.length > 0 && (
+          <p className="tabular-nums m-0 mt-[8px] text-[11.5px] text-[var(--mu)]">
+            {metaDebugParts.join(' · ')}
           </p>
         )}
 
@@ -650,6 +754,25 @@ export function ApplicationSheet({
               </a>
             )}
 
+            {job && (status === 'error' || status === 'action_needed') && onRetryJob && (
+              <button
+                type="button"
+                disabled={scheduleBusy}
+                onClick={async () => {
+                  setScheduleBusy(true);
+                  try {
+                    await onRetryJob(job.id, job.mode);
+                  } finally {
+                    setScheduleBusy(false);
+                  }
+                }}
+                className="vigil-press inline-flex h-[32px] cursor-pointer items-center gap-[5px] rounded-full border border-[var(--pr)]/40 bg-[var(--pl)] px-[12px] text-[12px] font-semibold text-[var(--pr)] hover:opacity-90 disabled:opacity-50"
+              >
+                <RotateCcw className="h-[11px] w-[11px]" />
+                Retry
+              </button>
+            )}
+
             {progressLog.length > 0 && (
               <button
                 type="button"
@@ -657,6 +780,18 @@ export function ApplicationSheet({
                 className="cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--mu)] hover:text-[var(--tx)]"
               >
                 {showLog ? 'Hide log' : `Activity (${progressLog.length})`}
+              </button>
+            )}
+
+            {hasDebugDetails && (
+              <button
+                type="button"
+                onClick={() => setShowDebug((v) => !v)}
+                className={`cursor-pointer border-0 bg-transparent p-0 text-[12.5px] font-medium ${
+                  showDebug ? 'text-[var(--pr)]' : 'text-[var(--mu)] hover:text-[var(--tx)]'
+                }`}
+              >
+                {showDebug ? 'Hide debug' : 'Debug'}
               </button>
             )}
 
@@ -762,6 +897,42 @@ export function ApplicationSheet({
                 </span>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* Collapsible Debug Diagnostics */}
+        {showDebug && hasDebugDetails && (
+          <div className="mt-[12px] flex flex-col gap-[10px] border-t border-[var(--bd)] pt-[10px] text-[12px] leading-[1.45]">
+            {validationErrors.length > 0 && (
+              <div>
+                <div className="mb-[3px] font-semibold text-[var(--warn-tx)]">Validation errors</div>
+                <div className="flex flex-col gap-[2px] text-[var(--tx)]">
+                  {validationErrors.map((msg, idx) => (
+                    <span key={`ve-${idx}`} className="[overflow-wrap:anywhere]">• {msg}</span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {skippedFields.length > 0 && (
+              <div>
+                <div className="mb-[3px] font-semibold text-[var(--mu)]">Skipped fields</div>
+                <div className="flex flex-col gap-[2px] text-[var(--tx)]">
+                  {skippedFields.map((msg, idx) => (
+                    <span key={`sf-${idx}`} className="[overflow-wrap:anywhere]">• {msg}</span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {debugNotes.length > 0 && (
+              <div>
+                <div className="mb-[3px] font-semibold text-[var(--mu)]">Runner notes</div>
+                <div className="flex flex-col gap-[2px] text-[var(--mu)]">
+                  {debugNotes.map((msg, idx) => (
+                    <span key={`dn-${idx}`} className="[overflow-wrap:anywhere]">• {msg}</span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1100,8 +1271,96 @@ export function ApplicationSheet({
                       Redraft
                     </button>
                   )}
+                  <button
+                    type="button"
+                    disabled={aiBusyKey === 'letter'}
+                    onClick={() => {
+                      if (showLetterBox) {
+                        setShowLetterBox(false);
+                      } else if (pack.statement?.trim()) {
+                        setShowLetterBox(true);
+                      } else {
+                        void handleAiLetter();
+                      }
+                    }}
+                    className={`inline-flex cursor-pointer items-center gap-[4px] border-0 bg-transparent p-0 text-[12.5px] font-medium disabled:opacity-55 ${
+                      showLetterBox ? 'text-[var(--pr)]' : 'text-[var(--mu)] hover:text-[var(--tx)]'
+                    }`}
+                  >
+                    {aiBusyKey === 'letter' ? (
+                      <Loader2 className="h-[12px] w-[12px] animate-spin text-[var(--pr)]" />
+                    ) : (
+                      <Sparkles className="h-[12px] w-[12px]" />
+                    )}
+                    Letter
+                  </button>
                 </div>
               </div>
+
+              {showLetterBox && (
+                <div className="anim-panel-in mb-[16px] border-y border-[var(--bd)] py-[14px]">
+                  <div className="mb-[8px] flex items-center justify-between gap-[8px]">
+                    <span className="text-[12.5px] font-medium text-[var(--tx)]">
+                      Cover / motivation letter
+                    </span>
+                    <div className="flex shrink-0 items-center gap-[8px]">
+                      <AiWriteButton
+                        hasValue={Boolean(pack.statement?.trim())}
+                        busy={aiBusyKey === 'letter'}
+                        onClick={() => void handleAiLetter()}
+                      />
+                      {pack.statement?.trim() && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={aiBusyKey === 'letter'}
+                            onClick={() => void handleAiLetter('Make this tighter and shorter, around 150 words.')}
+                            className="cursor-pointer border-0 bg-transparent p-0 text-[12px] font-medium text-[var(--mu)] hover:text-[var(--pr)] disabled:opacity-50"
+                          >
+                            Shorter
+                          </button>
+                          <CopyButton value={pack.statement} onError={handleCopyError} />
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowLetterBox(false)}
+                        className="cursor-pointer border-0 bg-transparent p-0 text-[12px] font-medium text-[var(--mu)] hover:text-[var(--tx)]"
+                      >
+                        Hide
+                      </button>
+                    </div>
+                  </div>
+                  <div className="no-scrollbar mb-[10px] flex gap-[6px] overflow-x-auto pb-[2px]">
+                    {WRITING_TONE_OPTIONS.map((opt) => {
+                      const active = letterTone === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => setLetterTone(opt.key)}
+                          title={opt.description}
+                          className={`min-h-[28px] shrink-0 cursor-pointer whitespace-nowrap rounded-full border px-[10px] text-[11.5px] font-medium transition-colors ${
+                            active
+                              ? 'border-[var(--pr)]/40 bg-[var(--pl)] font-semibold text-[var(--pr)]'
+                              : 'border-[var(--bd)] bg-[var(--s)] text-[var(--mu)] hover:text-[var(--tx)]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <ClearableInput
+                    multiline
+                    minHeight={160}
+                    value={pack.statement || ''}
+                    placeholder="Drafting your tailored letter…"
+                    ariaLabel="Cover letter"
+                    onChange={(val) => onUpdateStatement(item.id, val)}
+                  />
+                </div>
+              )}
 
               {formFields.length === 0 ? (
                 <div className="flex items-center justify-between gap-[12px] border-y border-[var(--bd)] py-[16px]">
@@ -1136,9 +1395,24 @@ export function ApplicationSheet({
                             {req.l}
                             {req.required && <span className="ml-[3px] text-[var(--rd)]">*</span>}
                           </label>
-                          {req.t !== 'file' && resolved.value && (
-                            <CopyButton value={resolved.value} onError={handleCopyError} />
-                          )}
+                          <div className="flex shrink-0 items-center gap-[6px]">
+                            {(req.t === 'textarea' ||
+                              (req.t === 'text' &&
+                                !/\b(full[\s_-]?name|first[\s_-]?name|last[\s_-]?name|surname|middle[\s_-]?name|city|state|country|nationality|zip|postal|gpa|grade|grad|year|date|school|university|student[\s_-]?id|passport|phone)\b/i.test(
+                                  `${req.k} ${req.l}`
+                                ) &&
+                                req.k !== 'name')) && (
+                              <AiWriteButton
+                                hasValue={Boolean(resolved.value)}
+                                busy={aiBusyKey === req.k}
+                                disabled={aiBusyKey !== null && aiBusyKey !== req.k}
+                                onClick={() => void handleAiFormField(req, resolved.value)}
+                              />
+                            )}
+                            {req.t !== 'file' && resolved.value && (
+                              <CopyButton value={resolved.value} onError={handleCopyError} />
+                            )}
+                          </div>
                         </div>
 
                         {req.t === 'file' ? (
@@ -1249,13 +1523,13 @@ export function ApplicationSheet({
                 onError={handleCopyError}
                 label="Copy all answers"
                 copiedLabel="Copied"
-                className="vigil-press h-[40px] w-full cursor-pointer rounded-[9px] border border-[var(--bd)] bg-[var(--s2)] text-[13px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
+                className="vigil-press h-[40px] w-full cursor-pointer rounded-full border border-[var(--bd)] bg-[var(--s2)] text-[13px] font-semibold text-[var(--tx)] hover:border-[var(--bd-strong)]"
               />
             )}
             <button
               type="button"
               onClick={handleDownloadPack}
-              className="vigil-press inline-flex h-[40px] w-full cursor-pointer items-center justify-center gap-[6px] rounded-[9px] border border-[var(--bd)] bg-transparent text-[13px] font-medium text-[var(--mu)] hover:text-[var(--tx)]"
+              className="vigil-press inline-flex h-[40px] w-full cursor-pointer items-center justify-center gap-[6px] rounded-full border border-[var(--bd)] bg-transparent text-[13px] font-medium text-[var(--mu)] hover:text-[var(--tx)]"
             >
               <Download className="h-[14px] w-[14px]" />
               Export JSON
@@ -1278,7 +1552,7 @@ export function ApplicationSheet({
         <button
           type="button"
           onClick={() => onCancelGenerate(item.id)}
-          className="vigil-press h-[42px] w-full cursor-pointer rounded-[9px] border border-[var(--bd)] bg-transparent text-[13.5px] font-semibold text-[var(--tx)] hover:text-[var(--rd)]"
+          className="vigil-press h-[42px] w-full cursor-pointer rounded-full border border-[var(--bd)] bg-transparent text-[13.5px] font-semibold text-[var(--tx)] hover:text-[var(--rd)]"
         >
           Cancel
         </button>
@@ -1291,14 +1565,14 @@ export function ApplicationSheet({
           <button
             type="button"
             onClick={handleClose}
-            className="vigil-press h-[42px] cursor-pointer rounded-[9px] border border-[var(--bd)] bg-transparent px-[16px] text-[13.5px] font-medium text-[var(--tx)] hover:bg-[var(--s2)]"
+            className="vigil-press h-[42px] cursor-pointer rounded-full border border-[var(--bd)] bg-transparent px-[16px] text-[13.5px] font-medium text-[var(--tx)] hover:bg-[var(--s2)]"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={handlePrepareSubmit}
-            className="vigil-press h-[42px] flex-1 cursor-pointer rounded-[9px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] hover:opacity-90"
+            className="vigil-press h-[42px] flex-1 cursor-pointer rounded-full border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] hover:opacity-90"
           >
             Continue
           </button>
@@ -1313,14 +1587,14 @@ export function ApplicationSheet({
             type="button"
             onClick={() => onRemove(item.id)}
             aria-label="Remove opportunity"
-            className="vigil-press flex h-[42px] w-[42px] cursor-pointer items-center justify-center rounded-[9px] border border-[var(--bd)] bg-transparent text-[var(--mu)] hover:text-[var(--rd)]"
+            className="vigil-press flex h-[42px] w-[42px] cursor-pointer items-center justify-center rounded-full border border-[var(--bd)] bg-transparent text-[var(--mu)] hover:text-[var(--rd)]"
           >
             <Trash2 className="h-[16px] w-[16px]" />
           </button>
           <button
             type="button"
             onClick={() => onRestore(item.id)}
-            className="vigil-press h-[42px] flex-1 cursor-pointer rounded-[9px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] hover:opacity-90"
+            className="vigil-press h-[42px] flex-1 cursor-pointer rounded-full border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] hover:opacity-90"
           >
             Restore
           </button>
@@ -1352,7 +1626,7 @@ export function ApplicationSheet({
         <button
           type="button"
           onClick={() => onMarkSubmitted(item.id)}
-          className="vigil-press h-[42px] cursor-pointer rounded-[9px] border border-[var(--bd)] bg-transparent px-[14px] text-[13px] font-medium text-[var(--tx)] whitespace-nowrap hover:bg-[var(--s2)]"
+          className="vigil-press h-[42px] cursor-pointer rounded-full border border-[var(--bd)] bg-transparent px-[14px] text-[13px] font-medium text-[var(--tx)] whitespace-nowrap hover:bg-[var(--s2)]"
         >
           Mark submitted
         </button>
@@ -1360,7 +1634,7 @@ export function ApplicationSheet({
           type="button"
           disabled={scheduleBusy || status === 'running'}
           onClick={triggerSubmit}
-          className="vigil-press inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-[9px] border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-90 disabled:opacity-50"
+          className="vigil-press inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-full border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-90 disabled:opacity-50"
         >
           {status === 'running' ? (
             <>
@@ -1388,7 +1662,7 @@ export function ApplicationSheet({
       }`}
     >
       <div
-        className={`flex max-h-[92vh] w-full max-w-[540px] flex-col rounded-t-[18px] border border-[var(--bd)] bg-[var(--s)] lg:h-full lg:max-h-full lg:w-[500px] lg:max-w-[92vw] lg:rounded-none lg:border-y-0 lg:border-r-0 ${
+        className={`flex max-h-[92vh] w-full max-w-[540px] flex-col rounded-t-[28px] border border-[var(--bd)] bg-[var(--s)] lg:h-full lg:max-h-full lg:w-[500px] lg:max-w-[92vw] lg:rounded-none lg:rounded-l-[26px] lg:border-y-0 lg:border-r-0 ${
           closing ? 'anim-sheet-down' : 'anim-sheet-up'
         }`}
         style={{ boxShadow: 'var(--sh-menu)' }}

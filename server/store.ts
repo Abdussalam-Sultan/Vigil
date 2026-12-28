@@ -29,12 +29,19 @@ export interface DiscoveryScheduleConfig {
   cadence: 'hourly' | 'every_3h' | 'every_6h' | 'daily' | 'weekdays' | 'weekly';
   time: string;
   kinds: string[];
+  domains?: string[];
   level: string;
   dest: string[];
+  workMode?: 'any' | 'remote' | 'hybrid' | 'onsite';
+  fundingPref?: 'any' | 'paid' | 'fully_funded' | 'stipend';
   q: string;
+  excludeKeywords?: string;
+  strictMatch?: boolean;
+  officialOnly?: boolean;
   minMatch: number;
   autoApplyOnDiscover?: boolean;
   autoApplyMode?: 'fill_and_review' | 'submit_approved';
+  autoApplyMaxPerRun?: number;
   profileSummary: {
     name?: string;
     email?: string;
@@ -55,10 +62,19 @@ export interface DiscoveryScheduleConfig {
     portfolio?: string;
     skills?: string;
     interests?: string;
+    experience?: string;
     careerGoals?: string;
     financialNeed?: string;
     availability?: string;
     bio?: string;
+  };
+  vaultSummary?: {
+    extra?: Array<{ l: string; v: string }>;
+    essays?: Array<{ title: string; body: string; isSample?: boolean }>;
+    referees?: Array<{ name: string; role: string; email: string; relation: string }>;
+    awards?: Array<{ title: string; issuer: string; year: string; note: string }>;
+    writingTone?: 'natural' | 'warm' | 'concise' | 'confident' | 'academic';
+    writingStyleNote?: string;
   };
   customSources: Array<{ id: string; name: string; url: string; enabled: boolean }>;
   lastRunAt?: string;
@@ -169,11 +185,34 @@ export interface AutomationJobReport {
   summary: string;
   artifactRunUrl?: string;
   error?: string;
+  attempts?: number;
+  submitStrategy?: string;
+  fallbackUsed?: string;
+  validationErrors?: string[];
+  skippedFields?: string[];
+  debugNotes?: string[];
 }
 
 export interface AutomationJobProgressLogEntry {
   at: string;
   message: string;
+}
+
+export interface AutomationConsoleEntry {
+  at: string;
+  level: 'log' | 'info' | 'warn' | 'error';
+  text: string;
+}
+
+export interface AutomationStepArtifact {
+  id: string;
+  step: string;
+  title: string;
+  at: string;
+  screenshotId?: string;
+  mimeType?: string;
+  url?: string;
+  note?: string;
 }
 
 export interface AutomationJobProgress {
@@ -201,6 +240,8 @@ export interface AutomationJob {
   actionsUrl?: string;
   notified?: boolean;
   progress?: AutomationJobProgress;
+  stepArtifacts?: AutomationStepArtifact[];
+  consoleLogs?: AutomationConsoleEntry[];
   payload: {
     profile: Record<string, string | undefined>;
     extra: Array<{ label: string; value: string }>;
@@ -249,7 +290,7 @@ export interface PersistedDiscoveryStore {
 const DEFAULT_STORE: PersistedDiscoveryStore = {
   config: {
     enabled: false,
-    cadence: 'daily',
+    cadence: 'every_6h',
     time: '08:00',
     kinds: [
       'Scholarships',
@@ -258,14 +299,26 @@ const DEFAULT_STORE: PersistedDiscoveryStore = {
       'Fellowships',
       'Grants',
       'Competitions',
+      'Hackathons',
+      'Open-source stipends',
+      'Apprenticeships',
+      'Startup programs',
       'Graduate programmes',
       'Entry-level jobs',
       'Research opportunities',
     ],
+    domains: [],
     level: 'Undergraduate',
     dest: ['Nigeria', 'UK', 'Europe', 'USA/Canada', 'Anywhere'],
+    workMode: 'any',
+    fundingPref: 'any',
     q: '',
+    excludeKeywords: '',
+    strictMatch: true,
+    officialOnly: false,
     minMatch: 65,
+    autoApplyMode: 'fill_and_review',
+    autoApplyMaxPerRun: 3,
     profileSummary: {},
     customSources: [],
   },

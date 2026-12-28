@@ -10,8 +10,11 @@ import {
   createScheduledJob,
   dispatchGitHubWorkflow,
   getAutomationConfig,
+  getJobScreenshotFile,
   listAutomationJobs,
   recordJobCallback,
+  retryAutomationJob,
+  saveJobStepArtifact,
   verifyAutomationBearer,
 } from './server/automation.ts';
 import {
@@ -44,6 +47,13 @@ import { validateSafePublicUrl } from './server/fetcher.ts';
 import { startDiscoveryScheduler } from './server/scheduler.ts';
 import { CURATED_OFFICIAL_SOURCES } from './server/sources.ts';
 import { readStore, writeStore, type ServerOpportunity } from './server/store.ts';
+import { parseProfileDocument } from './server/profileParser.ts';
+import {
+  normalizeWritingTone,
+  rewriteWholeProfile,
+  writeCoverLetter,
+  writeOrRewriteField,
+} from './server/writer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -74,8 +84,10 @@ function getClientKey(req: Request, scope: string): string {
 async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
-  // Allow larger base64 payloads strictly on document uploads while keeping other routes lean
+  // Allow larger base64 payloads strictly on document uploads, CV parsing, and step screenshots
   app.use('/api/documents', express.json({ limit: '12mb' }));
+  app.use('/api/profile/parse-document', express.json({ limit: '12mb' }));
+  app.use('/api/automation/step', express.json({ limit: '6mb' }));
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -149,6 +161,89 @@ async function createServer() {
           }))
       : store.config.customSources;
 
+    const allowedWorkModes = ['any', 'remote', 'hybrid', 'onsite'];
+    const workMode =
+      typeof body.workMode === 'string' && allowedWorkModes.includes(body.workMode)
+        ? (body.workMode as 'any' | 'remote' | 'hybrid' | 'onsite')
+        : store.config.workMode || 'any';
+
+    const allowedFundingPrefs = ['any', 'paid', 'fully_funded', 'stipend'];
+    const fundingPref =
+      typeof body.fundingPref === 'string' && allowedFundingPrefs.includes(body.fundingPref)
+        ? (body.fundingPref as 'any' | 'paid' | 'fully_funded' | 'stipend')
+        : store.config.fundingPref || 'any';
+
+    const domains = Array.isArray(body.domains)
+      ? body.domains.map((d) => String(d).trim().slice(0, 60)).filter(Boolean).slice(0, 15)
+      : store.config.domains || [];
+
+    const autoApplyMaxPerRun =
+      typeof body.autoApplyMaxPerRun === 'number' && Number.isFinite(body.autoApplyMaxPerRun)
+        ? Math.max(1, Math.min(5, Math.round(body.autoApplyMaxPerRun)))
+        : store.config.autoApplyMaxPerRun || 3;
+
+    const SECRET_LABEL_RE = /\b(password|passcode|pin\b|secret|token|api[\s_-]?key|cvv|card\s*number|private\s*key)\b/i;
+    const rawVault =
+      body.vaultSummary && typeof body.vaultSummary === 'object'
+        ? (body.vaultSummary as Record<string, unknown>)
+        : null;
+    const vaultSummary = rawVault
+      ? {
+          extra: Array.isArray(rawVault.extra)
+            ? rawVault.extra
+                .map((item) => {
+                  const row = item as { l?: unknown; v?: unknown };
+                  return {
+                    l: String(row?.l || '').trim().slice(0, 100),
+                    v: String(row?.v || '').trim().slice(0, 400),
+                  };
+                })
+                .filter((row) => row.l && row.v && !SECRET_LABEL_RE.test(row.l))
+                .slice(0, 25)
+            : store.config.vaultSummary?.extra || [],
+          essays: Array.isArray(rawVault.essays)
+            ? rawVault.essays
+                .map((item) => {
+                  const row = item as { title?: unknown; body?: unknown };
+                  return {
+                    title: String(row?.title || '').trim().slice(0, 120),
+                    body: String(row?.body || '').trim().slice(0, 2500),
+                  };
+                })
+                .filter((row) => row.title || row.body)
+                .slice(0, 12)
+            : store.config.vaultSummary?.essays || [],
+          referees: Array.isArray(rawVault.referees)
+            ? rawVault.referees
+                .map((item) => {
+                  const row = item as { name?: unknown; role?: unknown; email?: unknown; relation?: unknown };
+                  return {
+                    name: String(row?.name || '').trim().slice(0, 100),
+                    role: String(row?.role || '').trim().slice(0, 120),
+                    email: String(row?.email || '').trim().slice(0, 160),
+                    relation: String(row?.relation || '').trim().slice(0, 120),
+                  };
+                })
+                .filter((row) => row.name || row.email)
+                .slice(0, 8)
+            : store.config.vaultSummary?.referees || [],
+          awards: Array.isArray(rawVault.awards)
+            ? rawVault.awards
+                .map((item) => {
+                  const row = item as { title?: unknown; issuer?: unknown; year?: unknown; note?: unknown };
+                  return {
+                    title: String(row?.title || '').trim().slice(0, 120),
+                    issuer: String(row?.issuer || '').trim().slice(0, 120),
+                    year: String(row?.year || '').trim().slice(0, 20),
+                    note: String(row?.note || '').trim().slice(0, 300),
+                  };
+                })
+                .filter((row) => row.title)
+                .slice(0, 12)
+            : store.config.vaultSummary?.awards || [],
+        }
+      : store.config.vaultSummary;
+
     const rawSummary =
       body.profileSummary && typeof body.profileSummary === 'object'
         ? (body.profileSummary as Record<string, unknown>)
@@ -174,6 +269,7 @@ async function createServer() {
           portfolio: String(rawSummary.portfolio || '').slice(0, 240),
           skills: String(rawSummary.skills || '').slice(0, 300),
           interests: String(rawSummary.interests || '').slice(0, 300),
+          experience: String(rawSummary.experience || '').slice(0, 800),
           careerGoals: String(rawSummary.careerGoals || '').slice(0, 400),
           financialNeed: String(rawSummary.financialNeed || '').slice(0, 80),
           availability: String(rawSummary.availability || '').slice(0, 80),
@@ -197,11 +293,28 @@ async function createServer() {
           ? body.autoApplyOnDiscover
           : Boolean(store.config.autoApplyOnDiscover),
       autoApplyMode,
+      autoApplyMaxPerRun,
       kinds,
+      domains,
       level: typeof body.level === 'string' ? body.level.slice(0, 40) : store.config.level,
       dest,
+      workMode,
+      fundingPref,
       q: typeof body.q === 'string' ? body.q.slice(0, 500) : store.config.q,
+      excludeKeywords:
+        typeof body.excludeKeywords === 'string'
+          ? body.excludeKeywords.slice(0, 400)
+          : store.config.excludeKeywords || '',
+      strictMatch:
+        typeof body.strictMatch === 'boolean'
+          ? body.strictMatch
+          : store.config.strictMatch !== false,
+      officialOnly:
+        typeof body.officialOnly === 'boolean'
+          ? body.officialOnly
+          : Boolean(store.config.officialOnly),
       profileSummary,
+      vaultSummary,
       customSources,
     };
 
@@ -231,17 +344,43 @@ async function createServer() {
           : 'manual';
 
       const savedCfg = readStore().config;
+      const allowedWorkModes = ['any', 'remote', 'hybrid', 'onsite'];
+      const allowedFundingPrefs = ['any', 'paid', 'fully_funded', 'stipend'];
       const result = await runDiscoveryScan({
         kinds:
           Array.isArray(body.kinds) && body.kinds.length > 0
             ? body.kinds.map((k) => String(k)).slice(0, 16)
             : savedCfg.kinds,
+        domains:
+          Array.isArray(body.domains)
+            ? body.domains.map((d) => String(d).trim().slice(0, 60)).filter(Boolean).slice(0, 15)
+            : savedCfg.domains || [],
         level: String(body.level || savedCfg.level || 'Undergraduate').slice(0, 40),
         dest:
           Array.isArray(body.dest) && body.dest.length > 0
             ? body.dest.map((d) => String(d)).slice(0, 12)
             : savedCfg.dest,
+        workMode:
+          typeof body.workMode === 'string' && allowedWorkModes.includes(body.workMode)
+            ? (body.workMode as 'any' | 'remote' | 'hybrid' | 'onsite')
+            : savedCfg.workMode || 'any',
+        fundingPref:
+          typeof body.fundingPref === 'string' && allowedFundingPrefs.includes(body.fundingPref)
+            ? (body.fundingPref as 'any' | 'paid' | 'fully_funded' | 'stipend')
+            : savedCfg.fundingPref || 'any',
         q: String(body.q ?? savedCfg.q ?? '').slice(0, 500),
+        excludeKeywords:
+          typeof body.excludeKeywords === 'string'
+            ? body.excludeKeywords.slice(0, 400)
+            : savedCfg.excludeKeywords || '',
+        strictMatch:
+          typeof body.strictMatch === 'boolean'
+            ? body.strictMatch
+            : savedCfg.strictMatch !== false,
+        officialOnly:
+          typeof body.officialOnly === 'boolean'
+            ? body.officialOnly
+            : Boolean(savedCfg.officialOnly),
         minMatch: Math.max(
           0,
           Math.min(95, Number(body.minMatch) || savedCfg.minMatch || 60)
@@ -251,17 +390,18 @@ async function createServer() {
           country: String(profile.country || savedCfg.profileSummary?.country || '').slice(0, 80),
           city: String(profile.city || savedCfg.profileSummary?.city || '').slice(0, 80),
           nationality: String(profile.nationality || savedCfg.profileSummary?.nationality || '').slice(0, 80),
-          languages: String(profile.languages || '').slice(0, 120),
+          languages: String(profile.languages || savedCfg.profileSummary?.languages || '').slice(0, 120),
           school: String(profile.school || savedCfg.profileSummary?.school || '').slice(0, 120),
           course: String(profile.course || savedCfg.profileSummary?.course || '').slice(0, 120),
           gpa: String(profile.gpa || savedCfg.profileSummary?.gpa || '').slice(0, 60),
           gradYear: String(profile.gradYear || savedCfg.profileSummary?.gradYear || '').slice(0, 20),
-          testScores: String(profile.testScores || '').slice(0, 120),
+          testScores: String(profile.testScores || savedCfg.profileSummary?.testScores || '').slice(0, 120),
           skills: String(profile.skills || savedCfg.profileSummary?.skills || '').slice(0, 300),
           interests: String(profile.interests || savedCfg.profileSummary?.interests || '').slice(0, 300),
+          experience: String(profile.experience || savedCfg.profileSummary?.experience || '').slice(0, 800),
           careerGoals: String(profile.careerGoals || savedCfg.profileSummary?.careerGoals || '').slice(0, 400),
-          financialNeed: String(profile.financialNeed || '').slice(0, 80),
-          availability: String(profile.availability || '').slice(0, 80),
+          financialNeed: String(profile.financialNeed || savedCfg.profileSummary?.financialNeed || '').slice(0, 80),
+          availability: String(profile.availability || savedCfg.profileSummary?.availability || '').slice(0, 80),
           bio: String(profile.bio || savedCfg.profileSummary?.bio || '').slice(0, 800),
         },
         sources: Array.isArray(body.sources)
@@ -292,7 +432,11 @@ async function createServer() {
 
         const latestCfg = readStore().config;
         if (latestCfg.autoApplyOnDiscover) {
-          const autoRes = await autoQueueDiscoveredOpportunities(result.items, latestCfg);
+          const autoRes = await autoQueueDiscoveredOpportunities(
+            result.items,
+            latestCfg,
+            latestCfg.autoApplyMaxPerRun
+          );
           autoQueued = autoRes.queued;
         }
       }
@@ -412,6 +556,43 @@ async function createServer() {
     res.json({ ok: true });
   });
 
+  // --- CV / Transcript Auto-Fill Parser (server-side Gemini multimodal) ---
+  app.post('/api/profile/parse-document', async (req: Request, res: Response) => {
+    if (!checkRateLimit(getClientKey(req, 'profile-parse'), 10, 60_000)) {
+      res.status(429).json({
+        error: 'Too many document scans in a short time. Please wait a minute.',
+        code: 'RATE_LIMIT',
+      });
+      return;
+    }
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await parseProfileDocument({
+        filename: typeof body.filename === 'string' ? body.filename : 'document',
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
+        contentBase64: typeof body.contentBase64 === 'string' ? body.contentBase64 : undefined,
+        textContent: typeof body.textContent === 'string' ? body.textContent : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      const statusCode =
+        err && typeof err === 'object' && 'statusCode' in err && typeof (err as { statusCode?: unknown }).statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : null;
+      if (statusCode && statusCode >= 400 && statusCode < 500) {
+        res.status(statusCode).json({
+          error: err instanceof Error ? err.message : 'Could not read that document.',
+        });
+        return;
+      }
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({
+        error: formatted.message,
+        code: formatted.code,
+      });
+    }
+  });
+
   app.post('/api/applications/prepare', async (req: Request, res: Response) => {
     if (!checkRateLimit(getClientKey(req, 'prepare'), 8, 60_000)) {
       res.status(429).json({
@@ -436,9 +617,118 @@ async function createServer() {
         referees: Array.isArray(body.referees) ? body.referees.slice(0, 10) : [],
         awards: Array.isArray(body.awards) ? body.awards.slice(0, 15) : [],
         docs: Array.isArray(body.docs) ? body.docs.slice(0, 20) : [],
+        tone: normalizeWritingTone(body.tone),
+        styleNote: typeof body.styleNote === 'string' ? body.styleNote.slice(0, 300) : undefined,
       });
 
       res.json(pack);
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({
+        error: formatted.message,
+        code: formatted.code,
+      });
+    }
+  });
+
+  // --- Human-sounding AI writing & rewriting (field, cover letter, whole profile) ---
+  app.post('/api/ai/write', async (req: Request, res: Response) => {
+    if (!checkRateLimit(getClientKey(req, 'ai-write'), 18, 60_000)) {
+      res.status(429).json({
+        error: 'Too many rewrite requests at once. Please wait a moment.',
+        code: 'RATE_LIMIT',
+      });
+      return;
+    }
+
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const mode = typeof body.mode === 'string' ? body.mode.trim() : 'field';
+      const profile = body.profile || {};
+      const extra = Array.isArray(body.extra) ? body.extra.slice(0, 30) : [];
+      const essays = Array.isArray(body.essays) ? body.essays.slice(0, 10) : [];
+      const awards = Array.isArray(body.awards) ? body.awards.slice(0, 15) : [];
+      const instruction = typeof body.instruction === 'string' ? body.instruction.slice(0, 300) : '';
+      const tone = normalizeWritingTone(body.tone);
+      const styleNote = typeof body.styleNote === 'string' ? body.styleNote.slice(0, 300) : undefined;
+
+      if (mode === 'profile') {
+        const result = await rewriteWholeProfile({
+          profile,
+          extra: extra as Array<{ id?: string; l?: string; v?: string }>,
+          essays: essays as Array<{ title?: string; body?: string; isSample?: boolean }>,
+          awards: awards as Array<{ title?: string; issuer?: string; year?: string; note?: string }>,
+          instruction,
+          tone,
+          styleNote,
+        });
+        res.json(result);
+        return;
+      }
+
+      if (mode === 'letter') {
+        const rawOpp =
+          body.opportunity && typeof body.opportunity === 'object'
+            ? (body.opportunity as Record<string, unknown>)
+            : null;
+        if (!rawOpp || typeof rawOpp.title !== 'string' || !rawOpp.title.trim()) {
+          res.status(400).json({ error: 'Opportunity details are required to write a letter.' });
+          return;
+        }
+        const text = await writeCoverLetter({
+          opportunity: {
+            title: String(rawOpp.title).slice(0, 200),
+            provider: String(rawOpp.provider || '').slice(0, 160),
+            category: typeof rawOpp.category === 'string' ? rawOpp.category.slice(0, 60) : undefined,
+            amount: typeof rawOpp.amount === 'string' ? rawOpp.amount.slice(0, 100) : undefined,
+            deadline: typeof rawOpp.deadline === 'string' ? rawOpp.deadline.slice(0, 60) : undefined,
+            fit: Array.isArray(rawOpp.fit) ? rawOpp.fit.map((s) => String(s).slice(0, 200)).slice(0, 6) : undefined,
+          },
+          currentLetter: typeof body.currentValue === 'string' ? body.currentValue.slice(0, 6000) : undefined,
+          instruction,
+          tone,
+          styleNote,
+          profile,
+          extra: extra as Array<{ l?: string; label?: string; v?: string; value?: string }>,
+          essays: essays as Array<{ title?: string; body?: string; isSample?: boolean }>,
+          awards: awards as Array<{ title?: string; issuer?: string; year?: string; note?: string }>,
+        });
+        res.json({ text });
+        return;
+      }
+
+      const fieldLabel = typeof body.fieldLabel === 'string' ? body.fieldLabel.trim().slice(0, 140) : '';
+      if (!fieldLabel) {
+        res.status(400).json({ error: 'Field label is required.' });
+        return;
+      }
+      const rawOpp =
+        body.opportunity && typeof body.opportunity === 'object'
+          ? (body.opportunity as Record<string, unknown>)
+          : undefined;
+
+      const text = await writeOrRewriteField({
+        fieldLabel,
+        fieldKey: typeof body.fieldKey === 'string' ? body.fieldKey.slice(0, 60) : undefined,
+        fieldType: typeof body.fieldType === 'string' ? body.fieldType.slice(0, 30) : undefined,
+        currentValue: typeof body.currentValue === 'string' ? body.currentValue.slice(0, 4000) : undefined,
+        instruction,
+        tone,
+        styleNote,
+        profile,
+        extra: extra as Array<{ l?: string; label?: string; v?: string; value?: string }>,
+        essays: essays as Array<{ title?: string; body?: string; isSample?: boolean }>,
+        awards: awards as Array<{ title?: string; issuer?: string; year?: string; note?: string }>,
+        opportunity: rawOpp
+          ? {
+              title: typeof rawOpp.title === 'string' ? rawOpp.title.slice(0, 200) : undefined,
+              provider: typeof rawOpp.provider === 'string' ? rawOpp.provider.slice(0, 160) : undefined,
+              category: typeof rawOpp.category === 'string' ? rawOpp.category.slice(0, 60) : undefined,
+              fit: Array.isArray(rawOpp.fit) ? rawOpp.fit.map((s) => String(s).slice(0, 200)).slice(0, 6) : undefined,
+            }
+          : undefined,
+      });
+      res.json({ text });
     } catch (err) {
       const formatted = formatGeminiError(err);
       res.status(formatted.status).json({
@@ -583,6 +873,39 @@ async function createServer() {
     }
   });
 
+  app.post('/api/automation/jobs/:id/retry', async (req: Request, res: Response) => {
+    if (!checkRateLimit(getClientKey(req, 'auto-retry'), 10, 60_000)) {
+      res.status(429).json({
+        error: 'Too many retries. Please wait a minute.',
+        code: 'RATE_LIMIT',
+      });
+      return;
+    }
+
+    const jobId = String(req.params.id || '');
+    const rawMode = typeof req.body?.mode === 'string' ? req.body.mode : undefined;
+    const modeOverride =
+      rawMode === 'fill_and_review' ||
+      rawMode === 'submit_approved' ||
+      rawMode === 'preflight_check' ||
+      rawMode === 'scan_fields'
+        ? rawMode
+        : undefined;
+    const reset = retryAutomationJob(jobId, modeOverride);
+    if (!reset) {
+      res.status(404).json({ error: 'Scheduled run not found.' });
+      return;
+    }
+
+    try {
+      const result = await dispatchGitHubWorkflow(jobId);
+      res.json({ ...result, job: result.job || reset });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not dispatch retry.';
+      res.status(400).json({ error: message, job: reset });
+    }
+  });
+
   // Machine-to-machine endpoints called exclusively by GitHub Actions with VIGIL_AUTOMATION_SECRET
   app.get('/api/automation/due', (req: Request, res: Response) => {
     const auth = verifyAutomationBearer(req.headers.authorization);
@@ -593,6 +916,42 @@ async function createServer() {
     const jobId = typeof req.query.job_id === 'string' ? req.query.job_id.trim() : undefined;
     const jobs = claimDueJobs(jobId || undefined);
     res.json({ jobs, claimedAt: new Date().toISOString() });
+  });
+
+  app.get('/api/automation/jobs/:id/screenshots/:shotId', (req: Request, res: Response) => {
+    const file = getJobScreenshotFile(
+      String(req.params.id || ''),
+      String(req.params.shotId || '')
+    );
+    if (!file) {
+      res.status(404).json({ error: 'Screenshot not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.sendFile(file.filePath);
+  });
+
+  app.post('/api/automation/step', (req: Request, res: Response) => {
+    const auth = verifyAutomationBearer(req.headers.authorization);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.message });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : '';
+    try {
+      const artifact = saveJobStepArtifact(jobId, body);
+      if (!artifact) {
+        res.status(404).json({ error: 'Job not found.' });
+        return;
+      }
+      res.json({ ok: true, artifact });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not save step screenshot.';
+      res.status(400).json({ error: message });
+    }
   });
 
   app.post('/api/automation/callback', (req: Request, res: Response) => {
@@ -740,11 +1099,17 @@ async function createServer() {
       }
 
       // Mode 2: Search + Apply using saved preferences (with optional overrides)
+      const agentWorkModes = ['any', 'remote', 'hybrid', 'onsite'];
+      const agentFundingPrefs = ['any', 'paid', 'fully_funded', 'stipend'];
       const scanResult = await runDiscoveryScan({
         kinds:
           Array.isArray(body.kinds) && body.kinds.length > 0
             ? body.kinds.map((k) => String(k).slice(0, 40)).slice(0, 16)
             : savedCfg.kinds,
+        domains:
+          Array.isArray(body.domains)
+            ? body.domains.map((d) => String(d).trim().slice(0, 60)).filter(Boolean).slice(0, 15)
+            : savedCfg.domains || [],
         level:
           typeof body.level === 'string' && body.level.trim()
             ? body.level.trim().slice(0, 40)
@@ -753,7 +1118,27 @@ async function createServer() {
           Array.isArray(body.dest) && body.dest.length > 0
             ? body.dest.map((d) => String(d).slice(0, 40)).slice(0, 12)
             : savedCfg.dest,
+        workMode:
+          typeof body.workMode === 'string' && agentWorkModes.includes(body.workMode)
+            ? (body.workMode as 'any' | 'remote' | 'hybrid' | 'onsite')
+            : savedCfg.workMode || 'any',
+        fundingPref:
+          typeof body.fundingPref === 'string' && agentFundingPrefs.includes(body.fundingPref)
+            ? (body.fundingPref as 'any' | 'paid' | 'fully_funded' | 'stipend')
+            : savedCfg.fundingPref || 'any',
         q: typeof body.q === 'string' ? body.q.slice(0, 500) : savedCfg.q || '',
+        excludeKeywords:
+          typeof body.excludeKeywords === 'string'
+            ? body.excludeKeywords.slice(0, 400)
+            : savedCfg.excludeKeywords || '',
+        strictMatch:
+          typeof body.strictMatch === 'boolean'
+            ? body.strictMatch
+            : savedCfg.strictMatch !== false,
+        officialOnly:
+          typeof body.officialOnly === 'boolean'
+            ? body.officialOnly
+            : Boolean(savedCfg.officialOnly),
         minMatch: Math.max(
           0,
           Math.min(95, Number(body.minMatch) || savedCfg.minMatch || 60)

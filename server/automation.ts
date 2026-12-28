@@ -1,16 +1,32 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { validateSafePublicUrl } from './fetcher.ts';
 import { createServerNotification } from './notifications.ts';
 import {
   readStore,
   writeStore,
+  type AutomationConsoleEntry,
   type AutomationJob,
   type AutomationJobProgress,
   type AutomationJobReport,
   type AutomationJobStatus,
   type AutomationMode,
+  type AutomationStepArtifact,
   type FormFieldType,
 } from './store.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DATA_DIR = process.env.DATA_DIR?.trim()
+  ? path.resolve(process.env.DATA_DIR.trim())
+  : path.resolve(__dirname, '..', 'data');
+const SHOTS_DIR = path.resolve(DATA_DIR, 'automation-shots');
+const SAFE_SHOT_ID_RE = /^shot_[a-f0-9]{12}$/;
+const MAX_STEP_ARTIFACTS = 8;
+const MAX_CONSOLE_LOGS = 60;
+const MAX_SHOT_BYTES = 3 * 1024 * 1024;
 
 const ALLOWED_MODES = new Set<AutomationMode>([
   'fill_and_review',
@@ -47,6 +63,8 @@ export interface AutomationJobSummary {
   actionsUrl?: string;
   progress?: AutomationJobProgress;
   report?: AutomationJobReport;
+  stepArtifacts?: AutomationStepArtifact[];
+  consoleLogs?: AutomationConsoleEntry[];
 }
 
 export function getAutomationConfig() {
@@ -135,7 +153,174 @@ export function toJobSummary(job: AutomationJob): AutomationJobSummary {
     actionsUrl: job.actionsUrl,
     progress: job.progress,
     report: job.report,
+    stepArtifacts: job.stepArtifacts,
+    consoleLogs: job.consoleLogs,
   };
+}
+
+function ensureShotsDir(): void {
+  if (!fs.existsSync(SHOTS_DIR)) {
+    fs.mkdirSync(SHOTS_DIR, { recursive: true });
+  }
+}
+
+function assertConfinedShotPath(target: string): void {
+  const resolved = path.resolve(target);
+  if (!resolved.startsWith(SHOTS_DIR + path.sep)) {
+    throw new Error('Refusing access outside screenshot storage.');
+  }
+}
+
+function detectImageExt(buffer: Buffer, requestedMime: string): { ext: string; mimeType: string } | null {
+  if (buffer.length >= 4 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return { ext: '.png', mimeType: 'image/png' };
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { ext: '.jpg', mimeType: 'image/jpeg' };
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { ext: '.webp', mimeType: 'image/webp' };
+  }
+  const cleanMime = requestedMime.toLowerCase().split(';')[0].trim();
+  if (cleanMime === 'image/jpeg' || cleanMime === 'image/jpg') {
+    return null;
+  }
+  return null;
+}
+
+function sanitizeConsoleText(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/(pass(word|code)?|token|secret)\s*[:=]\s*\S+/gi, '$1=[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240);
+}
+
+function sanitizeConsoleLogs(raw: unknown): AutomationConsoleEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const allowedLevels = new Set<AutomationConsoleEntry['level']>(['log', 'info', 'warn', 'error']);
+  const out: AutomationConsoleEntry[] = [];
+  for (const item of raw.slice(-MAX_CONSOLE_LOGS)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const text = sanitizeConsoleText(obj.text ?? obj.message);
+    if (!text) continue;
+    const rawLevel = cleanString(obj.level, 12).toLowerCase() as AutomationConsoleEntry['level'];
+    const level: AutomationConsoleEntry['level'] = allowedLevels.has(rawLevel) ? rawLevel : 'log';
+    const rawAt = cleanString(obj.at, 40);
+    const at = rawAt && !Number.isNaN(new Date(rawAt).getTime()) ? rawAt : new Date().toISOString();
+    out.push({ at, level, text });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function deleteShotFileQuietly(jobId: string, shotId: string, mimeType?: string): void {
+  const ext = mimeType === 'image/png' ? '.png' : mimeType === 'image/webp' ? '.webp' : '.jpg';
+  const candidateExts = [ext, '.jpg', '.png', '.webp'];
+  for (const e of candidateExts) {
+    try {
+      const target = path.resolve(SHOTS_DIR, `${jobId}_${shotId}${e}`);
+      if (target.startsWith(SHOTS_DIR + path.sep) && fs.existsSync(target)) {
+        fs.unlinkSync(target);
+      }
+    } catch {
+      // Best-effort cleanup
+    }
+  }
+}
+
+export function saveJobStepArtifact(
+  jobId: string,
+  body: Record<string, unknown>
+): AutomationStepArtifact | null {
+  if (!SAFE_JOB_ID_RE.test(jobId)) return null;
+  const store = readStore();
+  const idx = store.automationJobs.findIndex((j) => j.id === jobId);
+  if (idx === -1) return null;
+
+  const existing = store.automationJobs[idx];
+  const step = cleanString(body.step, 32) || 'step';
+  const title = cleanString(body.title, 80) || 'Step snapshot';
+  const note = cleanString(body.note, 200) || undefined;
+  const url = sanitizeOptionalHttpsUrl(body.url);
+  const rawBase64 = cleanString(body.imageBase64, 5_000_000).replace(/^data:[^;]+;base64,/, '');
+  const shotId = `shot_${crypto.randomBytes(6).toString('hex')}`;
+
+  let savedShotId: string | undefined;
+  let savedMime: string | undefined;
+
+  if (rawBase64) {
+    const buffer = Buffer.from(rawBase64, 'base64');
+    if (buffer.byteLength === 0 || buffer.byteLength > MAX_SHOT_BYTES) {
+      throw new Error('Screenshot must be a non-empty image under 3 MB.');
+    }
+    const detected = detectImageExt(buffer, cleanString(body.mimeType, 40));
+    if (!detected) {
+      throw new Error('Screenshot must be a valid PNG, JPEG, or WEBP image.');
+    }
+    ensureShotsDir();
+    const filePath = path.resolve(SHOTS_DIR, `${jobId}_${shotId}${detected.ext}`);
+    const tmpPath = path.resolve(SHOTS_DIR, `${jobId}_${shotId}${detected.ext}.${process.pid}.tmp`);
+    assertConfinedShotPath(filePath);
+    assertConfinedShotPath(tmpPath);
+    fs.writeFileSync(tmpPath, buffer);
+    fs.renameSync(tmpPath, filePath);
+    savedShotId = shotId;
+    savedMime = detected.mimeType;
+  }
+
+  const artifact: AutomationStepArtifact = {
+    id: shotId,
+    step,
+    title,
+    at: new Date().toISOString(),
+    ...(savedShotId ? { screenshotId: savedShotId, mimeType: savedMime } : {}),
+    ...(url ? { url } : {}),
+    ...(note ? { note } : {}),
+  };
+
+  const prevArtifacts = Array.isArray(existing.stepArtifacts) ? existing.stepArtifacts : [];
+  const combined = [...prevArtifacts, artifact];
+  while (combined.length > MAX_STEP_ARTIFACTS) {
+    const dropped = combined.shift();
+    if (dropped?.screenshotId) {
+      deleteShotFileQuietly(jobId, dropped.screenshotId, dropped.mimeType);
+    }
+  }
+
+  const incomingLogs = sanitizeConsoleLogs(body.consoleLogs);
+  store.automationJobs[idx] = {
+    ...existing,
+    updatedAt: artifact.at,
+    stepArtifacts: combined,
+    ...(incomingLogs ? { consoleLogs: incomingLogs } : {}),
+  };
+  writeStore(store);
+  return artifact;
+}
+
+export function getJobScreenshotFile(
+  jobId: string,
+  shotId: string
+): { filePath: string; mimeType: string } | null {
+  if (!SAFE_JOB_ID_RE.test(jobId) || !SAFE_SHOT_ID_RE.test(shotId)) return null;
+  const exts: Array<{ ext: string; mimeType: string }> = [
+    { ext: '.jpg', mimeType: 'image/jpeg' },
+    { ext: '.png', mimeType: 'image/png' },
+    { ext: '.webp', mimeType: 'image/webp' },
+  ];
+  for (const { ext, mimeType } of exts) {
+    const filePath = path.resolve(SHOTS_DIR, `${jobId}_${shotId}${ext}`);
+    if (filePath.startsWith(SHOTS_DIR + path.sep) && fs.existsSync(filePath)) {
+      return { filePath, mimeType };
+    }
+  }
+  return null;
 }
 
 function cleanString(value: unknown, maxLen: number): string {
@@ -414,6 +599,37 @@ export function completeAutomationJob(jobId: string): AutomationJobSummary | nul
   return toJobSummary(store.automationJobs[idx]);
 }
 
+export function retryAutomationJob(
+  jobId: string,
+  modeOverride?: AutomationMode
+): AutomationJobSummary | null {
+  if (!SAFE_JOB_ID_RE.test(jobId)) return null;
+  const store = readStore();
+  const idx = store.automationJobs.findIndex((j) => j.id === jobId);
+  if (idx === -1) return null;
+  const existing = store.automationJobs[idx];
+  const prevAttempts = existing.report?.attempts || 1;
+  const nowIso = new Date().toISOString();
+  const nextMode =
+    modeOverride && ALLOWED_MODES.has(modeOverride) ? modeOverride : existing.mode;
+  store.automationJobs[idx] = {
+    ...existing,
+    mode: nextMode,
+    status: 'scheduled',
+    scheduledFor: nowIso,
+    updatedAt: nowIso,
+    progress: appendProgress(
+      existing.progress,
+      'retry',
+      1,
+      5,
+      `Queued retry (attempt ${prevAttempts + 1}) with fallback steps enabled…`
+    ),
+  };
+  writeStore(store);
+  return toJobSummary(store.automationJobs[idx]);
+}
+
 export function claimDueJobs(specificJobId?: string): AutomationJob[] {
   const store = readStore();
   const nowMs = Date.now();
@@ -489,6 +705,7 @@ export function recordJobCallback(
     const totalSteps = Number(rawProgress.totalSteps) || existing.progress?.totalSteps || 5;
     const detail = cleanString(rawProgress.detail, 220) || 'Working on your application…';
     const rawRunUrl = sanitizeOptionalHttpsUrl(rawProgress.runUrl);
+    const incomingLogs = sanitizeConsoleLogs(body.consoleLogs ?? rawProgress.consoleLogs);
     const nowIso = new Date().toISOString();
     const updatedJob: AutomationJob = {
       ...existing,
@@ -496,6 +713,7 @@ export function recordJobCallback(
       updatedAt: nowIso,
       actionsUrl: rawRunUrl || existing.actionsUrl,
       progress: appendProgress(existing.progress, stage, stepIndex, totalSteps, detail),
+      ...(incomingLogs ? { consoleLogs: incomingLogs } : {}),
     };
     store.automationJobs[idx] = updatedJob;
     writeStore(store);
@@ -586,8 +804,24 @@ export function recordJobCallback(
           : 'Portal needs your attention.'),
     artifactRunUrl: sanitizeOptionalHttpsUrl(rawReport.artifactRunUrl),
     error: cleanString(rawReport.error, 300) || undefined,
+    attempts:
+      typeof rawReport.attempts === 'number' && Number.isFinite(rawReport.attempts)
+        ? Math.max(1, Math.min(10, Math.round(rawReport.attempts)))
+        : undefined,
+    submitStrategy: cleanString(rawReport.submitStrategy, 80) || undefined,
+    fallbackUsed: cleanString(rawReport.fallbackUsed, 120) || undefined,
+    validationErrors: Array.isArray(rawReport.validationErrors)
+      ? rawReport.validationErrors.map((v) => cleanString(v, 180)).filter(Boolean).slice(0, 12)
+      : undefined,
+    skippedFields: Array.isArray(rawReport.skippedFields)
+      ? rawReport.skippedFields.map((s) => cleanString(s, 140)).filter(Boolean).slice(0, 25)
+      : undefined,
+    debugNotes: Array.isArray(rawReport.debugNotes)
+      ? rawReport.debugNotes.map((n) => cleanString(n, 200)).filter(Boolean).slice(0, 20)
+      : undefined,
   };
 
+  const incomingConsoleLogs = sanitizeConsoleLogs(body.consoleLogs ?? rawReport.consoleLogs);
   const nowIso = new Date().toISOString();
   const updatedJob: AutomationJob = {
     ...existing,
@@ -602,6 +836,7 @@ export function recordJobCallback(
       report.summary
     ),
     report,
+    ...(incomingConsoleLogs ? { consoleLogs: incomingConsoleLogs } : {}),
   };
   store.automationJobs[idx] = updatedJob;
   writeStore(store);
@@ -695,6 +930,12 @@ export async function dispatchGitHubWorkflow(jobId: string): Promise<{
 
   const nowIso = new Date().toISOString();
   const actionsUrl = `https://github.com/${repo}/actions/workflows/${encodeURIComponent(cfg.workflowFile)}`;
+  const prevArtifacts = store.automationJobs[idx].stepArtifacts || [];
+  for (const old of prevArtifacts) {
+    if (old.screenshotId) {
+      deleteShotFileQuietly(jobId, old.screenshotId, old.mimeType);
+    }
+  }
   store.automationJobs[idx] = {
     ...store.automationJobs[idx],
     status: 'running',
@@ -702,6 +943,8 @@ export async function dispatchGitHubWorkflow(jobId: string): Promise<{
     actionsUrl,
     updatedAt: nowIso,
     report: undefined,
+    stepArtifacts: [],
+    consoleLogs: [],
     progress: appendProgress(
       undefined,
       'queued',

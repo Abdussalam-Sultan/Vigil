@@ -5,6 +5,7 @@ import type {
   OpportunityTier,
   SearchCadence,
   VigilState,
+  WritingTone,
 } from '../types/vigil';
 
 export const STORAGE_KEY = 'vigil.v2';
@@ -18,10 +19,57 @@ export const KINDS = [
   'Grants',
   'Competitions',
   'Hackathons',
+  'Open-source stipends',
+  'Apprenticeships',
+  'Startup programs',
   'Graduate programmes',
   'Entry-level jobs',
   'Research opportunities',
 ] as const;
+
+export const DOMAINS = [
+  'Software Engineering',
+  'AI & Data Science',
+  'Cybersecurity',
+  'Cloud & DevOps',
+  'Embedded & Hardware',
+  'Electrical & Mechanical',
+  'Product & Design',
+  'Research & Academia',
+  'Finance & Business',
+  'Health & Biotech',
+  'Law & Policy',
+  'Media & Journalism',
+  'Education',
+  'Climate & Energy',
+  'Arts & Humanities',
+] as const;
+
+export const WORK_MODE_OPTIONS = [
+  { key: 'any', label: 'Any mode' },
+  { key: 'remote', label: 'Remote' },
+  { key: 'hybrid', label: 'Hybrid' },
+  { key: 'onsite', label: 'On-site' },
+] as const;
+
+export const FUNDING_OPTIONS = [
+  { key: 'any', label: 'Any pay' },
+  { key: 'paid', label: 'Paid' },
+  { key: 'fully_funded', label: 'Fully funded' },
+  { key: 'stipend', label: 'Stipend / prize' },
+] as const;
+
+export const WRITING_TONE_OPTIONS: {
+  key: WritingTone;
+  label: string;
+  description: string;
+}[] = [
+  { key: 'natural', label: 'Natural', description: 'Grounded, clear, and conversational' },
+  { key: 'warm', label: 'Warm', description: 'Approachable and genuine' },
+  { key: 'concise', label: 'Concise', description: 'Tight, direct, zero fluff' },
+  { key: 'confident', label: 'Confident', description: 'Sharp and assertive without hype' },
+  { key: 'academic', label: 'Academic', description: 'Thoughtful and research-ready' },
+];
 
 export const LEVELS = ['Undergraduate', 'Masters', 'PhD', 'Any'] as const;
 
@@ -246,13 +294,19 @@ export const INITIAL_STATE: VigilState = {
   referees: [],
   awards: [],
   sources: DEFAULT_SOURCES,
-  cadence: 'daily',
+  cadence: 'every_6h',
   autoSearch: true,
   minMatch: 70,
-  kinds: ['Scholarships'],
+  kinds: ['Scholarships', 'Internships', 'Hackathons'],
+  domains: [],
   level: 'Undergraduate',
   dest: [],
+  workMode: 'any',
+  fundingPref: 'any',
   q: '',
+  excludeKeywords: '',
+  strictMatch: true,
+  officialOnly: false,
   cap: 3,
   time: '08:00',
   notif: false,
@@ -264,4 +318,7 @@ export const INITIAL_STATE: VigilState = {
   autoRunWhenReady: true,
   autoApplyOnDiscover: false,
   autoApplyMode: 'fill_and_review',
+  autoApplyMaxPerRun: 3,
+  writingTone: 'natural',
+  writingStyleNote: '',
 };

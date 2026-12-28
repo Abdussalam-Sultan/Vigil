@@ -37,13 +37,13 @@ export function BottomTabs({ activeTab, onSelect }: BottomTabsProps) {
               <span
                 key={isActive ? `${key}-on` : `${key}-off`}
                 aria-hidden="true"
-                className={`flex items-center justify-center ${
-                  isActive ? 'anim-nav-icon' : ''
+                className={`flex h-[30px] items-center justify-center rounded-full px-[16px] transition-colors duration-150 ${
+                  isActive ? 'anim-nav-icon bg-[var(--pl)]' : 'bg-transparent'
                 }`}
               >
                 <Icon
-                  className="h-[20px] w-[20px] transition-colors duration-150"
-                  strokeWidth={isActive ? 2.2 : 1.75}
+                  className="h-[19px] w-[19px] transition-colors duration-150"
+                  strokeWidth={isActive ? 2.2 : 1.8}
                 />
               </span>
               <span className="leading-none tracking-[-0.005em] transition-colors duration-150">
