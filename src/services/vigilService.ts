@@ -81,6 +81,7 @@ export async function syncDiscoveryConfig(state: VigilState): Promise<void> {
       excludeKeywords: state.excludeKeywords || '',
       strictMatch: state.strictMatch !== false,
       officialOnly: Boolean(state.officialOnly),
+      taste: state.taste,
       sources: state.sources,
       profileSummary: {
         name: state.p.name || '',
@@ -156,6 +157,7 @@ export async function scanOpportunities(
       strictMatch: state.strictMatch !== false,
       officialOnly: Boolean(state.officialOnly),
       minMatch: state.minMatch,
+      taste: state.taste,
       profile: {
         name: state.p.name || '',
         country: state.p.country || '',

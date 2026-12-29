@@ -313,6 +313,7 @@ async function createServer() {
         typeof body.officialOnly === 'boolean'
           ? body.officialOnly
           : Boolean(store.config.officialOnly),
+      taste: sanitizeTaste(body.taste, store.config.taste),
       profileSummary,
       vaultSummary,
       customSources,
@@ -321,6 +322,70 @@ async function createServer() {
     writeStore(store);
     res.json({ ok: true, config: store.config });
   });
+
+  function sanitizeTaste(
+    raw: unknown,
+    fallback?: {
+      mutedProviders: string[];
+      mutedCategories: string[];
+      mutedKeywords: string[];
+      likedCategories: string[];
+      likedProviders: string[];
+      recentFeedback: Array<{
+        title: string;
+        provider?: string;
+        category?: string;
+        action: 'skip' | 'mute' | 'like';
+        reason?: string;
+        at: string;
+      }>;
+    }
+  ) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return fallback || {
+        mutedProviders: [],
+        mutedCategories: [],
+        mutedKeywords: [],
+        likedCategories: [],
+        likedProviders: [],
+        recentFeedback: [],
+      };
+    }
+    const obj = raw as Record<string, unknown>;
+    const cleanArr = (val: unknown, max: number) =>
+      Array.isArray(val)
+        ? Array.from(
+            new Set(
+              val.map((item) => String(item || '').trim().slice(0, 80)).filter(Boolean)
+            )
+          ).slice(0, max)
+        : [];
+    return {
+      mutedProviders: cleanArr(obj.mutedProviders, 40),
+      mutedCategories: cleanArr(obj.mutedCategories, 20),
+      mutedKeywords: cleanArr(obj.mutedKeywords, 40),
+      likedCategories: cleanArr(obj.likedCategories, 20),
+      likedProviders: cleanArr(obj.likedProviders, 40),
+      recentFeedback: Array.isArray(obj.recentFeedback)
+        ? obj.recentFeedback
+            .map((e) => {
+              const row = e as Record<string, unknown>;
+              const action: 'skip' | 'mute' | 'like' =
+                row?.action === 'mute' || row?.action === 'like' ? row.action : 'skip';
+              return {
+                title: String(row?.title || '').trim().slice(0, 140),
+                ...(row?.provider ? { provider: String(row.provider).trim().slice(0, 80) } : {}),
+                ...(row?.category ? { category: String(row.category).trim().slice(0, 60) } : {}),
+                action,
+                ...(row?.reason ? { reason: String(row.reason).trim().slice(0, 100) } : {}),
+                at: String(row?.at || new Date().toISOString()).slice(0, 40),
+              };
+            })
+            .filter((e) => e.title)
+            .slice(0, 40)
+        : [],
+    };
+  }
 
   app.post('/api/discovery/scan', async (req: Request, res: Response) => {
     if (!checkRateLimit(getClientKey(req, 'scan'), 6, 60_000)) {
@@ -385,6 +450,7 @@ async function createServer() {
           0,
           Math.min(95, Number(body.minMatch) || savedCfg.minMatch || 60)
         ),
+        taste: sanitizeTaste(body.taste, savedCfg.taste),
         profile: {
           name: String(profile.name || savedCfg.profileSummary?.name || '').slice(0, 100),
           country: String(profile.country || savedCfg.profileSummary?.country || '').slice(0, 80),

@@ -180,6 +180,24 @@ export interface DiscoveryRunLog {
   error?: string;
 }
 
+export interface TasteFeedbackEntry {
+  title: string;
+  provider?: string;
+  category?: string;
+  action: 'skip' | 'mute' | 'like';
+  reason?: string;
+  at: string;
+}
+
+export interface TastePreferences {
+  mutedProviders: string[];
+  mutedCategories: string[];
+  mutedKeywords: string[];
+  likedCategories: string[];
+  likedProviders: string[];
+  recentFeedback: TasteFeedbackEntry[];
+}
+
 export interface DiscoveryStatusResponse {
   configured: boolean;
   scanInProgress: boolean;
@@ -198,6 +216,7 @@ export interface DiscoveryStatusResponse {
     strictMatch?: boolean;
     officialOnly?: boolean;
     autoApplyMaxPerRun?: number;
+    taste?: TastePreferences;
   };
 }
 
@@ -274,6 +293,7 @@ export interface VigilState {
   autoApplyMaxPerRun?: number;
   writingTone?: WritingTone;
   writingStyleNote?: string;
+  taste?: TastePreferences;
 }
 
 export type AutomationMode =
@@ -385,4 +405,6 @@ export interface ToastState {
   message: string;
   actionLabel?: string;
   onAction?: () => void;
+  secondaryActionLabel?: string;
+  onSecondaryAction?: () => void;
 }

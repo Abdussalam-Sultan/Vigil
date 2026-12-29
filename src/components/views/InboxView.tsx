@@ -1,46 +1,162 @@
-import type { CSSProperties } from 'react';
-import { Bell, ChevronRight } from 'lucide-react';
+import { useMemo, useState, type CSSProperties } from 'react';
+import { Bell, CheckCheck, ChevronRight } from 'lucide-react';
 import type { InboxNotification } from '../../types/vigil';
+
+type InboxFilter = 'all' | 'unread' | 'action' | 'error' | 'updates';
 
 interface InboxViewProps {
   inbox: InboxNotification[];
-  onOpenItem: (id?: string) => void;
+  onOpenItem: (id?: string, noteIndex?: number) => void;
+  onMarkRead?: (noteIndex: number) => void;
+  onMarkAllRead?: () => void;
   onClearInbox: () => void;
 }
 
-export function InboxView({ inbox, onOpenItem, onClearInbox }: InboxViewProps) {
+export function InboxView({
+  inbox,
+  onOpenItem,
+  onMarkRead,
+  onMarkAllRead,
+  onClearInbox,
+}: InboxViewProps) {
+  const [filter, setFilter] = useState<InboxFilter>('all');
+
+  const indexed = useMemo(
+    () => inbox.map((note, origIndex) => ({ note, origIndex })),
+    [inbox]
+  );
+
+  const counts = useMemo(() => {
+    let unread = 0;
+    let action = 0;
+    let error = 0;
+    let updates = 0;
+    for (const n of inbox) {
+      if (!n.r) unread += 1;
+      if (n.level === 'action') action += 1;
+      else if (n.level === 'error') error += 1;
+      else updates += 1;
+    }
+    return { all: inbox.length, unread, action, error, updates };
+  }, [inbox]);
+
+  const filtered = useMemo(() => {
+    return indexed.filter(({ note }) => {
+      if (filter === 'unread') return !note.r;
+      if (filter === 'action') return note.level === 'action';
+      if (filter === 'error') return note.level === 'error';
+      if (filter === 'updates') return note.level !== 'action' && note.level !== 'error';
+      return true;
+    });
+  }, [indexed, filter]);
+
+  const filterOptions: Array<{ key: InboxFilter; label: string; count: number }> = [
+    { key: 'all', label: 'All', count: counts.all },
+    { key: 'unread', label: 'Unread', count: counts.unread },
+    { key: 'action', label: 'Action', count: counts.action },
+    { key: 'error', label: 'Errors', count: counts.error },
+    { key: 'updates', label: 'Updates', count: counts.updates },
+  ];
+
+  const emptyMessage =
+    filter === 'unread'
+      ? 'No unread notifications.'
+      : filter === 'action'
+        ? 'Nothing needs your action right now.'
+        : filter === 'error'
+          ? 'No error alerts.'
+          : filter === 'updates'
+            ? 'No general updates yet.'
+            : 'No notifications right now.';
+
   return (
     <div className="mx-auto max-w-[700px]">
-      <div className="mb-[18px] flex items-center justify-between gap-[12px]">
-        <h1 className="font-display text-[27px] font-bold tracking-[-0.028em] text-[var(--tx)] sm:text-[31px]">
+      <div className="mb-[14px] flex flex-wrap items-center justify-between gap-[10px]">
+        <h1 className="font-display text-[26px] font-bold tracking-[-0.028em] text-[var(--tx)] sm:text-[30px]">
           Notifications
         </h1>
         {inbox.length > 0 && (
-          <button
-            type="button"
-            onClick={onClearInbox}
-            className="vigil-press min-h-[36px] cursor-pointer whitespace-nowrap shrink-0 rounded-full border-0 bg-transparent px-[12px] py-[6px] text-[13px] font-medium text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
-          >
-            Clear all
-          </button>
+          <div className="flex items-center gap-[4px]">
+            {counts.unread > 0 && onMarkAllRead && (
+              <button
+                type="button"
+                onClick={onMarkAllRead}
+                className="vigil-press inline-flex min-h-[34px] shrink-0 cursor-pointer items-center gap-[5px] whitespace-nowrap rounded-full border-0 bg-[var(--pl)]/70 px-[11px] py-[5px] text-[12.5px] font-semibold text-[var(--pr)] hover:opacity-90"
+              >
+                <CheckCheck className="h-[14px] w-[14px]" />
+                Mark read
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClearInbox}
+              className="vigil-press min-h-[34px] shrink-0 cursor-pointer whitespace-nowrap rounded-full border-0 bg-transparent px-[11px] py-[5px] text-[12.5px] font-medium text-[var(--mu)] hover:bg-[var(--s2)] hover:text-[var(--tx)]"
+            >
+              Clear all
+            </button>
+          </div>
         )}
       </div>
 
-      {inbox.length === 0 ? (
-        <div className="vigil-card rounded-[24px] px-[24px] py-[48px] text-center">
-          <div className="mx-auto mb-[14px] flex h-[48px] w-[48px] items-center justify-center rounded-full bg-[var(--pl)] text-[var(--pr)]">
-            <Bell className="h-[20px] w-[20px]" strokeWidth={1.9} />
+      {inbox.length > 0 && (
+        <div
+          role="tablist"
+          aria-label="Filter notifications"
+          className="no-scrollbar mb-[14px] flex gap-[6px] overflow-x-auto pb-[2px]"
+        >
+          {filterOptions.map((opt) => {
+            const active = filter === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilter(opt.key)}
+                className={`vigil-press inline-flex min-h-[34px] shrink-0 cursor-pointer items-center gap-[5px] whitespace-nowrap rounded-full border px-[12px] py-[4px] text-[12.5px] font-medium ${
+                  active
+                    ? 'border-[var(--pr)] bg-[var(--pr)] font-semibold text-[var(--pt)]'
+                    : 'border-[var(--bd)] bg-[var(--s)] text-[var(--mu)] hover:text-[var(--tx)]'
+                }`}
+              >
+                <span>{opt.label}</span>
+                {opt.count > 0 && (
+                  <span
+                    className={`tabular-nums text-[11px] ${
+                      active ? 'text-[var(--pt)]/85' : 'text-[var(--mu)]'
+                    }`}
+                  >
+                    {opt.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {filtered.length === 0 ? (
+        <div className="vigil-card anim-card-spring-in rounded-[22px] px-[24px] py-[42px] text-center">
+          <div className="mx-auto mb-[12px] flex h-[44px] w-[44px] items-center justify-center rounded-full bg-[var(--pl)] text-[var(--pr)]">
+            <Bell className="h-[19px] w-[19px]" strokeWidth={1.9} />
           </div>
-          <h2 className="font-display mb-[4px] text-[17px] font-semibold text-[var(--tx)]">
-            All caught up
+          <h2 className="font-display mb-[4px] text-[16.5px] font-semibold text-[var(--tx)]">
+            {filter === 'all' ? 'All caught up' : 'Nothing here'}
           </h2>
-          <p className="m-0 text-[13.5px] text-[var(--mu)]">
-            No notifications right now.
-          </p>
+          <p className="m-0 text-[13.5px] text-[var(--mu)]">{emptyMessage}</p>
+          {filter !== 'all' && inbox.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilter('all')}
+              className="vigil-press mt-[14px] min-h-[36px] cursor-pointer rounded-full border border-[var(--bd)] bg-transparent px-[14px] text-[12.5px] font-semibold text-[var(--tx)] hover:bg-[var(--s2)]"
+            >
+              Show all
+            </button>
+          )}
         </div>
       ) : (
         <div className="vigil-card divide-y divide-[var(--bd)] overflow-hidden rounded-[22px]">
-          {inbox.map((note, idx) => {
+          {filtered.map(({ note, origIndex }, idx) => {
             const clickable = Boolean(note.id);
             const staggerStyle = { '--stagger': idx } as CSSProperties;
             const datePart = note.at.split(',')[0];
@@ -88,11 +204,11 @@ export function InboxView({ inbox, onOpenItem, onClearInbox }: InboxViewProps) {
             if (clickable) {
               return (
                 <button
-                  key={`${note.at}-${idx}`}
+                  key={`${note.at}-${origIndex}`}
                   type="button"
                   style={staggerStyle}
-                  onClick={() => onOpenItem(note.id)}
-                  className={`group anim-stagger-item flex min-h-[60px] w-full cursor-pointer items-start gap-[10px] border-0 px-[16px] py-[13px] text-left transition-colors duration-150 hover:bg-[var(--s2)]/55 sm:px-[18px] ${
+                  onClick={() => onOpenItem(note.id, origIndex)}
+                  className={`group anim-stagger-item flex min-h-[58px] w-full cursor-pointer items-start gap-[10px] border-0 px-[16px] py-[12px] text-left transition-colors duration-150 hover:bg-[var(--s2)]/55 sm:px-[18px] ${
                     isUnread ? 'bg-[var(--pl)]/35' : 'bg-transparent'
                   }`}
                 >
@@ -103,10 +219,13 @@ export function InboxView({ inbox, onOpenItem, onClearInbox }: InboxViewProps) {
 
             return (
               <div
-                key={`${note.at}-${idx}`}
+                key={`${note.at}-${origIndex}`}
                 style={staggerStyle}
-                className={`anim-stagger-item flex min-h-[60px] items-start gap-[10px] px-[16px] py-[13px] sm:px-[18px] ${
-                  isUnread ? 'bg-[var(--pl)]/35' : ''
+                onClick={() => {
+                  if (isUnread && onMarkRead) onMarkRead(origIndex);
+                }}
+                className={`anim-stagger-item flex min-h-[58px] items-start gap-[10px] px-[16px] py-[12px] sm:px-[18px] ${
+                  isUnread ? 'cursor-pointer bg-[var(--pl)]/35 hover:bg-[var(--pl)]/50' : ''
                 }`}
               >
                 {content}

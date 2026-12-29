@@ -28,6 +28,7 @@ import {
   type DiscoveryRunLog,
   type FormFieldType,
   type ServerOpportunity,
+  type TastePreferences,
 } from './store.ts';
 
 export interface DiscoveryInput {
@@ -42,6 +43,7 @@ export interface DiscoveryInput {
   strictMatch?: boolean;
   officialOnly?: boolean;
   minMatch: number;
+  taste?: TastePreferences;
   profile: {
     name?: string;
     country?: string;
@@ -376,6 +378,15 @@ Student / applicant profile:
 - Requested categories: ${categories.join(', ')}
 - Preferred locations: ${input.dest.length > 0 ? input.dest.join(', ') : 'Anywhere'}
 - Excluded keywords: ${input.excludeKeywords || 'None'}
+- Learned taste — AVOID providers/categories/keywords: ${[
+    ...(input.taste?.mutedProviders || []),
+    ...(input.taste?.mutedCategories || []),
+    ...(input.taste?.mutedKeywords || []),
+  ].slice(0, 20).join(', ') || 'None'}
+- Learned taste — PREFER categories/providers: ${[
+    ...(input.taste?.likedCategories || []),
+    ...(input.taste?.likedProviders || []),
+  ].slice(0, 15).join(', ') || 'None'}
 - Strict match mode: ${input.strictMatch !== false ? 'ON (reject any off-domain, senior, or wrong-level role)' : 'Relaxed'}
 - Extra notes / focus: ${input.q || 'None'}
 
@@ -484,6 +495,7 @@ export async function runDiscoveryScan(
     excludeKeywords: input.excludeKeywords || '',
     strictMatch,
     officialOnly: Boolean(input.officialOnly),
+    taste: input.taste,
     profile: input.profile,
   };
 
@@ -505,6 +517,7 @@ export async function runDiscoveryScan(
       excludeKeywords: input.excludeKeywords || '',
       strictMatch,
       officialOnly: Boolean(input.officialOnly),
+      taste: input.taste,
       profile: input.profile,
       existingUrls: input.existingUrls,
       existingTitles: input.existingTitles,

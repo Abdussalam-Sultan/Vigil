@@ -4,6 +4,7 @@ import { TopBar } from './components/layout/TopBar';
 import { AddUrlSheet } from './components/sheet/AddUrlSheet';
 import { ApplicationSheet } from './components/sheet/ApplicationSheet';
 import { QueueDrawer } from './components/sheet/QueueDrawer';
+import { HideSimilarSheet, type MuteRuleType } from './components/sheets/HideSimilarSheet';
 import { Toast } from './components/ui/Toast';
 import { ApplicationsView } from './components/views/ApplicationsView';
 import { InboxView } from './components/views/InboxView';
@@ -71,8 +72,10 @@ import {
   detectDocumentKey,
   isSafeHttpsUrl,
   isValidEmail,
+  itemMatchesTasteMute,
   loadState,
   missingRequirements,
+  normalizeTaste,
   saveState,
   todayKey,
   uid,
@@ -90,6 +93,7 @@ export default function App() {
   const [sheetId, setSheetId] = useState<string | null>(null);
   const [addUrlOpen, setAddUrlOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
+  const [hideSimilarItem, setHideSimilarItem] = useState<Opportunity | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const seenServerNotificationIdsRef = useRef<Set<string>>(new Set());
@@ -141,6 +145,7 @@ export default function App() {
     state.excludeKeywords,
     state.strictMatch,
     state.officialOnly,
+    state.taste,
     state.sources,
     state.p.name,
     state.p.email,
@@ -215,32 +220,57 @@ export default function App() {
       unreadCount > 0 ? `(${unreadCount}) Vigil` : 'Vigil: scholarship agent';
   }, [unreadCount]);
 
-  // Mark inbox items read when entering Inbox tab (and sync to server)
-  useEffect(() => {
-    if (tab === 'inbox' && unreadCount > 0) {
-      const serverIdsToRead = state.inbox
-        .filter((n) => !n.r && n.serverId)
-        .map((n) => n.serverId as string);
-      setState((prev) => ({
-        ...prev,
-        inbox: prev.inbox.map((n) => (n.r ? n : { ...n, r: 1 })),
-      }));
-      if (serverIdsToRead.length > 0) {
-        void markServerNotificationsRead(serverIdsToRead).catch(() => {
-          // Non-blocking sync
-        });
-      }
+  // Keep unread notifications visible inside Inbox so the Unread filter works cleanly.
+  const handleMarkNotificationRead = useCallback((noteIndex: number) => {
+    const target = stateRef.current.inbox[noteIndex];
+    if (!target || target.r) return;
+    setState((prev) => ({
+      ...prev,
+      inbox: prev.inbox.map((n, i) => (i === noteIndex ? { ...n, r: 1 } : n)),
+    }));
+    if (target.serverId) {
+      void markServerNotificationsRead([target.serverId]).catch(() => {
+        // Non-blocking sync
+      });
     }
-  }, [tab, unreadCount, state.inbox]);
+  }, []);
+
+  const handleMarkAllNotificationsRead = useCallback(() => {
+    const serverIdsToRead = stateRef.current.inbox
+      .filter((n) => !n.r && n.serverId)
+      .map((n) => n.serverId as string);
+    setState((prev) => ({
+      ...prev,
+      inbox: prev.inbox.map((n) => (n.r ? n : { ...n, r: 1 })),
+    }));
+    if (serverIdsToRead.length > 0) {
+      void markServerNotificationsRead(serverIdsToRead).catch(() => {
+        // Non-blocking sync
+      });
+    }
+  }, []);
 
   const showToast = useCallback(
-    (message: string, actionLabel?: string, onAction?: () => void) => {
+    (
+      message: string,
+      actionLabel?: string,
+      onAction?: () => void,
+      secondaryActionLabel?: string,
+      onSecondaryAction?: () => void
+    ) => {
       toastIdRef.current += 1;
-      setToast({ id: toastIdRef.current, message, actionLabel, onAction });
+      setToast({
+        id: toastIdRef.current,
+        message,
+        actionLabel,
+        onAction,
+        secondaryActionLabel,
+        onSecondaryAction,
+      });
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       toastTimerRef.current = window.setTimeout(
         () => setToast(null),
-        actionLabel ? 5500 : 4200
+        actionLabel || secondaryActionLabel ? 6000 : 4200
       );
     },
     []
@@ -248,6 +278,12 @@ export default function App() {
 
   const handleToastAction = useCallback(() => {
     if (toast?.onAction) toast.onAction();
+    setToast(null);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+  }, [toast]);
+
+  const handleToastSecondaryAction = useCallback(() => {
+    if (toast?.onSecondaryAction) toast.onSecondaryAction();
     setToast(null);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
   }, [toast]);
@@ -1249,19 +1285,96 @@ export default function App() {
     void runScan(true);
   };
 
-  const handleSkip = (item: Opportunity) => {
-    setState((prev) => ({
-      ...prev,
-      items: prev.items.map((x) => (x.id === item.id ? { ...x, st: 'skip' } : x)),
-    }));
-    showToast('Skipped', 'Undo', () => {
-      setState((prev) => ({
+  const handleUndoSkip = (item: Opportunity) => {
+    setState((prev) => {
+      const rest = prev.items.filter((x) => x.id !== item.id);
+      const restored: Opportunity = { ...item, st: 'new' };
+      return {
         ...prev,
-        items: prev.items.map((x) =>
-          x.id === item.id ? { ...x, st: 'new' } : x
-        ),
-      }));
+        items: [restored, ...rest],
+      };
     });
+  };
+
+  const handleSkip = (item: Opportunity) => {
+    setState((prev) => {
+      const taste = normalizeTaste(prev.taste);
+      const nextTaste = normalizeTaste({
+        ...taste,
+        recentFeedback: [
+          {
+            title: item.title,
+            ...(item.provider ? { provider: item.provider } : {}),
+            ...(item.category ? { category: item.category } : {}),
+            action: 'skip',
+            at: new Date().toISOString(),
+          },
+          ...taste.recentFeedback,
+        ],
+      });
+      return {
+        ...prev,
+        taste: nextTaste,
+        items: prev.items.map((x) => (x.id === item.id ? { ...x, st: 'skip' } : x)),
+      };
+    });
+
+    const shortTitle =
+      item.title.length > 26 ? `${item.title.slice(0, 25).trim()}…` : item.title;
+    showToast(
+      `Skipped ${shortTitle}`,
+      'Undo',
+      () => handleUndoSkip(item),
+      'Hide similar',
+      () => setHideSimilarItem(item)
+    );
+  };
+
+  const handleMuteSimilar = (type: MuteRuleType, value: string, sourceItem: Opportunity) => {
+    const clean = value.trim();
+    if (!clean) return;
+    let skippedExtra = 0;
+
+    setState((prev) => {
+      const taste = normalizeTaste(prev.taste);
+      const nextTaste = normalizeTaste({
+        ...taste,
+        mutedProviders:
+          type === 'provider' ? [clean, ...taste.mutedProviders] : taste.mutedProviders,
+        mutedCategories:
+          type === 'category' ? [clean, ...taste.mutedCategories] : taste.mutedCategories,
+        mutedKeywords:
+          type === 'keyword' ? [clean.toLowerCase(), ...taste.mutedKeywords] : taste.mutedKeywords,
+        recentFeedback: [
+          {
+            title: sourceItem.title,
+            ...(sourceItem.provider ? { provider: sourceItem.provider } : {}),
+            ...(sourceItem.category ? { category: sourceItem.category } : {}),
+            action: 'mute',
+            reason: `${type}:${clean}`,
+            at: new Date().toISOString(),
+          },
+          ...taste.recentFeedback,
+        ],
+      });
+
+      const nextItems = prev.items.map((it) => {
+        if (it.st === 'new' && itemMatchesTasteMute(it, nextTaste)) {
+          skippedExtra += 1;
+          return { ...it, st: 'skip' as const };
+        }
+        return it;
+      });
+
+      return { ...prev, taste: nextTaste, items: nextItems };
+    });
+
+    setHideSimilarItem(null);
+    showToast(
+      skippedExtra > 0
+        ? `Muted “${clean}” · hid ${skippedExtra} more`
+        : `Muted “${clean}” for future searches`
+    );
   };
 
   const handleApply = (item: Opportunity) => {
@@ -1269,12 +1382,36 @@ export default function App() {
       showToast(`Daily limit of ${state.cap} reached. Raise it in Profile.`);
       return;
     }
-    setState((prev) => ({
-      ...prev,
-      items: prev.items.map((x) =>
-        x.id === item.id ? { ...x, st: 'need' } : x
-      ),
-    }));
+    setState((prev) => {
+      const taste = normalizeTaste(prev.taste);
+      const nextTaste = normalizeTaste({
+        ...taste,
+        likedCategories: item.category
+          ? [item.category, ...taste.likedCategories]
+          : taste.likedCategories,
+        likedProviders:
+          item.provider && !item.isCustom
+            ? [item.provider, ...taste.likedProviders]
+            : taste.likedProviders,
+        recentFeedback: [
+          {
+            title: item.title,
+            ...(item.provider ? { provider: item.provider } : {}),
+            ...(item.category ? { category: item.category } : {}),
+            action: 'like',
+            at: new Date().toISOString(),
+          },
+          ...taste.recentFeedback,
+        ],
+      });
+      return {
+        ...prev,
+        taste: nextTaste,
+        items: prev.items.map((x) =>
+          x.id === item.id ? { ...x, st: 'need' } : x
+        ),
+      };
+    });
     setSheetId(item.id);
     if (missingRequirements(state, item).length === 0) {
       void runGenerate(item.id);
@@ -1891,9 +2028,12 @@ export default function App() {
             {tab === 'inbox' && (
               <InboxView
                 inbox={state.inbox}
-                onOpenItem={(id) =>
-                  handleOpenItem(state.items.find((i) => i.id === id))
-                }
+                onOpenItem={(id, noteIndex) => {
+                  if (typeof noteIndex === 'number') handleMarkNotificationRead(noteIndex);
+                  handleOpenItem(state.items.find((i) => i.id === id));
+                }}
+                onMarkRead={handleMarkNotificationRead}
+                onMarkAllRead={handleMarkAllNotificationsRead}
                 onClearInbox={() => {
                   setState((prev) => ({ ...prev, inbox: [] }));
                   void clearServerNotifications().catch(() => {
@@ -2013,6 +2153,7 @@ export default function App() {
                 onOpenInbox={() => handleSelectTab('inbox')}
                 notificationDelivery={notificationDelivery}
                 onSendTestPush={handleTestPush}
+                onUpdateTaste={(taste) => setState((prev) => ({ ...prev, taste }))}
               />
             )}
             </div>
@@ -2028,6 +2169,7 @@ export default function App() {
       <Toast
         toast={toast}
         onAction={handleToastAction}
+        onSecondaryAction={handleToastSecondaryAction}
         onDismiss={() => setToast(null)}
       />
 
@@ -2123,6 +2265,14 @@ export default function App() {
         onSelectFront={handleBringToFront}
         onSkip={handleSkip}
         onOpenAddUrl={() => setAddUrlOpen(true)}
+      />
+
+      <HideSimilarSheet
+        item={hideSimilarItem}
+        waitingItems={waitingItems}
+        onClose={() => setHideSimilarItem(null)}
+        onUndoSkip={handleUndoSkip}
+        onMute={handleMuteSimilar}
       />
     </div>
   );

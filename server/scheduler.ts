@@ -119,6 +119,7 @@ async function runSchedulerTick(): Promise<void> {
         strictMatch: store.config.strictMatch !== false,
         officialOnly: Boolean(store.config.officialOnly),
         minMatch: store.config.minMatch,
+        taste: store.config.taste,
         profile: store.config.profileSummary,
         sources: store.config.customSources,
         existingUrls: store.discovered.map((i) => i.url),

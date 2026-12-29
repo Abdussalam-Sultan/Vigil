@@ -386,6 +386,7 @@ export function loadState(): VigilState {
       typeof merged.writingStyleNote === 'string'
         ? merged.writingStyleNote.slice(0, 300)
         : '';
+    merged.taste = normalizeTaste(merged.taste);
 
     merged.items = (merged.items || []).map((item) =>
       item.st === 'busy' ? { ...item, st: 'need' } : item
@@ -395,6 +396,114 @@ export function loadState(): VigilState {
   } catch {
     return { ...INITIAL_STATE };
   }
+}
+
+export function normalizeTaste(
+  raw: VigilState['taste'] | undefined
+): NonNullable<VigilState['taste']> {
+  const cleanList = (arr: unknown, max: number) =>
+    Array.isArray(arr)
+      ? Array.from(
+          new Set(
+            arr
+              .map((s) => String(s || '').trim().slice(0, 80))
+              .filter(Boolean)
+          )
+        ).slice(0, max)
+      : [];
+
+  return {
+    mutedProviders: cleanList(raw?.mutedProviders, 40),
+    mutedCategories: cleanList(raw?.mutedCategories, 20),
+    mutedKeywords: cleanList(raw?.mutedKeywords, 40),
+    likedCategories: cleanList(raw?.likedCategories, 20),
+    likedProviders: cleanList(raw?.likedProviders, 40),
+    recentFeedback: Array.isArray(raw?.recentFeedback)
+      ? raw.recentFeedback
+          .filter(
+            (e) =>
+              e &&
+              typeof e === 'object' &&
+              typeof e.title === 'string' &&
+              (e.action === 'skip' || e.action === 'mute' || e.action === 'like')
+          )
+          .slice(0, 40)
+      : [],
+  };
+}
+
+const MUTE_STOP_WORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'into',
+  'your',
+  'that',
+  'this',
+  'program',
+  'programme',
+  'opportunity',
+  'open',
+  'apply',
+  'now',
+  'remote',
+  'online',
+  'global',
+  'international',
+  'students',
+  'student',
+  'undergraduate',
+  'fellowship',
+  'scholarship',
+  'internship',
+  'intern',
+  'grant',
+  'award',
+  'annual',
+  'summer',
+  'spring',
+  'fall',
+  'winter',
+  'cohort',
+  'application',
+]);
+
+export function extractQuickMuteKeywords(title: string, provider?: string): string[] {
+  const provLower = (provider || '').toLowerCase();
+  const tokens = title
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(
+      (tok) =>
+        tok.length >= 4 &&
+        !/^\d+$/.test(tok) &&
+        !MUTE_STOP_WORDS.has(tok) &&
+        !(provLower && provLower.includes(tok))
+    );
+  return Array.from(new Set(tokens)).slice(0, 3);
+}
+
+export function itemMatchesTasteMute(
+  item: { title: string; provider?: string; category?: string },
+  taste?: VigilState['taste']
+): boolean {
+  if (!taste) return false;
+  const prov = (item.provider || '').trim().toLowerCase();
+  const cat = (item.category || '').trim().toLowerCase();
+  const hay = `${item.title} ${prov} ${cat}`.toLowerCase();
+
+  if (prov && taste.mutedProviders.some((p) => prov === p.toLowerCase() || prov.includes(p.toLowerCase()))) {
+    return true;
+  }
+  if (cat && taste.mutedCategories.some((c) => cat === c.toLowerCase())) {
+    return true;
+  }
+  if (taste.mutedKeywords.some((kw) => kw.length >= 2 && hay.includes(kw.toLowerCase()))) {
+    return true;
+  }
+  return false;
 }
 
 export function saveState(state: VigilState): void {

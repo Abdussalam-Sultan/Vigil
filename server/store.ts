@@ -24,6 +24,24 @@ export interface DiscoveryRunLog {
   error?: string;
 }
 
+export interface TasteFeedbackEntry {
+  title: string;
+  provider?: string;
+  category?: string;
+  action: 'skip' | 'mute' | 'like';
+  reason?: string;
+  at: string;
+}
+
+export interface TastePreferences {
+  mutedProviders: string[];
+  mutedCategories: string[];
+  mutedKeywords: string[];
+  likedCategories: string[];
+  likedProviders: string[];
+  recentFeedback: TasteFeedbackEntry[];
+}
+
 export interface DiscoveryScheduleConfig {
   enabled: boolean;
   cadence: 'hourly' | 'every_3h' | 'every_6h' | 'daily' | 'weekdays' | 'weekly';
@@ -42,6 +60,7 @@ export interface DiscoveryScheduleConfig {
   autoApplyOnDiscover?: boolean;
   autoApplyMode?: 'fill_and_review' | 'submit_approved';
   autoApplyMaxPerRun?: number;
+  taste?: TastePreferences;
   profileSummary: {
     name?: string;
     email?: string;
@@ -319,6 +338,14 @@ const DEFAULT_STORE: PersistedDiscoveryStore = {
     minMatch: 65,
     autoApplyMode: 'fill_and_review',
     autoApplyMaxPerRun: 3,
+    taste: {
+      mutedProviders: [],
+      mutedCategories: [],
+      mutedKeywords: [],
+      likedCategories: [],
+      likedProviders: [],
+      recentFeedback: [],
+    },
     profileSummary: {},
     customSources: [],
   },

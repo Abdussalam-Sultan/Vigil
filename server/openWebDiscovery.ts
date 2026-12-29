@@ -4,6 +4,7 @@ import {
   normalizeQueryKeywords,
   resolveTargetDomains,
   type FundingPref,
+  type RelevanceTasteSignals,
   type WorkModePref,
 } from './relevance.ts';
 import { extractHostname } from './sources.ts';
@@ -38,6 +39,7 @@ export interface OpenWebQuery {
   excludeKeywords?: string;
   strictMatch?: boolean;
   officialOnly?: boolean;
+  taste?: RelevanceTasteSignals;
   profile: {
     country?: string;
     languages?: string;
@@ -852,6 +854,7 @@ export async function discoverFromOpenWeb(
     fundingPref: query.fundingPref || 'any',
     strictMatch: query.strictMatch !== false,
     officialOnly: Boolean(query.officialOnly),
+    taste: query.taste,
     profile: query.profile,
   };
 

@@ -3,10 +3,12 @@ import {
   AlertCircle,
   Archive,
   ArrowLeft,
+  CalendarDays,
   CheckCircle2,
   ChevronRight,
   Clock,
   Inbox,
+  LayoutList,
   Plus,
   SlidersHorizontal,
   X,
@@ -34,6 +36,19 @@ interface ApplicationsViewProps {
 }
 
 type DeadlineFilterKey = 'all' | 'soon' | 'open' | 'rolling' | 'closed';
+type AppsViewMode = 'groups' | 'timeline';
+
+const APPS_VIEW_MODE_KEY = 'vigil_apps_view_mode';
+
+function readStoredAppsViewMode(): AppsViewMode {
+  try {
+    return window.localStorage.getItem(APPS_VIEW_MODE_KEY) === 'timeline'
+      ? 'timeline'
+      : 'groups';
+  } catch {
+    return 'groups';
+  }
+}
 
 interface SectionDef {
   key: OpportunityStatus;
@@ -154,6 +169,16 @@ export function ApplicationsView({
   const [minFit, setMinFit] = useState<number>(0);
   const [sortBy, setSortBy] = useState<ApplicationSort>('deadline');
   const [showMoreFilters, setShowMoreFilters] = useState(false);
+  const [appsViewMode, setAppsViewMode] = useState<AppsViewMode>(readStoredAppsViewMode);
+
+  const updateAppsViewMode = (mode: AppsViewMode) => {
+    setAppsViewMode(mode);
+    try {
+      window.localStorage.setItem(APPS_VIEW_MODE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const jobsByOppId = useMemo(() => {
     const map = new Map<string, AutomationJobSummary>();
@@ -243,6 +268,47 @@ export function ApplicationsView({
       return { ...sec, list, dueSoon };
     }).filter((sec) => sec.list.length > 0);
   }, [baseMatched, sortBy]);
+
+  const timelineBuckets = useMemo(() => {
+    const active = baseMatched.filter((i) => i.st !== 'skip');
+    const due7: Opportunity[] = [];
+    const due30: Opportunity[] = [];
+    const later: Opportunity[] = [];
+    const pastOrDone: Opportunity[] = [];
+
+    for (const item of active) {
+      if (item.st === 'done') {
+        pastOrDone.push(item);
+        continue;
+      }
+      const d = daysUntil(item.deadline);
+      if (d !== null && d < 0) {
+        pastOrDone.push(item);
+      } else if (d !== null && d <= 7) {
+        due7.push(item);
+      } else if (d !== null && d <= 30) {
+        due30.push(item);
+      } else {
+        later.push(item);
+      }
+    }
+
+    const byDateAsc = (a: Opportunity, b: Opportunity) => {
+      const da = daysUntil(a.deadline);
+      const db = daysUntil(b.deadline);
+      if (da !== null && db !== null) return da - db;
+      if (da !== null) return -1;
+      if (db !== null) return 1;
+      return (b.match || 0) - (a.match || 0);
+    };
+
+    return [
+      { key: 'due7', label: 'Due within 7 days', tone: 'text-[var(--rd)]', list: due7.sort(byDateAsc) },
+      { key: 'due30', label: 'Due in 8–30 days', tone: 'text-[var(--am)]', list: due30.sort(byDateAsc) },
+      { key: 'later', label: 'Later & rolling', tone: 'text-[var(--tx)]', list: later.sort(byDateAsc) },
+      { key: 'done', label: 'Submitted & past', tone: 'text-[var(--mu)]', list: pastOrDone },
+    ].filter((b) => b.list.length > 0);
+  }, [baseMatched]);
 
   const currentSectionDef = activeSection
     ? SECTIONS.find((s) => s.key === activeSection) || null
@@ -516,22 +582,60 @@ export function ApplicationsView({
     );
   }
 
-  // Main Applications directory (sections collapsed into navigable rows)
+  // Main Applications directory (compact Groups | Timeline switch)
   return (
     <div className="mx-auto max-w-[780px]">
-      <div className="mb-[18px] flex items-center justify-between gap-[12px]">
-        <h1 className="font-display text-[27px] font-bold tracking-[-0.028em] text-[var(--tx)] sm:text-[31px]">
+      <div className="mb-[16px] flex items-center justify-between gap-[10px]">
+        <h1 className="font-display text-[26px] font-bold tracking-[-0.028em] text-[var(--tx)] sm:text-[30px]">
           Applications
         </h1>
-        <button
-          type="button"
-          onClick={onOpenAddUrl}
-          aria-label="Add opportunity from link"
-          title="Add link"
-          className="vigil-press flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--pr)] text-[var(--pt)] shrink-0 shadow-xs hover:opacity-92 lg:hidden"
-        >
-          <Plus className="h-[18px] w-[18px]" strokeWidth={2.3} />
-        </button>
+        <div className="flex shrink-0 items-center gap-[8px]">
+          {items.length > 0 && (
+            <div
+              role="group"
+              aria-label="Applications layout"
+              className="inline-flex h-[36px] items-center rounded-full border border-[var(--bd)] bg-[var(--s)] p-[3px] shadow-xs"
+            >
+              <button
+                type="button"
+                onClick={() => updateAppsViewMode('groups')}
+                aria-pressed={appsViewMode === 'groups'}
+                title="Grouped view"
+                className={`vigil-press inline-flex h-[28px] cursor-pointer items-center gap-[4px] rounded-full border-0 px-[9px] text-[12px] font-semibold ${
+                  appsViewMode === 'groups'
+                    ? 'bg-[var(--pl)] text-[var(--pr)]'
+                    : 'bg-transparent text-[var(--mu)] hover:text-[var(--tx)]'
+                }`}
+              >
+                <LayoutList className="h-[13.5px] w-[13.5px]" strokeWidth={2} />
+                <span className="hidden sm:inline">Groups</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => updateAppsViewMode('timeline')}
+                aria-pressed={appsViewMode === 'timeline'}
+                title="Timeline view"
+                className={`vigil-press inline-flex h-[28px] cursor-pointer items-center gap-[4px] rounded-full border-0 px-[9px] text-[12px] font-semibold ${
+                  appsViewMode === 'timeline'
+                    ? 'bg-[var(--pl)] text-[var(--pr)]'
+                    : 'bg-transparent text-[var(--mu)] hover:text-[var(--tx)]'
+                }`}
+              >
+                <CalendarDays className="h-[13.5px] w-[13.5px]" strokeWidth={2} />
+                <span className="hidden sm:inline">Timeline</span>
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onOpenAddUrl}
+            aria-label="Add opportunity from link"
+            title="Add link"
+            className="vigil-press flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--pr)] text-[var(--pt)] shadow-xs hover:opacity-92 lg:hidden"
+          >
+            <Plus className="h-[17px] w-[17px]" strokeWidth={2.3} />
+          </button>
+        </div>
       </div>
 
       {items.length > 0 && renderToolbar()}
@@ -568,6 +672,30 @@ export function ApplicationsView({
           </div>
         ) : (
           renderItemList(sortList(baseMatched))
+        )
+      ) : appsViewMode === 'timeline' ? (
+        timelineBuckets.length === 0 ? (
+          <div className="vigil-card rounded-[22px] px-[22px] py-[38px] text-center">
+            <p className="m-0 text-[14px] text-[var(--mu)]">
+              No active deadlines to plot yet.
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-[14px]">
+            {timelineBuckets.map((bucket) => (
+              <section key={bucket.key}>
+                <div className="mb-[7px] flex items-baseline justify-between gap-[8px] px-[4px]">
+                  <h2 className={`font-display m-0 text-[13.5px] font-bold ${bucket.tone}`}>
+                    {bucket.label}
+                  </h2>
+                  <span className="tabular-nums text-[12px] text-[var(--mu)]">
+                    {bucket.list.length}
+                  </span>
+                </div>
+                {renderItemList(bucket.list)}
+              </section>
+            ))}
+          </div>
         )
       ) : (
         <div className="vigil-card overflow-hidden rounded-[22px]">

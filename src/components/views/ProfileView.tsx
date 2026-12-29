@@ -26,6 +26,7 @@ import {
   Users,
   Clock,
   BookOpen,
+  X,
 } from 'lucide-react';
 import {
   CADENCE_OPTIONS,
@@ -165,6 +166,7 @@ interface ProfileViewProps {
   onOpenInbox: () => void;
   notificationDelivery?: NotificationDeliveryStatus | null;
   onSendTestPush?: () => Promise<void>;
+  onUpdateTaste?: (taste: NonNullable<VigilState['taste']>) => void;
 }
 
 const APPEARANCE_SELECT_OPTIONS: { value: ThemeMode; label: string }[] = [
@@ -256,6 +258,7 @@ export function ProfileView({
   onUpdateExcludeKeywords,
   onToggleStrictMatch,
   onToggleOfficialOnly,
+  onUpdateTaste,
   onUpdateQuery,
   onSetCap,
   onSetTime,
@@ -2151,6 +2154,151 @@ export function ProfileView({
                 <Stepper value={state.cap} onChange={onSetCap} />
               </div>
             </div>
+
+            {(() => {
+              const taste = state.taste || {
+                mutedProviders: [],
+                mutedCategories: [],
+                mutedKeywords: [],
+                likedCategories: [],
+                likedProviders: [],
+                recentFeedback: [],
+              };
+              const hasTaste =
+                taste.mutedProviders.length > 0 ||
+                taste.mutedCategories.length > 0 ||
+                taste.mutedKeywords.length > 0 ||
+                taste.likedProviders.length > 0 ||
+                taste.likedCategories.length > 0;
+              const removeChip = (
+                key:
+                  | 'mutedProviders'
+                  | 'mutedCategories'
+                  | 'mutedKeywords'
+                  | 'likedProviders'
+                  | 'likedCategories',
+                val: string
+              ) => {
+                onUpdateTaste?.({
+                  ...taste,
+                  [key]: taste[key].filter((item) => item !== val),
+                });
+              };
+              return (
+                <div className="mt-[20px] border-t border-[var(--bd)] pt-[16px]">
+                  <div className="mb-[8px] flex items-center justify-between gap-[8px]">
+                    <span className="text-[12.5px] font-semibold text-[var(--tx)]">
+                      Learned taste
+                    </span>
+                    {hasTaste && onUpdateTaste && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateTaste({
+                            mutedProviders: [],
+                            mutedCategories: [],
+                            mutedKeywords: [],
+                            likedCategories: [],
+                            likedProviders: [],
+                            recentFeedback: [],
+                          })
+                        }
+                        className="cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold text-[var(--mu)] hover:text-[var(--rd)]"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+
+                  {!hasTaste ? (
+                    <p className="m-0 text-[12.5px] leading-[1.45] text-[var(--mu)]">
+                      Vigil learns as you swipe: tap Prepare to boost similar matches, or Skip → Hide similar to mute noisy providers and keywords.
+                    </p>
+                  ) : (
+                    <div className="flex flex-col gap-[10px]">
+                      {(taste.mutedProviders.length > 0 ||
+                        taste.mutedCategories.length > 0 ||
+                        taste.mutedKeywords.length > 0) && (
+                        <div>
+                          <div className="mb-[5px] text-[11.5px] text-[var(--mu)]">
+                            Hidden from future searches
+                          </div>
+                          <div className="flex flex-wrap gap-[6px]">
+                            {taste.mutedProviders.map((v) => (
+                              <button
+                                key={`mp-${v}`}
+                                type="button"
+                                onClick={() => removeChip('mutedProviders', v)}
+                                className="vigil-press inline-flex cursor-pointer items-center gap-[5px] rounded-full border border-[var(--rd)]/30 bg-[var(--bg)] px-[10px] py-[4px] text-[12px] font-medium text-[var(--tx)] hover:border-[var(--rd)]"
+                              >
+                                <span className="text-[var(--rd)]">Provider:</span>
+                                <span>{v}</span>
+                                <X className="h-[11px] w-[11px] text-[var(--mu)]" />
+                              </button>
+                            ))}
+                            {taste.mutedCategories.map((v) => (
+                              <button
+                                key={`mc-${v}`}
+                                type="button"
+                                onClick={() => removeChip('mutedCategories', v)}
+                                className="vigil-press inline-flex cursor-pointer items-center gap-[5px] rounded-full border border-[var(--rd)]/30 bg-[var(--bg)] px-[10px] py-[4px] text-[12px] font-medium text-[var(--tx)] hover:border-[var(--rd)]"
+                              >
+                                <span className="text-[var(--rd)]">Type:</span>
+                                <span>{v}</span>
+                                <X className="h-[11px] w-[11px] text-[var(--mu)]" />
+                              </button>
+                            ))}
+                            {taste.mutedKeywords.map((v) => (
+                              <button
+                                key={`mk-${v}`}
+                                type="button"
+                                onClick={() => removeChip('mutedKeywords', v)}
+                                className="vigil-press inline-flex cursor-pointer items-center gap-[5px] rounded-full border border-[var(--rd)]/30 bg-[var(--bg)] px-[10px] py-[4px] text-[12px] font-medium text-[var(--tx)] hover:border-[var(--rd)]"
+                              >
+                                <span>“{v}”</span>
+                                <X className="h-[11px] w-[11px] text-[var(--mu)]" />
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {(taste.likedProviders.length > 0 || taste.likedCategories.length > 0) && (
+                        <div>
+                          <div className="mb-[5px] text-[11.5px] text-[var(--mu)]">
+                            Boosted from your activity
+                          </div>
+                          <div className="flex flex-wrap gap-[6px]">
+                            {taste.likedProviders.map((v) => (
+                              <button
+                                key={`lp-${v}`}
+                                type="button"
+                                onClick={() => removeChip('likedProviders', v)}
+                                className="vigil-press inline-flex cursor-pointer items-center gap-[5px] rounded-full border border-[var(--pr)]/35 bg-[var(--pl)]/55 px-[10px] py-[4px] text-[12px] font-medium text-[var(--pr)]"
+                              >
+                                <span>{v}</span>
+                                <X className="h-[11px] w-[11px]" />
+                              </button>
+                            ))}
+                            {taste.likedCategories.map((v) => (
+                              <button
+                                key={`lc-${v}`}
+                                type="button"
+                                onClick={() => removeChip('likedCategories', v)}
+                                className="vigil-press inline-flex cursor-pointer items-center gap-[5px] rounded-full border border-[var(--pr)]/35 bg-[var(--pl)]/55 px-[10px] py-[4px] text-[12px] font-medium text-[var(--pr)]"
+                              >
+                                <span>{v}</span>
+                                <X className="h-[11px] w-[11px]" />
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
 

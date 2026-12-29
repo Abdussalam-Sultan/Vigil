@@ -224,6 +224,14 @@ const LOCKED_REGION_RULES: Array<{ region: string; destAliases: string[]; re: Re
 const NON_ENGLISH_TITLE_RE =
   /\b(werkstudent|praktikum|praktikant|ausbildung|sachbearbeiter|mitarbeiter|kaufmann|kauffrau|entwickler|berater|ingenieur|buchhalter|vertrieb|für\s+|und\s+des|im\s+bereich|\(m\/w\/d\)|\(w\/m\/d\)|\(d\/m\/w\)|stage\s+de|alternance|développeur|ingénieur|comptable|prácticas|becario)\b/i;
 
+export interface RelevanceTasteSignals {
+  mutedProviders?: string[];
+  mutedCategories?: string[];
+  mutedKeywords?: string[];
+  likedCategories?: string[];
+  likedProviders?: string[];
+}
+
 export interface RelevanceContext {
   kinds: string[];
   domains?: string[];
@@ -235,6 +243,7 @@ export interface RelevanceContext {
   fundingPref?: FundingPref;
   strictMatch?: boolean;
   officialOnly?: boolean;
+  taste?: RelevanceTasteSignals;
   profile: {
     country?: string;
     languages?: string;
@@ -484,7 +493,7 @@ export function evaluateCandidateRelevance(
     };
   }
 
-  // 3. Explicit user excludeKeywords
+  // 3. Explicit user excludeKeywords & learned muted taste preferences
   const excludes = parseExcludeKeywords(context.excludeKeywords);
   for (const term of excludes) {
     const rx = term.includes(' ')
@@ -499,6 +508,56 @@ export function evaluateCandidateRelevance(
         matchedDomains: [],
         rejectReason: `Excluded keyword: "${term}".`,
       };
+    }
+  }
+
+  const taste = context.taste;
+  if (taste) {
+    const provLower = provider.toLowerCase();
+    const catLower = catText.toLowerCase();
+    for (const mp of taste.mutedProviders || []) {
+      const clean = mp.trim().toLowerCase();
+      if (clean && (provLower === clean || provLower.includes(clean))) {
+        return {
+          allowed: false,
+          score: 0,
+          reasons: [],
+          watch: '',
+          matchedDomains: [],
+          rejectReason: `Muted provider: "${mp}".`,
+        };
+      }
+    }
+    for (const mc of taste.mutedCategories || []) {
+      const clean = mc.trim().toLowerCase();
+      if (clean && catLower && (catLower === clean || catLower.includes(clean))) {
+        return {
+          allowed: false,
+          score: 0,
+          reasons: [],
+          watch: '',
+          matchedDomains: [],
+          rejectReason: `Muted category: "${mc}".`,
+        };
+      }
+    }
+    for (const mk of taste.mutedKeywords || []) {
+      const clean = mk.trim().toLowerCase();
+      if (clean.length >= 2) {
+        const rx = clean.includes(' ')
+          ? new RegExp(escapeRegex(clean), 'i')
+          : new RegExp(`\\b${escapeRegex(clean)}\\b`, 'i');
+        if (rx.test(fullHay)) {
+          return {
+            allowed: false,
+            score: 0,
+            reasons: [],
+            watch: '',
+            matchedDomains: [],
+            rejectReason: `Muted keyword: "${mk}".`,
+          };
+        }
+      }
     }
   }
 
@@ -862,6 +921,18 @@ export function evaluateCandidateRelevance(
   // Small boost if focus keywords in title
   if (queryKeywords.some((kw) => titleAndTags.includes(kw))) {
     score += 4;
+  }
+
+  // Gentle learned taste boosts from past Prepare / positive actions
+  if (taste) {
+    const provLower = provider.toLowerCase();
+    const catLower = catText.toLowerCase();
+    if (provLower && (taste.likedProviders || []).some((p) => p.trim() && provLower.includes(p.trim().toLowerCase()))) {
+      score += 6;
+      reasons.push('From a provider you liked');
+    } else if (catLower && (taste.likedCategories || []).some((c) => c.trim() && catLower.includes(c.trim().toLowerCase()))) {
+      score += 4;
+    }
   }
 
   // Clamp honestly

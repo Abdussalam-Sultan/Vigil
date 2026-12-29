@@ -321,4 +321,12 @@ export const INITIAL_STATE: VigilState = {
   autoApplyMaxPerRun: 3,
   writingTone: 'natural',
   writingStyleNote: '',
+  taste: {
+    mutedProviders: [],
+    mutedCategories: [],
+    mutedKeywords: [],
+    likedCategories: [],
+    likedProviders: [],
+    recentFeedback: [],
+  },
 };

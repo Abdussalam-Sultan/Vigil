@@ -83,6 +83,7 @@ export async function autoQueueDiscoveredOpportunities(
     excludeKeywords: config.excludeKeywords || '',
     strictMatch: config.strictMatch !== false,
     officialOnly: Boolean(config.officialOnly),
+    taste: config.taste,
     profile,
   };
 

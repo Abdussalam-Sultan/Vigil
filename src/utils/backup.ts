@@ -11,7 +11,7 @@ import type {
   VigilState,
   WritingTone,
 } from '../types/vigil';
-import { todayKey } from './vigil';
+import { normalizeTaste, todayKey } from './vigil';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_TONES = new Set<WritingTone>([
@@ -176,6 +176,7 @@ export function parseVigilBackup(rawText: string): ParsedVigilBackup {
     typeof candidateRaw.writingStyleNote === 'string'
       ? candidateRaw.writingStyleNote.slice(0, 300)
       : '';
+  merged.taste = normalizeTaste(candidateRaw.taste as VigilState['taste']);
 
   const exportedAt = typeof root.exportedAt === 'string' ? root.exportedAt : undefined;
 
@@ -260,5 +261,31 @@ export function mergeVigilBackup(current: VigilState, incoming: VigilState): Vig
     sources: mergedSources,
     writingTone: current.writingTone || incoming.writingTone || 'natural',
     writingStyleNote: current.writingStyleNote?.trim() || incoming.writingStyleNote?.trim() || '',
+    taste: normalizeTaste({
+      mutedProviders: [
+        ...(current.taste?.mutedProviders || []),
+        ...(incoming.taste?.mutedProviders || []),
+      ],
+      mutedCategories: [
+        ...(current.taste?.mutedCategories || []),
+        ...(incoming.taste?.mutedCategories || []),
+      ],
+      mutedKeywords: [
+        ...(current.taste?.mutedKeywords || []),
+        ...(incoming.taste?.mutedKeywords || []),
+      ],
+      likedCategories: [
+        ...(current.taste?.likedCategories || []),
+        ...(incoming.taste?.likedCategories || []),
+      ],
+      likedProviders: [
+        ...(current.taste?.likedProviders || []),
+        ...(incoming.taste?.likedProviders || []),
+      ],
+      recentFeedback: [
+        ...(current.taste?.recentFeedback || []),
+        ...(incoming.taste?.recentFeedback || []),
+      ],
+    }),
   };
 }
