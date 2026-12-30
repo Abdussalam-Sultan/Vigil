@@ -189,9 +189,10 @@ async function sendWebPushNotifications(
 
   const appUrl = process.env.APP_URL?.trim().replace(/\/+$/, '') || '';
   const baseUrl = /^https:\/\//i.test(appUrl) ? appUrl : '/';
+  const sep = baseUrl.includes('?') ? '&' : '?';
   const targetUrl = note.opportunityId
-    ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}open=${encodeURIComponent(note.opportunityId)}`
-    : baseUrl;
+    ? `${baseUrl}${sep}open=${encodeURIComponent(note.opportunityId)}&tab=today`
+    : `${baseUrl}${sep}tab=today`;
   const payload = JSON.stringify({
     id: note.id,
     opportunityId: note.opportunityId || '',

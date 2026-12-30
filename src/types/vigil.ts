@@ -394,6 +394,8 @@ export interface AutomationJobSummary {
 
 export interface AutomationStatusResponse {
   githubDispatchConfigured: boolean;
+  localRunnerAvailable?: boolean;
+  runnerMode?: 'github_actions' | 'built_in' | 'unavailable';
   automationSecretConfigured: boolean;
   workflowFile: string;
   repoConfigured: boolean;

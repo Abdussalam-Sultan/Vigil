@@ -180,22 +180,26 @@ export default function App() {
   ]);
 
   // Load server discovery status, run history, and any opportunities found automatically in background
-  const refreshDiscoveryStatus = useCallback(async (mergeBackground = false) => {
+  const refreshDiscoveryStatus = useCallback(async (mergeBackground = false): Promise<Opportunity[]> => {
     try {
       const status = await fetchDiscoveryStatus();
       setRuns(status.runs || []);
 
-      if (mergeBackground && status.recentDiscovered && status.recentDiscovered.length > 0) {
+      const recent = (status.recentDiscovered || []).map((x) => ({
+        ...x,
+        st: 'new' as const,
+        ans: {},
+      }));
+
+      if (mergeBackground && recent.length > 0) {
         setState((prev) => {
-          const seenUrls = new Set(prev.items.map((x) => x.url.toLowerCase()));
-          const seenTitles = new Set(prev.items.map((x) => x.title.toLowerCase()));
-          const fresh = status.recentDiscovered!
-            .filter(
-              (x) =>
-                !seenUrls.has((x.url || '').toLowerCase()) &&
-                !seenTitles.has((x.title || '').toLowerCase())
-            )
-            .map((x) => ({ ...x, st: 'new' as const, ans: {} }));
+          const seenUrls = new Set(prev.items.map((x) => (x.url || '').toLowerCase()));
+          const seenTitles = new Set(prev.items.map((x) => (x.title || '').toLowerCase()));
+          const fresh = recent.filter(
+            (x) =>
+              !seenUrls.has((x.url || '').toLowerCase()) &&
+              !seenTitles.has((x.title || '').toLowerCase())
+          );
 
           if (fresh.length === 0) return prev;
           return {
@@ -204,8 +208,10 @@ export default function App() {
           };
         });
       }
+      return recent;
     } catch {
       // Ignore transient status check errors on mount
+      return [];
     }
   }, []);
 
@@ -288,32 +294,117 @@ export default function App() {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
   }, [toast]);
 
-  const openOpportunityById = useCallback((oppId?: string) => {
-    if (!oppId) return;
-    const found = stateRef.current.items.find((i) => i.id === oppId);
-    if (!found) return;
-    setQueueOpen(false);
-    setAddUrlOpen(false);
-    setSheetId(found.id);
-    if (found.st === 'new') {
-      setTab('today');
-    } else if (found.st === 'ready' || found.st === 'done' || found.st === 'need') {
-      setTab('pipe');
-    }
-  }, []);
+  const openOpportunityById = useCallback(
+    async (oppId?: string, fallbackTab: TabKey = 'today') => {
+      let found = oppId
+        ? stateRef.current.items.find((i) => i.id === oppId)
+        : undefined;
+      let syncedRecent: Opportunity[] = [];
 
-  // Open exact application from ?open=<id> query param (cold Web Push open) or SW postMessage (already-open app)
+      if (!found) {
+        syncedRecent = await refreshDiscoveryStatus(true);
+        if (oppId) {
+          found = stateRef.current.items.find((i) => i.id === oppId);
+          if (!found && syncedRecent.length > 0) {
+            const matchById = syncedRecent.find((i) => i.id === oppId);
+            if (matchById) {
+              found =
+                stateRef.current.items.find(
+                  (i) =>
+                    (i.url && matchById.url && i.url.toLowerCase() === matchById.url.toLowerCase()) ||
+                    i.title.toLowerCase() === matchById.title.toLowerCase()
+                ) || matchById;
+            }
+          }
+        }
+      }
+
+      setQueueOpen(false);
+      setAddUrlOpen(false);
+
+      if (found) {
+        if (found.st === 'new') {
+          const targetId = found.id;
+          const targetFallback = found;
+          setState((prev) => {
+            const existsIdx = prev.items.findIndex((i) => i.id === targetId);
+            if (existsIdx === 0) return prev;
+            if (existsIdx > 0) {
+              const target = prev.items[existsIdx];
+              const rest = prev.items.filter((i) => i.id !== targetId);
+              return { ...prev, items: [target, ...rest] };
+            }
+            const seenUrls = new Set(prev.items.map((x) => (x.url || '').toLowerCase()));
+            const seenTitles = new Set(prev.items.map((x) => (x.title || '').toLowerCase()));
+            if (
+              seenUrls.has((targetFallback.url || '').toLowerCase()) ||
+              seenTitles.has((targetFallback.title || '').toLowerCase())
+            ) {
+              return prev;
+            }
+            return { ...prev, items: [targetFallback, ...prev.items] };
+          });
+          setSheetId(null);
+          setTab('today');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } else {
+          setSheetId(found.id);
+          if (found.st === 'ready' || found.st === 'done' || found.st === 'need') {
+            setTab('pipe');
+          }
+        }
+        return;
+      }
+
+      const existingUrls = new Set(
+        stateRef.current.items.map((x) => (x.url || '').toLowerCase()).filter(Boolean)
+      );
+      const existingTitles = new Set(
+        stateRef.current.items.map((x) => (x.title || '').toLowerCase()).filter(Boolean)
+      );
+      const hasNewSynced = syncedRecent.some(
+        (x) =>
+          !existingUrls.has((x.url || '').toLowerCase()) &&
+          !existingTitles.has((x.title || '').toLowerCase())
+      );
+      const hasWaiting =
+        stateRef.current.items.some((i) => i.st === 'new') || hasNewSynced;
+      setSheetId(null);
+      if (hasWaiting || fallbackTab === 'today') {
+        setTab(hasWaiting ? 'today' : 'search');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        showToast(
+          hasWaiting
+            ? 'Synced latest matches'
+            : 'Synced latest search results — no waiting matches right now'
+        );
+      } else {
+        setTab(fallbackTab);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [refreshDiscoveryStatus, showToast]
+  );
+
+  // Open exact application from ?open=<id>&tab=<tab> query params (cold Web Push open) or SW postMessage (already-open app)
   useEffect(() => {
     if (!state.done) return;
     try {
       const params = new URLSearchParams(window.location.search);
       const openId = params.get('open');
-      if (openId) {
-        openOpportunityById(openId);
+      const rawTab = params.get('tab');
+      const validTabs: TabKey[] = ['today', 'search', 'pipe', 'inbox', 'me'];
+      const targetTab =
+        rawTab && validTabs.includes(rawTab as TabKey)
+          ? (rawTab as TabKey)
+          : 'today';
+      if (openId || rawTab) {
         params.delete('open');
+        params.delete('tab');
         const nextSearch = params.toString();
         const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
         window.history.replaceState({}, '', nextUrl);
+        void openOpportunityById(openId || undefined, targetTab);
       }
     } catch {
       // Ignore restricted history APIs
@@ -323,9 +414,16 @@ export default function App() {
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
     const onSwMessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; opportunityId?: string } | undefined;
-      if (data?.type === 'VIGIL_OPEN_OPPORTUNITY' && data.opportunityId) {
-        openOpportunityById(data.opportunityId);
+      const data = event.data as
+        | { type?: string; opportunityId?: string; tab?: string }
+        | undefined;
+      if (data?.type === 'VIGIL_OPEN_OPPORTUNITY') {
+        const validTabs: TabKey[] = ['today', 'search', 'pipe', 'inbox', 'me'];
+        const targetTab =
+          data.tab && validTabs.includes(data.tab as TabKey)
+            ? (data.tab as TabKey)
+            : 'today';
+        void openOpportunityById(data.opportunityId || undefined, targetTab);
       }
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
@@ -334,6 +432,7 @@ export default function App() {
 
   const pushNotification = useCallback(
     (title: string, body: string, id?: string) => {
+      const isSearchAlert = /new match|match(?:es)? found|search/i.test(title);
       const entry = {
         t: title,
         b: body,
@@ -347,8 +446,8 @@ export default function App() {
       }));
       showToast(
         title,
-        id ? 'Open' : undefined,
-        id ? () => openOpportunityById(id) : undefined
+        id || isSearchAlert ? 'Open' : undefined,
+        id || isSearchAlert ? () => void openOpportunityById(id, 'today') : undefined
       );
       try {
         if (
@@ -357,10 +456,10 @@ export default function App() {
           Notification.permission === 'granted'
         ) {
           const browserNotif = new Notification(title, { body });
-          if (id) {
+          if (id || isSearchAlert) {
             browserNotif.onclick = () => {
               window.focus();
-              openOpportunityById(id);
+              void openOpportunityById(id, 'today');
               browserNotif.close();
             };
           }
@@ -493,12 +592,24 @@ export default function App() {
           };
         });
 
+        const hasSearchAlert = freshEntries.some(
+          (e) => e.level !== 'error' && /new match|match(?:es)? found|search/i.test(e.t)
+        );
+        if (hasSearchAlert) {
+          void refreshDiscoveryStatus(true);
+        }
+
         const latestUnread = freshEntries.find((e) => !e.r);
         if (notifyToasts && latestUnread) {
+          const isSearchAlert =
+            latestUnread.level !== 'error' &&
+            /new match|match(?:es)? found|search/i.test(latestUnread.t);
           showToast(
             latestUnread.t,
-            latestUnread.id ? 'Open' : undefined,
-            latestUnread.id ? () => openOpportunityById(latestUnread.id) : undefined
+            latestUnread.id || isSearchAlert ? 'Open' : undefined,
+            latestUnread.id || isSearchAlert
+              ? () => void openOpportunityById(latestUnread.id, 'today')
+              : undefined
           );
           try {
             if (
@@ -507,11 +618,11 @@ export default function App() {
               Notification.permission === 'granted'
             ) {
               const browserNotif = new Notification(latestUnread.t, { body: latestUnread.b });
-              if (latestUnread.id) {
+              if (latestUnread.id || isSearchAlert) {
                 const targetId = latestUnread.id;
                 browserNotif.onclick = () => {
                   window.focus();
-                  openOpportunityById(targetId);
+                  void openOpportunityById(targetId, 'today');
                   browserNotif.close();
                 };
               }
@@ -524,7 +635,7 @@ export default function App() {
         // Ignore transient errors
       }
     },
-    [openOpportunityById, showToast]
+    [openOpportunityById, refreshDiscoveryStatus, showToast]
   );
 
   const syncDocsInFlightRef = useRef<Promise<VigilState> | null>(null);
@@ -761,11 +872,11 @@ export default function App() {
         } else {
           pushNotification(
             isSubmit
-              ? 'Approved submit queued for Playwright'
+              ? 'Approved submit queued'
               : autoTriggered
-                ? 'Draft ready — queued for Playwright'
-                : 'Queued for Playwright auto-fill',
-            `${item.title}: will run on the next GitHub Actions check. Add GITHUB_TOKEN & GITHUB_REPO for instant runs.`,
+                ? 'Draft ready — queued'
+                : 'Queued for auto-fill',
+            `${item.title}: will run as soon as the browser runner is ready.`,
             item.id
           );
         }
@@ -963,7 +1074,8 @@ export default function App() {
               : '';
           pushNotification(
             `${fresh.length} new match${fresh.length > 1 ? 'es' : ''} found`,
-            `Top pick: ${fresh[0].title} (${run.officialCount} official${dupNote})`
+            `Top pick: ${fresh[0].title} (${run.officialCount} official${dupNote})`,
+            fresh[0].id
           );
           showToast(
             `${fresh.length} new match${fresh.length > 1 ? 'es' : ''}`,
@@ -1126,11 +1238,8 @@ export default function App() {
       );
       if (alreadyHasJob) continue;
       const missing = missingRequirements(stateRef.current, item);
-      if (missing.length === 0 && (item.req || []).length > 0) {
+      if (missing.length === 0) {
         void runGenerate(item.id, stateRef.current.autoApplyMode || 'fill_and_review');
-      } else if (missing.length === 0) {
-        // No scanned fields yet — run safe fill_and_review/scan first instead of blind submit
-        void runGenerate(item.id, 'fill_and_review');
       } else {
         setState((prev) => ({
           ...prev,
@@ -1200,6 +1309,9 @@ export default function App() {
 
   const handleSelectTab = (next: TabKey) => {
     setTab(next);
+    if (next === 'inbox' || next === 'today') {
+      void refreshDiscoveryStatus(true);
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -2028,9 +2140,11 @@ export default function App() {
             {tab === 'inbox' && (
               <InboxView
                 inbox={state.inbox}
-                onOpenItem={(id, noteIndex) => {
+                onOpenItem={(id, noteIndex, note) => {
                   if (typeof noteIndex === 'number') handleMarkNotificationRead(noteIndex);
-                  handleOpenItem(state.items.find((i) => i.id === id));
+                  if (id || (note && note.level !== 'error' && /new match|match(?:es)? found|search/i.test(note.t))) {
+                    void openOpportunityById(id, 'today');
+                  }
                 }}
                 onMarkRead={handleMarkNotificationRead}
                 onMarkAllRead={handleMarkAllNotificationsRead}
@@ -2185,7 +2299,9 @@ export default function App() {
               ) || null
             : null
         }
-        githubDispatchConfigured={Boolean(automation?.githubDispatchConfigured)}
+        githubDispatchConfigured={Boolean(
+          automation?.githubDispatchConfigured || automation?.localRunnerAvailable
+        )}
         autoRunWhenReady={state.autoRunWhenReady !== false}
         onToggleAutoRun={(enabled) =>
           setState((prev) => ({ ...prev, autoRunWhenReady: enabled }))

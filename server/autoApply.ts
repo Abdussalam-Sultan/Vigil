@@ -1,8 +1,11 @@
 import {
   createScheduledJob,
-  dispatchGitHubWorkflow,
   getAutomationConfig,
 } from './automation.ts';
+import {
+  dispatchAutomationJob,
+  isLocalPlaywrightAvailableSync,
+} from './localRunner.ts';
 import { generateTailoredApplicationPack } from './discovery.ts';
 import { listStoredDocuments } from './files.ts';
 import { createServerNotification } from './notifications.ts';
@@ -202,9 +205,12 @@ export async function autoQueueDiscoveredOpportunities(
         status: job.status,
       });
 
-      if (autoCfg.githubDispatchConfigured) {
+      const localAvailable = isLocalPlaywrightAvailableSync();
+      const canDispatchNow = autoCfg.githubDispatchConfigured || localAvailable;
+
+      if (canDispatchNow) {
         try {
-          await dispatchGitHubWorkflow(job.id);
+          await dispatchAutomationJob(job.id);
           dispatched += 1;
         } catch (err) {
           console.warn(
@@ -215,11 +221,13 @@ export async function autoQueueDiscoveredOpportunities(
       }
 
       createServerNotification({
-        title: mode === 'submit_approved' ? 'Auto-submit queued' : 'Auto-fill queued',
+        title: mode === 'submit_approved' ? 'Auto-submit started' : 'Auto-fill started',
         body: `${item.title}${item.provider ? ` — ${item.provider}` : ''}. ${
           autoCfg.githubDispatchConfigured
-            ? 'Runner started in the background.'
-            : 'Will run on the next scheduled check.'
+            ? 'Cloud runner started in the background.'
+            : localAvailable
+              ? 'Built-in browser started in the background.'
+              : 'Will run on the next scheduled check.'
         }`,
         level: 'info',
         opportunityId: item.id,

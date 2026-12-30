@@ -19,6 +19,7 @@
 
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -1325,16 +1326,86 @@ async function postProgress(apiBase, secret, jobId, stage, stepIndex, detail) {
   }
 }
 
-async function loadPlaywright() {
-  try {
-    return await import('playwright');
-  } catch {
-    console.error('\nPlaywright is not installed yet.');
-    console.error('Install it with:');
-    console.error('  npm install -D playwright');
-    console.error('  npx playwright install chromium\n');
-    process.exit(1);
+const GLOBAL_PLAYWRIGHT_CANDIDATES = [
+  process.env.PLAYWRIGHT_MODULE_PATH,
+  '/usr/local/share/bun-global/node_modules/playwright',
+  '/usr/local/lib/node_modules/playwright',
+  '/usr/lib/node_modules/playwright',
+].filter(Boolean);
+
+function resolveChromiumExecutablePath() {
+  const explicit = (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || '').trim();
+  if (explicit && fs.existsSync(explicit)) return explicit;
+
+  const browsersDir = (process.env.PLAYWRIGHT_BROWSERS_PATH || '/ms-playwright').trim();
+  if (!browsersDir || !fs.existsSync(browsersDir)) return undefined;
+
+  const directCandidates = [
+    path.join(browsersDir, 'chrome-headless-shell-linux64', 'chrome-headless-shell'),
+    path.join(browsersDir, 'chrome-linux', 'chrome'),
+  ];
+  for (const candidate of directCandidates) {
+    if (fs.existsSync(candidate)) return candidate;
   }
+
+  try {
+    const entries = fs.readdirSync(browsersDir).sort().reverse();
+    for (const entry of entries) {
+      if (entry.startsWith('chromium_headless_shell-')) {
+        const p = path.join(browsersDir, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell');
+        if (fs.existsSync(p)) return p;
+      }
+      if (entry.startsWith('chromium-')) {
+        const p1 = path.join(browsersDir, entry, 'chrome-linux', 'chrome');
+        const p2 = path.join(browsersDir, entry, 'chrome-linux64', 'chrome');
+        if (fs.existsSync(p1)) return p1;
+        if (fs.existsSync(p2)) return p2;
+      }
+    }
+  } catch {
+    // Ignore unreadable browser cache directory
+  }
+  return undefined;
+}
+
+async function resolvePlaywright() {
+  try {
+    const mod = await import('playwright');
+    if (mod?.chromium) return mod;
+  } catch {
+    // Try global pre-installed module locations below
+  }
+
+  const req = createRequire(import.meta.url);
+  for (const candidate of GLOBAL_PLAYWRIGHT_CANDIDATES) {
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const mod = req(candidate);
+      if (mod?.chromium) return mod;
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
+function getPlaywrightLaunchOptions(headless = true) {
+  const executablePath = resolveChromiumExecutablePath();
+  return {
+    headless,
+    ...(executablePath ? { executablePath } : {}),
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+  };
+}
+
+async function loadPlaywright() {
+  const mod = await resolvePlaywright();
+  if (mod) return mod;
+  console.error('\nPlaywright is not installed yet.');
+  console.error('Install it with:');
+  console.error('  npm install -D playwright');
+  console.error('  npx playwright install chromium\n');
+  process.exit(1);
 }
 
 function mergeDiscoveredFields(existing, nextFields) {
@@ -1350,6 +1421,663 @@ function mergeDiscoveredFields(existing, nextFields) {
     });
   }
   return Array.from(map.values()).slice(0, 30);
+}
+
+async function executeJobWithBrowser(browser, job, hooks = {}) {
+  const {
+    runUrl,
+    resolveDocuments,
+    onProgress = async () => {},
+    onStepSnapshot = async () => {},
+    onComplete = async () => {},
+  } = hooks;
+
+  const safeId = SAFE_JOB_ID_RE.test(job.id) ? job.id : 'unknown_job';
+  const targetUrl = await validatePublicUrl(job.url);
+  if (!targetUrl) {
+    await onComplete('error', {
+      filledCount: 0,
+      filledFields: [],
+      uploadedFiles: [],
+      manualItems: [],
+      discoveredFields: [],
+      missingRequiredFields: [],
+      stepsVisited: 0,
+      requiresLogin: false,
+      hasCaptcha: false,
+      portalOpen: false,
+      summary: 'Skipped because the portal link is not a valid public HTTP/HTTPS address.',
+      error: 'Invalid or non-public portal URL.',
+      artifactRunUrl: runUrl,
+    }, []);
+    return;
+  }
+
+  const tempDocsDir = safeArtifactPath(`tmp_${safeId}`);
+  console.log(`Running job ${safeId} (${job.mode}): ${job.title} -> ${targetUrl}`);
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    userAgent:
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  });
+  // tsx/esbuild injects __name() inside functions serialized via page.evaluate(); provide a safe no-op in browser contexts
+  await context.addInitScript(
+    'if (typeof globalThis.__name === "undefined") { globalThis.__name = function(fn) { return fn; }; }'
+  );
+  const page = await context.newPage();
+  const consoleLogs = [];
+  const pushConsole = (rawLevel, rawText) => {
+    const text = redactConsoleLine(rawText);
+    if (!text) return;
+    const level =
+      rawLevel === 'error' || rawLevel === 'warning' || rawLevel === 'warn'
+        ? rawLevel === 'warning' ? 'warn' : rawLevel
+        : rawLevel === 'info'
+          ? 'info'
+          : 'log';
+    consoleLogs.push({ at: new Date().toISOString(), level, text });
+    if (consoleLogs.length > 60) consoleLogs.shift();
+  };
+  page.on('console', (msg) => {
+    pushConsole(msg.type(), msg.text());
+  });
+  page.on('pageerror', (err) => {
+    pushConsole('error', err instanceof Error ? err.message : String(err));
+  });
+
+  const emitSnapshot = async (step, title, note) => {
+    try {
+      let imageBase64 = '';
+      try {
+        const buf = await page.screenshot({
+          type: 'jpeg',
+          quality: 68,
+          fullPage: false,
+          timeout: 10_000,
+        });
+        if (buf && buf.byteLength > 0 && buf.byteLength <= 2.8 * 1024 * 1024) {
+          imageBase64 = buf.toString('base64');
+        }
+      } catch {
+        // Screenshot optional if page is transitioning
+      }
+      const pageUrl = (() => {
+        try {
+          const u = page.url();
+          return /^https:\/\//i.test(u) ? u : undefined;
+        } catch {
+          return undefined;
+        }
+      })();
+      await onStepSnapshot({
+        step,
+        title,
+        note: note ? String(note).slice(0, 200) : undefined,
+        url: pageUrl,
+        ...(imageBase64 ? { imageBase64, mimeType: 'image/jpeg' } : {}),
+        consoleLogs: consoleLogs.slice(-60),
+      });
+    } catch {
+      // Non-blocking snapshot hook
+    }
+  };
+
+  try {
+    const debugNotes = [];
+    let attempts = 1;
+    let submitStrategy = '';
+    let fallbackUsed = '';
+    let validationErrors = [];
+    const needsDocs = job.mode === 'fill_and_review' || job.mode === 'submit_approved';
+    await onProgress(
+      'browser',
+      2,
+      needsDocs && (job.payload?.documents || []).length > 0
+        ? 'Browser started — preparing your attached files…'
+        : 'Browser started — opening the portal…'
+    );
+
+    const localDocs = needsDocs && typeof resolveDocuments === 'function'
+      ? await resolveDocuments(job.payload?.documents || [], tempDocsDir)
+      : [];
+
+    try {
+      await gotoWithRetry(page, targetUrl, debugNotes, 'portal');
+    } catch (navErr) {
+      attempts = 2;
+      debugNotes.push(`Retrying initial navigation in a fresh load: ${navErr instanceof Error ? navErr.message.slice(0, 120) : navErr}`);
+      await sleep(1800);
+      await gotoWithRetry(page, targetUrl, debugNotes, 'portal retry');
+    }
+
+    await onProgress(
+      'scan',
+      3,
+      'Checking portal status and looking for the application form…'
+    );
+
+    let gates = await detectPortalGates(page);
+    await emitSnapshot('open', 'Portal opened', gates.pageTitle || targetUrl);
+
+    let formScope = page;
+    let filled = [];
+    let filledDetails = [];
+    let uploadedFiles = [];
+    let skipped = [];
+    let discoveredFields = [];
+    let missingRequiredFields = [];
+    let followedApplyLink = false;
+    let stepsVisited = 1;
+    const visitedUrls = new Set([page.url()]);
+
+    if (!gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+      // Follow an embedded form iframe or Apply link/button (up to 3 hops) until >= 2 real form fields appear
+      for (let hop = 0; hop < 3; hop += 1) {
+        const currentFields = await extractVisibleFormFields(page, 1);
+        if (currentFields.length >= 2) break;
+
+        const embeddedUrl = await findEmbeddedFormUrl(page);
+        if (embeddedUrl && !visitedUrls.has(embeddedUrl)) {
+          const safeEmbedUrl = await validatePublicUrl(embeddedUrl);
+          if (safeEmbedUrl && !visitedUrls.has(safeEmbedUrl)) {
+            visitedUrls.add(safeEmbedUrl);
+            console.log(`Opening embedded form iframe: ${safeEmbedUrl}`);
+            await onProgress(
+              'scan',
+              3,
+              'Found an embedded application form — opening it directly…'
+            );
+            try {
+              await page.goto(safeEmbedUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
+              await page.waitForTimeout(2200);
+              followedApplyLink = true;
+              gates = await detectPortalGates(page);
+              if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
+              continue;
+            } catch (embedErr) {
+              console.warn('Could not open embedded form:', embedErr instanceof Error ? embedErr.message : embedErr);
+            }
+          }
+        }
+
+        const trigger = await findApplyTrigger(page);
+        if (!trigger) break;
+
+        if (trigger.kind === 'link' && trigger.href) {
+          const safeApplyUrl = await validatePublicUrl(trigger.href);
+          if (!safeApplyUrl || visitedUrls.has(safeApplyUrl)) break;
+          visitedUrls.add(safeApplyUrl);
+          console.log(`Following Apply link: ${safeApplyUrl}`);
+          await onProgress(
+            'scan',
+            3,
+            `Opening the application link (${trigger.text || 'Apply'})…`
+          );
+          try {
+            await page.goto(safeApplyUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
+            await page.waitForTimeout(1800);
+            followedApplyLink = true;
+          } catch (navErr) {
+            console.warn('Could not open Apply link:', navErr instanceof Error ? navErr.message : navErr);
+            break;
+          }
+        } else {
+          console.log(`Clicking Apply button: ${trigger.text}`);
+          await onProgress(
+            'scan',
+            3,
+            `Clicking "${trigger.text}" to reach the form…`
+          );
+          try {
+            await page.getByRole('button', { name: trigger.text, exact: true }).first().click({ timeout: 5000 });
+            await page.waitForTimeout(1800);
+            followedApplyLink = true;
+          } catch {
+            break;
+          }
+        }
+
+        gates = await detectPortalGates(page);
+        if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
+      }
+      // Fallback: if the top-level page still has < 2 fields, inspect embedded child iframes in place
+      const topFieldsNow = await extractVisibleFormFields(page, 1).catch(() => []);
+      if (topFieldsNow.length < 2) {
+        const iframeCheck = await findActiveFormFrame(page);
+        if (iframeCheck.isIframe) {
+          formScope = iframeCheck.scope;
+          fallbackUsed = 'embedded_iframe';
+          debugNotes.push(`Switched into embedded iframe (${iframeCheck.fieldCount} fields detected).`);
+        }
+      }
+      if (followedApplyLink || fallbackUsed === 'embedded_iframe') {
+        await emitSnapshot(
+          'form',
+          'Form reached',
+          fallbackUsed === 'embedded_iframe' ? 'Embedded form detected' : gates.pageTitle || page.url()
+        );
+      }
+    }
+
+    if (job.mode === 'scan_fields' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+      const stepFields = await extractVisibleFormFields(formScope, 1);
+      discoveredFields = mergeDiscoveredFields(discoveredFields, stepFields);
+      missingRequiredFields = stepFields
+        .filter((f) => f.required && !f.filled)
+        .map(({ k, l, t, required, options, step }) => ({ k, l, t, required, step, ...(options ? { options } : {}) }));
+      await onProgress(
+        'fill',
+        4,
+        `Scanned ${discoveredFields.length} visible field${discoveredFields.length === 1 ? '' : 's'} — saving report…`
+      );
+    } else if ((job.mode === 'fill_and_review' || job.mode === 'submit_approved') && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+      const rules = buildFieldRules(job.payload || {});
+
+      for (let step = 1; step <= MAX_STEPS; step += 1) {
+        stepsVisited = step;
+        await onProgress(
+          'fill',
+          4,
+          step === 1
+            ? 'Filling matching answers on the form…'
+            : `Filling step ${step} of the application form…`
+        );
+        const textRes = await fillVisibleFields(formScope, rules);
+        filled = Array.from(new Set([...filled, ...textRes.filled]));
+        const detailMap = new Map(filledDetails.map((d) => [d.label.toLowerCase(), d]));
+        for (const d of textRes.filledDetails || []) {
+          detailMap.set(d.label.toLowerCase(), d);
+        }
+        filledDetails = Array.from(detailMap.values()).slice(0, 40);
+        skipped = Array.from(new Set([...skipped, ...textRes.skipped]));
+
+        const fileRes = await uploadMatchingFiles(formScope, localDocs);
+        uploadedFiles = Array.from(new Set([...uploadedFiles, ...fileRes.uploaded]));
+        skipped = Array.from(new Set([...skipped, ...fileRes.unmatched]));
+
+        if (step <= 3 && (textRes.filled.length > 0 || fileRes.uploaded.length > 0)) {
+          await emitSnapshot(
+            `fill_${step}`,
+            step === 1 ? 'Fields filled' : `Step ${step} filled`,
+            `${textRes.filled.length} field${textRes.filled.length === 1 ? '' : 's'}${fileRes.uploaded.length > 0 ? `, ${fileRes.uploaded.length} file${fileRes.uploaded.length === 1 ? '' : 's'}` : ''}`
+          );
+        }
+
+        const snapshotFields = await extractVisibleFormFields(formScope, step);
+        discoveredFields = mergeDiscoveredFields(discoveredFields, snapshotFields);
+
+        const stepMissing = snapshotFields
+          .filter((f) => f.required && !f.filled)
+          .map(({ k, l, t, required, options, step: s }) => ({
+            k,
+            l,
+            t,
+            required,
+            step: s,
+            ...(options ? { options } : {}),
+          }));
+        missingRequiredFields = mergeDiscoveredFields(missingRequiredFields, stepMissing);
+
+        // Advance to next step ONLY if we filled/uploaded something, no required field is blocking us, and a safe Next/Continue button exists
+        if (
+          step < MAX_STEPS &&
+          stepMissing.length === 0 &&
+          (textRes.filled.length > 0 || fileRes.uploaded.length > 0)
+        ) {
+          const nextBtn = await findSafeNextButton(formScope);
+          if (!nextBtn) break;
+          console.log(`Advancing safely via "${nextBtn.label}" (step ${step} -> ${step + 1})`);
+          debugNotes.push(`Advanced step ${step} -> ${step + 1} via "${nextBtn.label}".`);
+          await onProgress(
+            'fill',
+            4,
+            `Filled ${filled.length} field${filled.length === 1 ? '' : 's'} — moving to step ${step + 1}…`
+          );
+          const prevUrl = page.url();
+          try {
+            await nextBtn.locator.scrollIntoViewIfNeeded().catch(() => null);
+            await nextBtn.locator.click({ timeout: 5000 });
+            await page.waitForTimeout(2000);
+            gates = await detectPortalGates(page);
+            if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
+            const afterFields = await extractVisibleFormFields(formScope, step + 1);
+            if (page.url() === prevUrl && JSON.stringify(afterFields.map((f) => f.k)) === JSON.stringify(snapshotFields.map((f) => f.k))) {
+              debugNotes.push(`Step ${step} did not advance after clicking "${nextBtn.label}".`);
+              break;
+            }
+          } catch (stepErr) {
+            debugNotes.push(`Could not click Next button: ${stepErr instanceof Error ? stepErr.message.slice(0, 100) : stepErr}`);
+            break;
+          }
+        } else {
+          break;
+        }
+      }
+    }
+
+    let submitted = false;
+    let confirmationText = '';
+    let submitErrorReason = '';
+    const finalSafeUrl = (await validatePublicUrl(page.url())) || targetUrl;
+    let finalHost = 'this page';
+    try {
+      finalHost = new URL(finalSafeUrl).hostname.replace(/^www\./, '');
+    } catch {
+      // keep fallback
+    }
+    const hasSubmitOnPage = Boolean(await findSafeSubmitButton(formScope));
+    const formDetected =
+      discoveredFields.length >= 2 ||
+      uploadedFiles.length > 0 ||
+      (discoveredFields.length === 1 && filled.length > 0 && hasSubmitOnPage);
+    const noFormMessage = `Opened "${gates.pageTitle || finalHost}" (${finalHost}) — this looks like an info page, not the application form (no form fields found). Open the direct application link and try again.`;
+
+    // Strictly gated user-approved submission path with multi-strategy fallbacks
+    if (job.mode === 'submit_approved' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+      if (!formDetected) {
+        submitErrorReason = noFormMessage;
+      } else if (gates.visibleCaptchaChallenge) {
+        submitErrorReason =
+          'Stopped before Submit because the form has a visible verification check (reCAPTCHA). Vigil never bypasses CAPTCHAs — finish and submit on your device.';
+      } else if (missingRequiredFields.length > 0) {
+        submitErrorReason = `Stopped before Submit because ${missingRequiredFields.length} required field${missingRequiredFields.length === 1 ? ' is' : 's are'} still empty: ${missingRequiredFields.map((f) => f.l).slice(0, 4).join(', ')}.`;
+      } else if (filled.length === 0 && uploadedFiles.length === 0) {
+        submitErrorReason = 'Stopped before Submit because no matching form fields were filled.';
+      } else {
+        validationErrors = await extractValidationErrors(formScope);
+
+        if (validationErrors.length > 0) {
+          submitErrorReason = `Stopped before Submit — invalid or incomplete fields: ${validationErrors.slice(0, 4).join(', ')}.`;
+          debugNotes.push(`Blocked pre-submit due to ${validationErrors.length} validation error(s).`);
+        } else {
+          const submitBtn = await findSafeSubmitButton(formScope);
+          const preUrl = page.url();
+          const preFormCount = await formScope
+            .locator('form input:visible, form textarea:visible, form select:visible')
+            .count()
+            .catch(() => 0);
+
+          let clickSucceeded = false;
+
+          if (submitBtn) {
+            submitStrategy = 'scoped_submit_button';
+            await onProgress(
+              'review',
+              5,
+              `Clicking "${submitBtn.label}" and waiting for confirmation…`
+            );
+            try {
+              await submitBtn.locator.scrollIntoViewIfNeeded().catch(() => null);
+              await Promise.all([
+                page.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => null),
+                submitBtn.locator.click({ timeout: 6000 }),
+              ]);
+              await page.waitForTimeout(3000);
+              clickSucceeded = true;
+            } catch (clickErr) {
+              debugNotes.push(
+                `Primary click on "${submitBtn.label}" failed: ${clickErr instanceof Error ? clickErr.message.slice(0, 120) : clickErr}`
+              );
+              // Fallback 1: DOM click inside evaluate (handles sticky overlays or slight scroll intercept)
+              try {
+                await submitBtn.locator.evaluate((el) => el.click());
+                await page.waitForTimeout(3000);
+                submitStrategy = 'dom_click_fallback';
+                fallbackUsed = fallbackUsed ? `${fallbackUsed}+dom_click` : 'dom_click';
+                debugNotes.push(`Fallback DOM click succeeded on "${submitBtn.label}".`);
+                clickSucceeded = true;
+              } catch (domErr) {
+                debugNotes.push(
+                  `DOM click fallback failed: ${domErr instanceof Error ? domErr.message.slice(0, 120) : domErr}`
+                );
+              }
+            }
+          }
+
+          // Fallback 2: form.requestSubmit() on the active filled form if no button or click failed
+          if (!clickSucceeded) {
+            try {
+              const requested = await formScope.evaluate(() => {
+                const activeForm =
+                  document.querySelector('form[data-vigil-active-form="1"]') ||
+                  document.querySelector('form');
+                if (activeForm && typeof activeForm.requestSubmit === 'function') {
+                  activeForm.requestSubmit();
+                  return true;
+                }
+                return false;
+              });
+              if (requested) {
+                await page.waitForTimeout(3200);
+                submitStrategy = 'form_request_submit';
+                fallbackUsed = fallbackUsed ? `${fallbackUsed}+request_submit` : 'request_submit';
+                debugNotes.push('Submitted via form.requestSubmit() fallback.');
+                clickSucceeded = true;
+              }
+            } catch (reqErr) {
+              debugNotes.push(
+                `form.requestSubmit() fallback failed: ${reqErr instanceof Error ? reqErr.message.slice(0, 120) : reqErr}`
+              );
+            }
+          }
+
+          if (!clickSucceeded) {
+            submitErrorReason = submitBtn
+              ? 'Could not trigger the Submit button cleanly (may be blocked by an overlay or script). Open the portal to submit manually.'
+              : 'Filled your details, but could not find a clear Submit button to click safely. Review the screenshot and submit manually.';
+          } else {
+            const readConfirmState = async (scope) =>
+              scope.evaluate(() => {
+                const bodyText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
+                const lower = bodyText.toLowerCase();
+                const confirmMatch = bodyText.match(
+                  /([^.!?\n]{0,60}(?:thank you|thanks for applying|application (?:has been )?(?:received|submitted|complete)|successfully submitted|submitted successfully|we(?:'ve| have) received your|been sent|submission confirmed|confirmation (?:number|id|code))[^.!?\n]{0,110})/i
+                );
+                const hitCaptchaOnSubmit =
+                  /(?:complete|verify|solve|failed).{0,30}(?:captcha|recaptcha|human)/i.test(lower);
+                const hasValidationError =
+                  /please (?:fill|enter|complete|provide|fix|check).{0,40}(?:required|valid|field|error)/i.test(lower) ||
+                  document.querySelectorAll('[aria-invalid="true"], .error-message:not(:empty), .invalid-feedback:not(:empty)').length > 0;
+                const visibleFields = Array.from(
+                  document.querySelectorAll('form input, form textarea, form select')
+                ).filter((el) => {
+                  const r = el.getBoundingClientRect();
+                  return r.width > 0 && r.height > 0 && el.type !== 'hidden';
+                }).length;
+                return {
+                  confirmSnippet: confirmMatch ? confirmMatch[1].trim().slice(0, 220) : '',
+                  hitCaptchaOnSubmit,
+                  hasValidationError,
+                  visibleFields,
+                  title: document.title || '',
+                };
+              });
+
+            let postCheck;
+            try {
+              postCheck = await readConfirmState(formScope);
+            } catch {
+              // If submitting navigated/detached an embedded iframe, inspect the top-level page instead
+              postCheck = await readConfirmState(page);
+            }
+            const postUrl = page.url();
+            const urlLooksConfirmed = /thank|confirm|success|submitted|complete|received/i.test(postUrl);
+            const formCleared = preFormCount >= 2 && postCheck.visibleFields === 0;
+
+            if (postCheck.confirmSnippet) {
+              submitted = true;
+              confirmationText = postCheck.confirmSnippet;
+            } else if (postCheck.hitCaptchaOnSubmit) {
+              submitErrorReason = 'The portal requested a verification check (CAPTCHA) on Submit. Vigil never bypasses CAPTCHAs — finish manually on your device.';
+            } else if (!postCheck.hasValidationError && (urlLooksConfirmed || (postUrl !== preUrl && formCleared) || formCleared)) {
+              submitted = true;
+              confirmationText = postCheck.title
+                ? `Redirected to confirmation page: ${postCheck.title}`
+                : 'Form submitted — check your email for the receipt.';
+            } else if (postCheck.hasValidationError) {
+              validationErrors = await extractValidationErrors(formScope);
+              submitErrorReason = validationErrors.length > 0
+                ? `Portal validation errors after Submit: ${validationErrors.slice(0, 4).join(', ')}.`
+                : 'The portal reported validation errors after clicking Submit. Open the screenshot to see which field needs fixing.';
+            } else {
+              submitErrorReason = 'Clicked Submit, but could not confirm a receipt message. Open the screenshot and check your email before retrying so you do not submit twice.';
+            }
+          }
+        }
+      }
+    }
+
+    await onProgress(
+      'review',
+      5,
+      submitted
+        ? 'Submitted! Saving confirmation screenshot…'
+        : 'Capturing screenshot and sending your report…'
+    );
+
+    const checklist = (job.payload?.checklist || []).map((c) => `Attach: ${c}`);
+    const captchaReminder =
+      gates.visibleCaptchaChallenge && !gates.blockingCaptcha && !submitted
+        ? ['Complete the verification check (reCAPTCHA) yourself before clicking Submit.']
+        : [];
+    const manualItems = [
+      ...(submitErrorReason ? [submitErrorReason] : []),
+      ...captchaReminder,
+      ...skipped,
+      ...(uploadedFiles.length > 0 ? [] : checklist),
+    ];
+    const screenshotPath = safeArtifactPath(`${safeId}.png`);
+    try {
+      await page.screenshot({ path: screenshotPath, fullPage: true, timeout: 15_000 });
+    } catch (shotErr) {
+      console.warn('Screenshot skipped:', shotErr instanceof Error ? shotErr.message : shotErr);
+    }
+
+    const needsUserAction =
+      !submitted &&
+      (gates.requiresLogin ||
+        gates.blockingCaptcha ||
+        gates.portalClosed ||
+        !formDetected ||
+        missingRequiredFields.length > 0 ||
+        Boolean(submitErrorReason) ||
+        ((job.mode === 'fill_and_review' || job.mode === 'submit_approved') &&
+          filled.length === 0 &&
+          uploadedFiles.length === 0));
+
+    await emitSnapshot(
+      submitted ? 'submitted' : 'final',
+      submitted ? 'Submitted' : needsUserAction ? 'Needs review' : 'Ready to review',
+      submitted ? (confirmationText || 'Confirmation captured') : (submitErrorReason || `${filled.length} filled`)
+    );
+
+    let summary = '';
+    if (submitted) {
+      summary = confirmationText
+        ? `Submitted in browser — "${confirmationText}"`
+        : `Submitted ${filled.length} field${filled.length === 1 ? '' : 's'} in the browser. Check your email for confirmation.`;
+    } else if (gates.portalClosed) {
+      summary = 'Portal appears closed or no longer accepting applications.';
+    } else if (gates.blockingCaptcha) {
+      summary = 'Browser security check / CAPTCHA blocked automatic reading. Open the official link on your device to continue.';
+    } else if (gates.requiresLogin) {
+      summary = followedApplyLink
+        ? 'Followed the Apply link and reached a sign-in page. Log in on your device to finish and submit.'
+        : 'Portal requires account sign-in first. Open the link on your phone/laptop to log in and finish.';
+    } else if (submitErrorReason) {
+      summary = submitErrorReason;
+    } else if (job.mode === 'preflight_check') {
+      summary = gates.hasCaptcha
+        ? 'Portal is open (includes an in-form verification check you will complete on Submit).'
+        : 'Pre-flight check passed: portal is live and open for applications.';
+    } else if (!formDetected && job.mode !== 'preflight_check') {
+      summary = noFormMessage;
+    } else if (job.mode === 'scan_fields') {
+      summary =
+        discoveredFields.length > 0
+          ? `Scanned the live form and found ${discoveredFields.length} real field${discoveredFields.length === 1 ? '' : 's'}. Review and fill missing answers in Vigil.`
+          : noFormMessage;
+    } else if (filled.length > 0 || uploadedFiles.length > 0) {
+      const uploadNote =
+        uploadedFiles.length > 0
+          ? ` and attached ${uploadedFiles.length} file${uploadedFiles.length === 1 ? '' : 's'}`
+          : '';
+      const stepNote = stepsVisited > 1 ? ` across ${stepsVisited} steps` : '';
+      const missingNote =
+        missingRequiredFields.length > 0
+          ? ` ${missingRequiredFields.length} required field${missingRequiredFields.length === 1 ? '' : 's'} still need your answer.`
+          : '';
+      summary = `Filled ${filled.length} field${filled.length === 1 ? '' : 's'}${uploadNote}${stepNote}. Paused before Submit.${missingNote}`;
+    } else {
+      summary = 'Portal is open, though no empty matching fields appeared on the first step.';
+    }
+
+    const report = {
+      finalUrl: finalSafeUrl,
+      pageTitle: gates.pageTitle,
+      followedApplyLink,
+      stepsVisited,
+      filledCount: filled.length,
+      filledFields: filled,
+      filledFieldDetails: filledDetails,
+      formDetected,
+      uploadedFiles,
+      manualItems,
+      discoveredFields,
+      missingRequiredFields,
+      requiresLogin: gates.requiresLogin,
+      hasCaptcha: gates.hasCaptcha,
+      portalOpen: !gates.portalClosed,
+      submitted,
+      ...(confirmationText ? { confirmationText } : {}),
+      summary,
+      artifactRunUrl: runUrl,
+      attempts,
+      ...(submitStrategy ? { submitStrategy } : {}),
+      ...(fallbackUsed ? { fallbackUsed } : {}),
+      ...(validationErrors.length > 0 ? { validationErrors } : {}),
+      ...(skipped.length > 0 ? { skippedFields: skipped.slice(0, 25) } : {}),
+      ...(debugNotes.length > 0 ? { debugNotes: debugNotes.slice(0, 20) } : {}),
+    };
+
+    const reportPath = safeArtifactPath(`${safeId}.json`);
+    fs.writeFileSync(reportPath, JSON.stringify({ jobId: safeId, title: job.title, ...report, consoleLogs }, null, 2));
+
+    await onComplete(
+      submitted ? 'completed' : needsUserAction ? 'action_needed' : 'ready_for_review',
+      report,
+      consoleLogs
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unexpected Playwright error.';
+    pushConsole('error', msg);
+    console.error(`Job ${safeId} failed:`, msg);
+    await emitSnapshot('error', 'Run failed', msg.slice(0, 140));
+    await onComplete(
+      'error',
+      {
+        filledCount: 0,
+        filledFields: [],
+        filledFieldDetails: [],
+        formDetected: false,
+        uploadedFiles: [],
+        manualItems: [],
+        discoveredFields: [],
+        missingRequiredFields: [],
+        stepsVisited: 0,
+        requiresLogin: false,
+        hasCaptcha: false,
+        portalOpen: false,
+        summary: 'Could not open the portal during the automated run.',
+        error: msg.slice(0, 260),
+        artifactRunUrl: runUrl,
+      },
+      consoleLogs
+    );
+  } finally {
+    cleanupTempDir(tempDocsDir);
+    await context.close();
+  }
 }
 
 async function runCloudMode() {
@@ -1388,674 +2116,34 @@ async function runCloudMode() {
       ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
       : undefined;
 
-  const browser = await playwright.chromium.launch({ headless: true });
+  const browser = await playwright.chromium.launch(getPlaywrightLaunchOptions(true));
 
   try {
     for (const job of jobs) {
-      const safeId = SAFE_JOB_ID_RE.test(job.id) ? job.id : 'unknown_job';
-      const targetUrl = await validatePublicUrl(job.url);
-      if (!targetUrl) {
-        await postCallback(apiBase, secret, job.id, 'error', {
-          filledCount: 0,
-          filledFields: [],
-          uploadedFiles: [],
-          manualItems: [],
-          discoveredFields: [],
-          missingRequiredFields: [],
-          stepsVisited: 0,
-          requiresLogin: false,
-          hasCaptcha: false,
-          portalOpen: false,
-          summary: 'Skipped because the portal link is not a valid public HTTP/HTTPS address.',
-          error: 'Invalid or non-public portal URL.',
-          artifactRunUrl: runUrl,
-        });
-        continue;
-      }
-
-      const tempDocsDir = safeArtifactPath(`tmp_${safeId}`);
-      console.log(`Running job ${safeId} (${job.mode}): ${job.title} -> ${targetUrl}`);
-      const context = await browser.newContext({
-        viewport: { width: 1280, height: 800 },
-        userAgent:
-          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      await executeJobWithBrowser(browser, job, {
+        runUrl,
+        resolveDocuments: (docs, tempDocsDir) =>
+          downloadJobDocuments(apiBase, secret, docs, tempDocsDir),
+        onProgress: (stage, stepIndex, detail) =>
+          postProgress(apiBase, secret, job.id, stage, stepIndex, detail),
+        onStepSnapshot: async (artifact) => {
+          try {
+            await fetch(`${apiBase}/api/automation/step`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${secret}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ jobId: job.id, ...artifact }),
+              signal: AbortSignal.timeout(12_000),
+            });
+          } catch {
+            // Non-blocking step snapshot upload
+          }
+        },
+        onComplete: (status, report, consoleLogs) =>
+          postCallback(apiBase, secret, job.id, status, report, consoleLogs),
       });
-      const page = await context.newPage();
-      const consoleLogs = [];
-      const pushConsole = (rawLevel, rawText) => {
-        const text = redactConsoleLine(rawText);
-        if (!text) return;
-        const level =
-          rawLevel === 'error' || rawLevel === 'warning' || rawLevel === 'warn'
-            ? rawLevel === 'warning' ? 'warn' : rawLevel
-            : rawLevel === 'info'
-              ? 'info'
-              : 'log';
-        consoleLogs.push({ at: new Date().toISOString(), level, text });
-        if (consoleLogs.length > 60) consoleLogs.shift();
-      };
-      page.on('console', (msg) => {
-        pushConsole(msg.type(), msg.text());
-      });
-      page.on('pageerror', (err) => {
-        pushConsole('error', err instanceof Error ? err.message : String(err));
-      });
-
-      try {
-        const debugNotes = [];
-        let attempts = 1;
-        let submitStrategy = '';
-        let fallbackUsed = '';
-        let validationErrors = [];
-        const needsDocs = job.mode === 'fill_and_review' || job.mode === 'submit_approved';
-        await postProgress(
-          apiBase,
-          secret,
-          job.id,
-          'browser',
-          2,
-          needsDocs && (job.payload?.documents || []).length > 0
-            ? 'Browser started — downloading your attached files…'
-            : 'Browser started — opening the portal…'
-        );
-
-        const localDocs = needsDocs
-          ? await downloadJobDocuments(apiBase, secret, job.payload?.documents || [], tempDocsDir)
-          : [];
-
-        try {
-          await gotoWithRetry(page, targetUrl, debugNotes, 'portal');
-        } catch (navErr) {
-          attempts = 2;
-          debugNotes.push(`Retrying initial navigation in a fresh load: ${navErr instanceof Error ? navErr.message.slice(0, 120) : navErr}`);
-          await sleep(1800);
-          await gotoWithRetry(page, targetUrl, debugNotes, 'portal retry');
-        }
-
-        await postProgress(
-          apiBase,
-          secret,
-          job.id,
-          'scan',
-          3,
-          'Checking portal status and looking for the application form…'
-        );
-
-        let gates = await detectPortalGates(page);
-        await postStepSnapshot(
-          apiBase,
-          secret,
-          job.id,
-          page,
-          'open',
-          'Portal opened',
-          gates.pageTitle || targetUrl,
-          consoleLogs
-        );
-        let formScope = page;
-        let filled = [];
-        let filledDetails = [];
-        let uploadedFiles = [];
-        let skipped = [];
-        let discoveredFields = [];
-        let missingRequiredFields = [];
-        let followedApplyLink = false;
-        let stepsVisited = 1;
-        const visitedUrls = new Set([page.url()]);
-
-        if (!gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
-          // Follow an embedded form iframe or Apply link/button (up to 3 hops) until >= 2 real form fields appear
-          for (let hop = 0; hop < 3; hop += 1) {
-            const currentFields = await extractVisibleFormFields(page, 1);
-            if (currentFields.length >= 2) break;
-
-            const embeddedUrl = await findEmbeddedFormUrl(page);
-            if (embeddedUrl && !visitedUrls.has(embeddedUrl)) {
-              const safeEmbedUrl = await validatePublicUrl(embeddedUrl);
-              if (safeEmbedUrl && !visitedUrls.has(safeEmbedUrl)) {
-                visitedUrls.add(safeEmbedUrl);
-                console.log(`Opening embedded form iframe: ${safeEmbedUrl}`);
-                await postProgress(
-                  apiBase,
-                  secret,
-                  job.id,
-                  'scan',
-                  3,
-                  'Found an embedded application form — opening it directly…'
-                );
-                try {
-                  await page.goto(safeEmbedUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
-                  await page.waitForTimeout(2200);
-                  followedApplyLink = true;
-                  gates = await detectPortalGates(page);
-                  if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
-                  continue;
-                } catch (embedErr) {
-                  console.warn('Could not open embedded form:', embedErr instanceof Error ? embedErr.message : embedErr);
-                }
-              }
-            }
-
-            const trigger = await findApplyTrigger(page);
-            if (!trigger) break;
-
-            if (trigger.kind === 'link' && trigger.href) {
-              const safeApplyUrl = await validatePublicUrl(trigger.href);
-              if (!safeApplyUrl || visitedUrls.has(safeApplyUrl)) break;
-              visitedUrls.add(safeApplyUrl);
-              console.log(`Following Apply link: ${safeApplyUrl}`);
-              await postProgress(
-                apiBase,
-                secret,
-                job.id,
-                'scan',
-                3,
-                `Opening the application link (${trigger.text || 'Apply'})…`
-              );
-              try {
-                await page.goto(safeApplyUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
-                await page.waitForTimeout(1800);
-                followedApplyLink = true;
-              } catch (navErr) {
-                console.warn('Could not open Apply link:', navErr instanceof Error ? navErr.message : navErr);
-                break;
-              }
-            } else {
-              console.log(`Clicking Apply button: ${trigger.text}`);
-              await postProgress(
-                apiBase,
-                secret,
-                job.id,
-                'scan',
-                3,
-                `Clicking "${trigger.text}" to reach the form…`
-              );
-              try {
-                await page.getByRole('button', { name: trigger.text, exact: true }).first().click({ timeout: 5000 });
-                await page.waitForTimeout(1800);
-                followedApplyLink = true;
-              } catch {
-                break;
-              }
-            }
-
-            gates = await detectPortalGates(page);
-            if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
-          }
-          // Fallback: if the top-level page still has < 2 fields, inspect embedded child iframes in place
-          const topFieldsNow = await extractVisibleFormFields(page, 1).catch(() => []);
-          if (topFieldsNow.length < 2) {
-            const iframeCheck = await findActiveFormFrame(page);
-            if (iframeCheck.isIframe) {
-              formScope = iframeCheck.scope;
-              fallbackUsed = 'embedded_iframe';
-              debugNotes.push(`Switched into embedded iframe (${iframeCheck.fieldCount} fields detected).`);
-            }
-          }
-          if (followedApplyLink || fallbackUsed === 'embedded_iframe') {
-            await postStepSnapshot(
-              apiBase,
-              secret,
-              job.id,
-              page,
-              'form',
-              'Form reached',
-              fallbackUsed === 'embedded_iframe' ? 'Embedded form detected' : gates.pageTitle || page.url(),
-              consoleLogs
-            );
-          }
-        }
-
-        if (job.mode === 'scan_fields' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
-          const stepFields = await extractVisibleFormFields(formScope, 1);
-          discoveredFields = mergeDiscoveredFields(discoveredFields, stepFields);
-          missingRequiredFields = stepFields
-            .filter((f) => f.required && !f.filled)
-            .map(({ k, l, t, required, options, step }) => ({ k, l, t, required, step, ...(options ? { options } : {}) }));
-          await postProgress(
-            apiBase,
-            secret,
-            job.id,
-            'fill',
-            4,
-            `Scanned ${discoveredFields.length} visible field${discoveredFields.length === 1 ? '' : 's'} — saving report…`
-          );
-        } else if ((job.mode === 'fill_and_review' || job.mode === 'submit_approved') && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
-          const rules = buildFieldRules(job.payload || {});
-
-          for (let step = 1; step <= MAX_STEPS; step += 1) {
-            stepsVisited = step;
-            await postProgress(
-              apiBase,
-              secret,
-              job.id,
-              'fill',
-              4,
-              step === 1
-                ? 'Filling matching answers on the form…'
-                : `Filling step ${step} of the application form…`
-            );
-            const textRes = await fillVisibleFields(formScope, rules);
-            filled = Array.from(new Set([...filled, ...textRes.filled]));
-            const detailMap = new Map(filledDetails.map((d) => [d.label.toLowerCase(), d]));
-            for (const d of textRes.filledDetails || []) {
-              detailMap.set(d.label.toLowerCase(), d);
-            }
-            filledDetails = Array.from(detailMap.values()).slice(0, 40);
-            skipped = Array.from(new Set([...skipped, ...textRes.skipped]));
-
-            const fileRes = await uploadMatchingFiles(formScope, localDocs);
-            uploadedFiles = Array.from(new Set([...uploadedFiles, ...fileRes.uploaded]));
-            skipped = Array.from(new Set([...skipped, ...fileRes.unmatched]));
-
-            if (step <= 3 && (textRes.filled.length > 0 || fileRes.uploaded.length > 0)) {
-              await postStepSnapshot(
-                apiBase,
-                secret,
-                job.id,
-                page,
-                `fill_${step}`,
-                step === 1 ? 'Fields filled' : `Step ${step} filled`,
-                `${textRes.filled.length} field${textRes.filled.length === 1 ? '' : 's'}${fileRes.uploaded.length > 0 ? `, ${fileRes.uploaded.length} file${fileRes.uploaded.length === 1 ? '' : 's'}` : ''}`,
-                consoleLogs
-              );
-            }
-
-            const snapshotFields = await extractVisibleFormFields(formScope, step);
-            discoveredFields = mergeDiscoveredFields(discoveredFields, snapshotFields);
-
-            const stepMissing = snapshotFields
-              .filter((f) => f.required && !f.filled)
-              .map(({ k, l, t, required, options, step: s }) => ({
-                k,
-                l,
-                t,
-                required,
-                step: s,
-                ...(options ? { options } : {}),
-              }));
-            missingRequiredFields = mergeDiscoveredFields(missingRequiredFields, stepMissing);
-
-            // Advance to next step ONLY if we filled/uploaded something, no required field is blocking us, and a safe Next/Continue button exists
-            if (
-              step < MAX_STEPS &&
-              stepMissing.length === 0 &&
-              (textRes.filled.length > 0 || fileRes.uploaded.length > 0)
-            ) {
-              const nextBtn = await findSafeNextButton(formScope);
-              if (!nextBtn) break;
-              console.log(`Advancing safely via "${nextBtn.label}" (step ${step} -> ${step + 1})`);
-              debugNotes.push(`Advanced step ${step} -> ${step + 1} via "${nextBtn.label}".`);
-              await postProgress(
-                apiBase,
-                secret,
-                job.id,
-                'fill',
-                4,
-                `Filled ${filled.length} field${filled.length === 1 ? '' : 's'} — moving to step ${step + 1}…`
-              );
-              const prevUrl = page.url();
-              try {
-                await nextBtn.locator.scrollIntoViewIfNeeded().catch(() => null);
-                await nextBtn.locator.click({ timeout: 5000 });
-                await page.waitForTimeout(2000);
-                gates = await detectPortalGates(page);
-                if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
-                const afterFields = await extractVisibleFormFields(formScope, step + 1);
-                if (page.url() === prevUrl && JSON.stringify(afterFields.map((f) => f.k)) === JSON.stringify(snapshotFields.map((f) => f.k))) {
-                  debugNotes.push(`Step ${step} did not advance after clicking "${nextBtn.label}".`);
-                  break;
-                }
-              } catch (stepErr) {
-                debugNotes.push(`Could not click Next button: ${stepErr instanceof Error ? stepErr.message.slice(0, 100) : stepErr}`);
-                break;
-              }
-            } else {
-              break;
-            }
-          }
-        }
-
-        let submitted = false;
-        let confirmationText = '';
-        let submitErrorReason = '';
-        const finalSafeUrl = (await validatePublicUrl(page.url())) || targetUrl;
-        let finalHost = 'this page';
-        try {
-          finalHost = new URL(finalSafeUrl).hostname.replace(/^www\./, '');
-        } catch {
-          // keep fallback
-        }
-        const hasSubmitOnPage = Boolean(await findSafeSubmitButton(formScope));
-        const formDetected =
-          discoveredFields.length >= 2 ||
-          uploadedFiles.length > 0 ||
-          (discoveredFields.length === 1 && filled.length > 0 && hasSubmitOnPage);
-        const noFormMessage = `Opened "${gates.pageTitle || finalHost}" (${finalHost}) — this looks like an info page, not the application form (no form fields found). Open the direct application link and try again.`;
-
-        // Strictly gated user-approved submission path with multi-strategy fallbacks
-        if (job.mode === 'submit_approved' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
-          if (!formDetected) {
-            submitErrorReason = noFormMessage;
-          } else if (gates.visibleCaptchaChallenge) {
-            submitErrorReason =
-              'Stopped before Submit because the form has a visible verification check (reCAPTCHA). Vigil never bypasses CAPTCHAs — finish and submit on your device.';
-          } else if (missingRequiredFields.length > 0) {
-            submitErrorReason = `Stopped before Submit because ${missingRequiredFields.length} required field${missingRequiredFields.length === 1 ? ' is' : 's are'} still empty: ${missingRequiredFields.map((f) => f.l).slice(0, 4).join(', ')}.`;
-          } else if (filled.length === 0 && uploadedFiles.length === 0) {
-            submitErrorReason = 'Stopped before Submit because no matching form fields were filled.';
-          } else {
-            validationErrors = await extractValidationErrors(formScope);
-
-            if (validationErrors.length > 0) {
-              submitErrorReason = `Stopped before Submit — invalid or incomplete fields: ${validationErrors.slice(0, 4).join(', ')}.`;
-              debugNotes.push(`Blocked pre-submit due to ${validationErrors.length} validation error(s).`);
-            } else {
-              const submitBtn = await findSafeSubmitButton(formScope);
-              const preUrl = page.url();
-              const preFormCount = await formScope
-                .locator('form input:visible, form textarea:visible, form select:visible')
-                .count()
-                .catch(() => 0);
-
-              let clickSucceeded = false;
-
-              if (submitBtn) {
-                submitStrategy = 'scoped_submit_button';
-                await postProgress(
-                  apiBase,
-                  secret,
-                  job.id,
-                  'review',
-                  5,
-                  `Clicking "${submitBtn.label}" and waiting for confirmation…`
-                );
-                try {
-                  await submitBtn.locator.scrollIntoViewIfNeeded().catch(() => null);
-                  await Promise.all([
-                    page.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => null),
-                    submitBtn.locator.click({ timeout: 6000 }),
-                  ]);
-                  await page.waitForTimeout(3000);
-                  clickSucceeded = true;
-                } catch (clickErr) {
-                  debugNotes.push(
-                    `Primary click on "${submitBtn.label}" failed: ${clickErr instanceof Error ? clickErr.message.slice(0, 120) : clickErr}`
-                  );
-                  // Fallback 1: DOM click inside evaluate (handles sticky overlays or slight scroll intercept)
-                  try {
-                    await submitBtn.locator.evaluate((el) => el.click());
-                    await page.waitForTimeout(3000);
-                    submitStrategy = 'dom_click_fallback';
-                    fallbackUsed = fallbackUsed ? `${fallbackUsed}+dom_click` : 'dom_click';
-                    debugNotes.push(`Fallback DOM click succeeded on "${submitBtn.label}".`);
-                    clickSucceeded = true;
-                  } catch (domErr) {
-                    debugNotes.push(
-                      `DOM click fallback failed: ${domErr instanceof Error ? domErr.message.slice(0, 120) : domErr}`
-                    );
-                  }
-                }
-              }
-
-              // Fallback 2: form.requestSubmit() on the active filled form if no button or click failed
-              if (!clickSucceeded) {
-                try {
-                  const requested = await formScope.evaluate(() => {
-                    const activeForm =
-                      document.querySelector('form[data-vigil-active-form="1"]') ||
-                      document.querySelector('form');
-                    if (activeForm && typeof activeForm.requestSubmit === 'function') {
-                      activeForm.requestSubmit();
-                      return true;
-                    }
-                    return false;
-                  });
-                  if (requested) {
-                    await page.waitForTimeout(3200);
-                    submitStrategy = 'form_request_submit';
-                    fallbackUsed = fallbackUsed ? `${fallbackUsed}+request_submit` : 'request_submit';
-                    debugNotes.push('Submitted via form.requestSubmit() fallback.');
-                    clickSucceeded = true;
-                  }
-                } catch (reqErr) {
-                  debugNotes.push(
-                    `form.requestSubmit() fallback failed: ${reqErr instanceof Error ? reqErr.message.slice(0, 120) : reqErr}`
-                  );
-                }
-              }
-
-              if (!clickSucceeded) {
-                submitErrorReason = submitBtn
-                  ? 'Could not trigger the Submit button cleanly (may be blocked by an overlay or script). Open the portal to submit manually.'
-                  : 'Filled your details, but could not find a clear Submit button to click safely. Review the screenshot and submit manually.';
-              } else {
-                const postCheck = await formScope.evaluate(() => {
-                  const bodyText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
-                  const lower = bodyText.toLowerCase();
-                  const confirmMatch = bodyText.match(
-                    /([^.!?\n]{0,60}(?:thank you|thanks for applying|application (?:has been )?(?:received|submitted|complete)|successfully submitted|submitted successfully|we(?:'ve| have) received your|been sent|submission confirmed|confirmation (?:number|id|code))[^.!?\n]{0,110})/i
-                  );
-                  const hitCaptchaOnSubmit =
-                    /(?:complete|verify|solve|failed).{0,30}(?:captcha|recaptcha|human)/i.test(lower);
-                  const hasValidationError =
-                    /please (?:fill|enter|complete|provide|fix|check).{0,40}(?:required|valid|field|error)/i.test(lower) ||
-                    document.querySelectorAll('[aria-invalid="true"], .error-message:not(:empty), .invalid-feedback:not(:empty)').length > 0;
-                  const visibleFields = Array.from(
-                    document.querySelectorAll('form input, form textarea, form select')
-                  ).filter((el) => {
-                    const r = el.getBoundingClientRect();
-                    return r.width > 0 && r.height > 0 && el.type !== 'hidden';
-                  }).length;
-                  return {
-                    confirmSnippet: confirmMatch ? confirmMatch[1].trim().slice(0, 220) : '',
-                    hitCaptchaOnSubmit,
-                    hasValidationError,
-                    visibleFields,
-                    title: document.title || '',
-                  };
-                });
-                const postUrl = page.url();
-                const urlLooksConfirmed = /thank|confirm|success|submitted|complete|received/i.test(postUrl);
-                const formCleared = preFormCount >= 2 && postCheck.visibleFields === 0;
-
-                if (postCheck.confirmSnippet) {
-                  submitted = true;
-                  confirmationText = postCheck.confirmSnippet;
-                } else if (postCheck.hitCaptchaOnSubmit) {
-                  submitErrorReason = 'The portal requested a verification check (CAPTCHA) on Submit. Vigil never bypasses CAPTCHAs — finish manually on your device.';
-                } else if (!postCheck.hasValidationError && (urlLooksConfirmed || (postUrl !== preUrl && formCleared) || formCleared)) {
-                  submitted = true;
-                  confirmationText = postCheck.title
-                    ? `Redirected to confirmation page: ${postCheck.title}`
-                    : 'Form submitted — check your email for the receipt.';
-                } else if (postCheck.hasValidationError) {
-                  validationErrors = await extractValidationErrors(formScope);
-                  submitErrorReason = validationErrors.length > 0
-                    ? `Portal validation errors after Submit: ${validationErrors.slice(0, 4).join(', ')}.`
-                    : 'The portal reported validation errors after clicking Submit. Open the screenshot to see which field needs fixing.';
-                } else {
-                  submitErrorReason = 'Clicked Submit, but could not confirm a receipt message. Open the screenshot and check your email before retrying so you do not submit twice.';
-                }
-              }
-            }
-          }
-        }
-
-        await postProgress(
-          apiBase,
-          secret,
-          job.id,
-          'review',
-          5,
-          submitted
-            ? 'Submitted! Saving confirmation screenshot…'
-            : 'Capturing screenshot and sending your report…'
-        );
-
-        const checklist = (job.payload?.checklist || []).map((c) => `Attach: ${c}`);
-        const captchaReminder =
-          gates.visibleCaptchaChallenge && !gates.blockingCaptcha && !submitted
-            ? ['Complete the verification check (reCAPTCHA) yourself before clicking Submit.']
-            : [];
-        const manualItems = [
-          ...(submitErrorReason ? [submitErrorReason] : []),
-          ...captchaReminder,
-          ...skipped,
-          ...(uploadedFiles.length > 0 ? [] : checklist),
-        ];
-        const screenshotPath = safeArtifactPath(`${safeId}.png`);
-        try {
-          await page.screenshot({ path: screenshotPath, fullPage: true, timeout: 15_000 });
-        } catch (shotErr) {
-          console.warn('Screenshot skipped:', shotErr instanceof Error ? shotErr.message : shotErr);
-        }
-
-        const needsUserAction =
-          !submitted &&
-          (gates.requiresLogin ||
-            gates.blockingCaptcha ||
-            gates.portalClosed ||
-            !formDetected ||
-            missingRequiredFields.length > 0 ||
-            Boolean(submitErrorReason) ||
-            ((job.mode === 'fill_and_review' || job.mode === 'submit_approved') &&
-              filled.length === 0 &&
-              uploadedFiles.length === 0));
-
-        await postStepSnapshot(
-          apiBase,
-          secret,
-          job.id,
-          page,
-          submitted ? 'submitted' : 'final',
-          submitted ? 'Submitted' : needsUserAction ? 'Needs review' : 'Ready to review',
-          submitted ? (confirmationText || 'Confirmation captured') : (submitErrorReason || `${filled.length} filled`),
-          consoleLogs
-        );
-
-        let summary = '';
-        if (submitted) {
-          summary = confirmationText
-            ? `Submitted in cloud browser — "${confirmationText}"`
-            : `Submitted ${filled.length} field${filled.length === 1 ? '' : 's'} in the cloud browser. Check your email for confirmation.`;
-        } else if (gates.portalClosed) {
-          summary = 'Portal appears closed or no longer accepting applications.';
-        } else if (gates.blockingCaptcha) {
-          summary = 'Browser security check / CAPTCHA blocked automatic reading. Open the official link on your device to continue.';
-        } else if (gates.requiresLogin) {
-          summary = followedApplyLink
-            ? 'Followed the Apply link and reached a sign-in page. Log in on your device to finish and submit.'
-            : 'Portal requires account sign-in first. Open the link on your phone/laptop to log in and finish.';
-        } else if (submitErrorReason) {
-          summary = submitErrorReason;
-        } else if (job.mode === 'preflight_check') {
-          summary = gates.hasCaptcha
-            ? 'Portal is open (includes an in-form verification check you will complete on Submit).'
-            : 'Pre-flight check passed: portal is live and open for applications.';
-        } else if (!formDetected && job.mode !== 'preflight_check') {
-          summary = noFormMessage;
-        } else if (job.mode === 'scan_fields') {
-          summary =
-            discoveredFields.length > 0
-              ? `Scanned the live form and found ${discoveredFields.length} real field${discoveredFields.length === 1 ? '' : 's'}. Review and fill missing answers in Vigil.`
-              : noFormMessage;
-        } else if (filled.length > 0 || uploadedFiles.length > 0) {
-          const uploadNote =
-            uploadedFiles.length > 0
-              ? ` and attached ${uploadedFiles.length} file${uploadedFiles.length === 1 ? '' : 's'}`
-              : '';
-          const stepNote = stepsVisited > 1 ? ` across ${stepsVisited} steps` : '';
-          const missingNote =
-            missingRequiredFields.length > 0
-              ? ` ${missingRequiredFields.length} required field${missingRequiredFields.length === 1 ? '' : 's'} still need your answer.`
-              : '';
-          summary = `Filled ${filled.length} field${filled.length === 1 ? '' : 's'}${uploadNote}${stepNote}. Paused before Submit.${missingNote}`;
-        } else {
-          summary = 'Portal is open, though no empty matching fields appeared on the first step.';
-        }
-
-        const report = {
-          finalUrl: finalSafeUrl,
-          pageTitle: gates.pageTitle,
-          followedApplyLink,
-          stepsVisited,
-          filledCount: filled.length,
-          filledFields: filled,
-          filledFieldDetails: filledDetails,
-          formDetected,
-          uploadedFiles,
-          manualItems,
-          discoveredFields,
-          missingRequiredFields,
-          requiresLogin: gates.requiresLogin,
-          hasCaptcha: gates.hasCaptcha,
-          portalOpen: !gates.portalClosed,
-          submitted,
-          ...(confirmationText ? { confirmationText } : {}),
-          summary,
-          artifactRunUrl: runUrl,
-          attempts,
-          ...(submitStrategy ? { submitStrategy } : {}),
-          ...(fallbackUsed ? { fallbackUsed } : {}),
-          ...(validationErrors.length > 0 ? { validationErrors } : {}),
-          ...(skipped.length > 0 ? { skippedFields: skipped.slice(0, 25) } : {}),
-          ...(debugNotes.length > 0 ? { debugNotes: debugNotes.slice(0, 20) } : {}),
-        };
-
-        const reportPath = safeArtifactPath(`${safeId}.json`);
-        fs.writeFileSync(reportPath, JSON.stringify({ jobId: safeId, title: job.title, ...report, consoleLogs }, null, 2));
-
-        await postCallback(
-          apiBase,
-          secret,
-          job.id,
-          submitted ? 'completed' : needsUserAction ? 'action_needed' : 'ready_for_review',
-          report,
-          consoleLogs
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unexpected Playwright error.';
-        pushConsole('error', msg);
-        console.error(`Job ${safeId} failed:`, msg);
-        await postStepSnapshot(
-          apiBase,
-          secret,
-          job.id,
-          page,
-          'error',
-          'Run failed',
-          msg.slice(0, 140),
-          consoleLogs
-        );
-        await postCallback(
-          apiBase,
-          secret,
-          job.id,
-          'error',
-          {
-            filledCount: 0,
-            filledFields: [],
-            filledFieldDetails: [],
-            formDetected: false,
-            uploadedFiles: [],
-            manualItems: [],
-            discoveredFields: [],
-            missingRequiredFields: [],
-            stepsVisited: 0,
-            requiresLogin: false,
-            hasCaptcha: false,
-            portalOpen: false,
-            summary: 'Could not open the portal during the scheduled check.',
-            error: msg.slice(0, 260),
-            artifactRunUrl: runUrl,
-          },
-          consoleLogs
-        );
-      } finally {
-        cleanupTempDir(tempDocsDir);
-        await context.close();
-      }
     }
   } finally {
     await browser.close();
@@ -2129,14 +2217,18 @@ async function runLocalPackMode(packArg) {
 export {
   buildFieldRules,
   detectPortalGates,
+  executeJobWithBrowser,
   extractVisibleFormFields,
   fillVisibleFields,
   findApplyTrigger,
   findEmbeddedFormUrl,
   findSafeSubmitButton,
+  getPlaywrightLaunchOptions,
   isSafeNextLabel,
   isSafeSubmitLabel,
   matchDocumentToInput,
+  resolveChromiumExecutablePath,
+  resolvePlaywright,
   scoreDocumentMatch,
   uploadMatchingFiles,
 };

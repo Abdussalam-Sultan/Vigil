@@ -1727,7 +1727,7 @@ export function ProfileView({
                             )}
                             {isRetryable
                               ? 'Retry'
-                              : automation?.githubDispatchConfigured
+                              : automation?.githubDispatchConfigured || automation?.localRunnerAvailable
                                 ? 'Run'
                                 : 'Queue'}
                           </button>
@@ -1837,11 +1837,14 @@ export function ProfileView({
               <div className="mt-[14px] border-t border-[var(--bd)] pt-[12px] text-[12.5px] text-[var(--mu)]">
                 Runner:{' '}
                 <span className="font-medium text-[var(--tx)]">
-                  {automation?.githubDispatchConfigured
-                    ? 'Connected'
-                    : automation?.automationSecretConfigured
-                      ? 'Scheduled only'
-                      : 'Setup needed'}
+                  {automation?.runnerMode === 'built_in' ||
+                  (!automation?.runnerMode && automation?.localRunnerAvailable)
+                    ? 'Built-in browser ready'
+                    : automation?.githubDispatchConfigured
+                      ? 'Cloud runner connected'
+                      : automation?.automationSecretConfigured
+                        ? 'Scheduled only'
+                        : 'Setup needed'}
                 </span>
               </div>
             </div>

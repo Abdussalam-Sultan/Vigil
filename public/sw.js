@@ -49,25 +49,26 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
-  const targetUrl = typeof data.url === 'string' && data.url ? data.url : '/';
+  const targetUrl = typeof data.url === 'string' && data.url ? data.url : '/?tab=today';
   let opportunityId = typeof data.opportunityId === 'string' ? data.opportunityId : '';
-  if (!opportunityId) {
-    try {
-      const parsed = new URL(targetUrl, self.location.origin);
-      opportunityId = parsed.searchParams.get('open') || '';
-    } catch {
-      opportunityId = '';
-    }
+  let targetTab = 'today';
+  try {
+    const parsed = new URL(targetUrl, self.location.origin);
+    if (!opportunityId) opportunityId = parsed.searchParams.get('open') || '';
+    targetTab = parsed.searchParams.get('tab') || 'today';
+  } catch {
+    targetTab = 'today';
   }
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if ('focus' in client) {
-          if (opportunityId && typeof client.postMessage === 'function') {
+          if (typeof client.postMessage === 'function') {
             client.postMessage({
               type: 'VIGIL_OPEN_OPPORTUNITY',
               opportunityId,
+              tab: targetTab,
               url: targetUrl,
             });
           } else if (typeof client.navigate === 'function' && targetUrl !== '/') {

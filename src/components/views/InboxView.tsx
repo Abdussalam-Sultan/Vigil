@@ -6,10 +6,15 @@ type InboxFilter = 'all' | 'unread' | 'action' | 'error' | 'updates';
 
 interface InboxViewProps {
   inbox: InboxNotification[];
-  onOpenItem: (id?: string, noteIndex?: number) => void;
+  onOpenItem: (id?: string, noteIndex?: number, note?: InboxNotification) => void;
   onMarkRead?: (noteIndex: number) => void;
   onMarkAllRead?: () => void;
   onClearInbox: () => void;
+}
+
+function isSearchNotification(note: InboxNotification): boolean {
+  if (note.level === 'error') return false;
+  return /new match|match(?:es)? found|search/i.test(note.t);
 }
 
 export function InboxView({
@@ -157,7 +162,7 @@ export function InboxView({
       ) : (
         <div className="vigil-card divide-y divide-[var(--bd)] overflow-hidden rounded-[22px]">
           {filtered.map(({ note, origIndex }, idx) => {
-            const clickable = Boolean(note.id);
+            const clickable = Boolean(note.id) || isSearchNotification(note);
             const staggerStyle = { '--stagger': idx } as CSSProperties;
             const datePart = note.at.split(',')[0];
             const isUnread = !note.r;
@@ -207,7 +212,7 @@ export function InboxView({
                   key={`${note.at}-${origIndex}`}
                   type="button"
                   style={staggerStyle}
-                  onClick={() => onOpenItem(note.id, origIndex)}
+                  onClick={() => onOpenItem(note.id, origIndex, note)}
                   className={`group anim-stagger-item flex min-h-[58px] w-full cursor-pointer items-start gap-[10px] border-0 px-[16px] py-[12px] text-left transition-colors duration-150 hover:bg-[var(--s2)]/55 sm:px-[18px] ${
                     isUnread ? 'bg-[var(--pl)]/35' : 'bg-transparent'
                   }`}

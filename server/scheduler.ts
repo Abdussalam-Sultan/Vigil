@@ -1,9 +1,12 @@
 import { autoQueueDiscoveredOpportunities } from './autoApply.ts';
 import {
-  dispatchGitHubWorkflow,
   getAutomationConfig,
   recoverStaleRunningJobs,
 } from './automation.ts';
+import {
+  dispatchAutomationJob,
+  isLocalPlaywrightAvailableSync,
+} from './localRunner.ts';
 import { isScanRunning, runDiscoveryScan } from './discovery.ts';
 import { createServerNotification } from './notifications.ts';
 import { readStore } from './store.ts';
@@ -72,7 +75,9 @@ async function runSchedulerTick(): Promise<void> {
 
     // 1. Dispatch any due scheduled Playwright jobs automatically (works even when the app is closed)
     const autoCfg = getAutomationConfig();
-    if (autoCfg.githubDispatchConfigured) {
+    const canRunJobs =
+      autoCfg.githubDispatchConfigured || isLocalPlaywrightAvailableSync();
+    if (canRunJobs) {
       const nowMs = Date.now();
       const dueJobs = (store.automationJobs || []).filter(
         (j) => j.status === 'scheduled' && new Date(j.scheduledFor).getTime() <= nowMs
@@ -80,7 +85,7 @@ async function runSchedulerTick(): Promise<void> {
       for (const job of dueJobs.slice(0, 2)) {
         try {
           console.log(`[Vigil Scheduler] Dispatching due Playwright run: ${job.id} (${job.title})`);
-          await dispatchGitHubWorkflow(job.id);
+          await dispatchAutomationJob(job.id);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           console.error(`[Vigil Scheduler] Failed to dispatch ${job.id}:`, msg);
@@ -128,10 +133,12 @@ async function runSchedulerTick(): Promise<void> {
       });
 
       if (items.length > 0) {
+        const extraCount = items.length - 1;
         createServerNotification({
           title: `${items.length} new match${items.length === 1 ? '' : 'es'} found`,
-          body: `Top pick: ${items[0].title}${items[0].provider ? ` — ${items[0].provider}` : ''}`,
+          body: `Top pick: ${items[0].title}${items[0].provider ? ` — ${items[0].provider}` : ''}${extraCount > 0 ? ` (+${extraCount} more)` : ''}`,
           level: 'success',
+          opportunityId: items[0].id,
           dedupeKey: `scan:${run.id}`,
         });
 

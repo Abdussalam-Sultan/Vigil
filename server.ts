@@ -8,7 +8,6 @@ import {
   claimDueJobs,
   completeAutomationJob,
   createScheduledJob,
-  dispatchGitHubWorkflow,
   getAutomationConfig,
   getJobScreenshotFile,
   listAutomationJobs,
@@ -17,6 +16,10 @@ import {
   saveJobStepArtifact,
   verifyAutomationBearer,
 } from './server/automation.ts';
+import {
+  dispatchAutomationJob,
+  isLocalPlaywrightAvailableSync,
+} from './server/localRunner.ts';
 import {
   extractOpportunityFromUrl,
   generateTailoredApplicationPack,
@@ -108,7 +111,7 @@ async function createServer() {
       config: store.config,
       curatedSources: CURATED_OFFICIAL_SOURCES,
       discoveredCount: store.discovered.length,
-      recentDiscovered: store.discovered.slice(0, 20),
+      recentDiscovered: store.discovered.slice(0, 80),
       runs: store.runs.slice(0, 12),
     });
   });
@@ -879,8 +882,19 @@ async function createServer() {
   // --- Scheduled Playwright Automation & GitHub Actions Routes ---
 
   app.get('/api/automation/jobs', (_req: Request, res: Response) => {
+    const cfg = getAutomationConfig();
+    const localRunnerAvailable = isLocalPlaywrightAvailableSync();
+    const preferGitHub = process.env.VIGIL_PREFER_GITHUB_RUNNER === 'true';
+    const runnerMode: 'github_actions' | 'built_in' | 'unavailable' =
+      cfg.githubDispatchConfigured && (preferGitHub || !localRunnerAvailable)
+        ? 'github_actions'
+        : localRunnerAvailable
+          ? 'built_in'
+          : 'unavailable';
     res.json({
-      ...getAutomationConfig(),
+      ...cfg,
+      localRunnerAvailable,
+      runnerMode,
       jobs: listAutomationJobs(),
     });
   });
@@ -931,7 +945,7 @@ async function createServer() {
     }
 
     try {
-      const result = await dispatchGitHubWorkflow(String(req.params.id || ''));
+      const result = await dispatchAutomationJob(String(req.params.id || ''));
       res.json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not trigger automation run.';
@@ -964,7 +978,7 @@ async function createServer() {
     }
 
     try {
-      const result = await dispatchGitHubWorkflow(jobId);
+      const result = await dispatchAutomationJob(jobId);
       res.json({ ...result, job: result.job || reset });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not dispatch retry.';

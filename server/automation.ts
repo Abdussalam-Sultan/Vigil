@@ -354,8 +354,10 @@ export function recoverStaleRunningJobs(): number {
       continue;
     }
 
-    const timeoutNote =
-      'GitHub Actions never called back after 8 minutes. Open Actions logs to check if the workflow failed, or confirm VIGIL_API_URL and VIGIL_AUTOMATION_SECRET match in GitHub Secrets.';
+    const isGitHubRun = Boolean(job.actionsUrl && /github\.com/i.test(job.actionsUrl));
+    const timeoutNote = isGitHubRun
+      ? 'GitHub Actions never called back after 8 minutes. Open Actions logs to check if the workflow failed, or confirm VIGIL_API_URL and VIGIL_AUTOMATION_SECRET match in GitHub Secrets.'
+      : 'The browser run timed out after 8 minutes. Retry this application or open the portal link directly to finish.';
     const nowIso = new Date().toISOString();
     const updatedJob: AutomationJob = {
       ...job,
