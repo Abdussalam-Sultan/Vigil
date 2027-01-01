@@ -14,7 +14,7 @@
     "lint": "tsc --noEmit",
     "autofill": "node scripts/playwright-scheduled-runner.mjs",
     "automation:run": "node scripts/playwright-scheduled-runner.mjs --mode=cloud",
-    "test:automation": "node --test scripts/playwright-scheduled-runner.test.mjs"
+    "test:automation": "node --import tsx --test scripts/playwright-scheduled-runner.test.mjs server/application-readiness.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

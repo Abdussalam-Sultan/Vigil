@@ -1565,6 +1565,7 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
       manualItems: [],
       discoveredFields: [],
       missingRequiredFields: [],
+      formScanComplete: false,
       stepsVisited: 0,
       requiresLogin: false,
       hasCaptcha: false,
@@ -1654,7 +1655,10 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
     let submitStrategy = '';
     let fallbackUsed = '';
     let validationErrors = [];
-    const needsDocs = job.mode === 'fill_and_review' || job.mode === 'submit_approved';
+    const needsDocs =
+      job.mode === 'fill_and_review' ||
+      job.mode === 'submit_approved' ||
+      job.mode === 'scan_fields';
     await onProgress(
       'browser',
       2,
@@ -1694,6 +1698,8 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
     let missingRequiredFields = [];
     let followedApplyLink = false;
     let stepsVisited = 1;
+    let formScanComplete = false;
+    let reachedEndOfForm = false;
     const visitedUrls = new Set([normalizeWorkflowUrl(page.url())]);
     const suppliedApplyLinks = Array.isArray(job.payload?.applyLinks)
       ? job.payload.applyLinks.filter((link) => typeof link === 'string').slice(0, 6)
@@ -1851,18 +1857,12 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
       }
     }
 
-    if (job.mode === 'scan_fields' && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
-      const stepFields = await extractVisibleFormFields(formScope, 1);
-      discoveredFields = mergeDiscoveredFields(discoveredFields, stepFields);
-      missingRequiredFields = stepFields
-        .filter((f) => f.required && !f.filled)
-        .map(({ k, l, t, required, options, step }) => ({ k, l, t, required, step, ...(options ? { options } : {}) }));
-      await onProgress(
-        'fill',
-        4,
-        `Scanned ${discoveredFields.length} visible field${discoveredFields.length === 1 ? '' : 's'} — saving report…`
-      );
-    } else if ((job.mode === 'fill_and_review' || job.mode === 'submit_approved') && !gates.blockingCaptcha && !gates.requiresLogin && !gates.portalClosed) {
+    if (
+      ['scan_fields', 'fill_and_review', 'submit_approved'].includes(job.mode) &&
+      !gates.blockingCaptcha &&
+      !gates.requiresLogin &&
+      !gates.portalClosed
+    ) {
       const rules = buildFieldRules(job.payload || {});
 
       for (let step = 1; step <= MAX_STEPS; step += 1) {
@@ -1870,9 +1870,11 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
         await onProgress(
           'fill',
           4,
-          step === 1
-            ? 'Filling matching answers on the form…'
-            : `Filling step ${step} of the application form…`
+          job.mode === 'scan_fields'
+            ? `Scanning and autofilling step ${step}…`
+            : step === 1
+              ? 'Filling matching answers on the form…'
+              : `Filling step ${step} of the application form…`
         );
         const textRes = await fillVisibleFields(formScope, rules);
         filled = Array.from(new Set([...filled, ...textRes.filled]));
@@ -1910,37 +1912,38 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
           }));
         missingRequiredFields = mergeDiscoveredFields(missingRequiredFields, stepMissing);
 
-        // Continue through already-completed or optional-only steps as well as newly filled steps.
-        if (
-          step < MAX_STEPS &&
-          stepMissing.length === 0 &&
-          snapshotFields.length > 0
-        ) {
-          const nextBtn = await findSafeNextButton(formScope);
-          if (!nextBtn) break;
-          console.log(`Advancing safely via "${nextBtn.label}" (step ${step} -> ${step + 1})`);
-          debugNotes.push(`Advanced step ${step} -> ${step + 1} via "${nextBtn.label}".`);
-          await onProgress(
-            'fill',
-            4,
-            `Filled ${filled.length} field${filled.length === 1 ? '' : 's'} — moving to step ${step + 1}…`
-          );
-          const previousState = await captureWorkflowState(formScope, page);
-          try {
-            await nextBtn.locator.scrollIntoViewIfNeeded().catch(() => null);
-            await nextBtn.locator.click({ timeout: 5000 });
-            const nextState = await waitForWorkflowAdvance(page, formScope, previousState);
-            gates = await detectPortalGates(page);
-            if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
-            if (nextState === previousState) {
-              debugNotes.push(`Step ${step} did not advance after clicking "${nextBtn.label}".`);
-              break;
-            }
-          } catch (stepErr) {
-            debugNotes.push(`Could not click Next button: ${stepErr instanceof Error ? stepErr.message.slice(0, 100) : stepErr}`);
+        if (stepMissing.length > 0 || snapshotFields.length === 0) break;
+
+        const nextBtn = await findSafeNextButton(formScope);
+        if (!nextBtn) {
+          reachedEndOfForm = true;
+          break;
+        }
+        if (step === MAX_STEPS) {
+          formStepLimitReached = true;
+          break;
+        }
+
+        console.log(`Advancing safely via "${nextBtn.label}" (step ${step} -> ${step + 1})`);
+        debugNotes.push(`Advanced step ${step} -> ${step + 1} via "${nextBtn.label}".`);
+        await onProgress(
+          'fill',
+          4,
+          `Filled ${filled.length} field${filled.length === 1 ? '' : 's'} — moving to step ${step + 1}…`
+        );
+        const previousState = await captureWorkflowState(formScope, page);
+        try {
+          await nextBtn.locator.scrollIntoViewIfNeeded().catch(() => null);
+          await nextBtn.locator.click({ timeout: 5000 });
+          const nextState = await waitForWorkflowAdvance(page, formScope, previousState);
+          gates = await detectPortalGates(page);
+          if (gates.blockingCaptcha || gates.requiresLogin || gates.portalClosed) break;
+          if (nextState === previousState) {
+            debugNotes.push(`Step ${step} did not advance after clicking "${nextBtn.label}".`);
             break;
           }
-        } else {
+        } catch (stepErr) {
+          debugNotes.push(`Could not click Next button: ${stepErr instanceof Error ? stepErr.message.slice(0, 100) : stepErr}`);
           break;
         }
       }
@@ -1948,6 +1951,15 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
         formStepLimitReached = true;
         debugNotes.push(`Reached the ${MAX_STEPS}-step form navigation limit.`);
       }
+      formScanComplete =
+        reachedEndOfForm &&
+        discoveredFields.length > 0 &&
+        missingRequiredFields.length === 0 &&
+        !formStepLimitReached &&
+        !applicationNavigationLimitReached &&
+        !gates.blockingCaptcha &&
+        !gates.requiresLogin &&
+        !gates.portalClosed;
     }
 
     let submitted = false;
@@ -1964,6 +1976,7 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
     const formDetected =
       discoveredFields.length >= 2 ||
       uploadedFiles.length > 0 ||
+      (job.mode === 'scan_fields' && discoveredFields.length > 0) ||
       (discoveredFields.length === 1 && filled.length > 0 && hasSubmitOnPage);
     const noFormMessage = applicationNavigationLimitReached
       ? `Followed ${MAX_APPLICATION_HOPS} application links on ${finalHost}, but did not reach a form. Add the direct application URL and retry.`
@@ -1975,6 +1988,15 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
         submitErrorReason = noFormMessage;
       } else if (formStepLimitReached) {
         submitErrorReason = `Stopped before Submit after reaching the ${MAX_STEPS}-step form limit. Review the remaining form steps in the browser.`;
+      } else if (
+        job.payload?.formScanComplete !== true ||
+        job.payload?.submissionReady !== true
+      ) {
+        submitErrorReason =
+          'Scan the full application form and complete its required fields before approving submission.';
+      } else if (!formScanComplete) {
+        submitErrorReason =
+          'Stopped before Submit because the live form is incomplete or has an unfilled required field.';
       } else if (gates.visibleCaptchaChallenge) {
         submitErrorReason =
           'Stopped before Submit because the form has a visible verification check (reCAPTCHA). Vigil never bypasses CAPTCHAs — finish and submit on your device.';
@@ -2161,6 +2183,8 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
         gates.blockingCaptcha ||
         gates.portalClosed ||
         !formDetected ||
+        (['scan_fields', 'fill_and_review', 'submit_approved'].includes(job.mode) &&
+          !formScanComplete) ||
         missingRequiredFields.length > 0 ||
         Boolean(submitErrorReason) ||
         formStepLimitReached ||
@@ -2198,9 +2222,10 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
     } else if (!formDetected && job.mode !== 'preflight_check') {
       summary = noFormMessage;
     } else if (job.mode === 'scan_fields') {
-      summary =
-        discoveredFields.length > 0
-          ? `Scanned the live form and found ${discoveredFields.length} real field${discoveredFields.length === 1 ? '' : 's'}. Review and fill missing answers in Vigil.`
+      summary = formScanComplete
+        ? `Scanned the full form across ${stepsVisited} step${stepsVisited === 1 ? '' : 's'} and autofilled ${filled.length} field${filled.length === 1 ? '' : 's'}. Review your answers in Vigil.`
+        : discoveredFields.length > 0
+          ? `Scanned ${discoveredFields.length} field${discoveredFields.length === 1 ? '' : 's'} across ${stepsVisited} step${stepsVisited === 1 ? '' : 's'}, but could not verify the full form. Complete required fields or sign-in checks, then scan again.`
           : noFormMessage;
     } else if (filled.length > 0 || uploadedFiles.length > 0) {
       const uploadNote =
@@ -2226,6 +2251,7 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
       filledFields: filled,
       filledFieldDetails: filledDetails,
       formDetected,
+      formScanComplete,
       uploadedFiles,
       manualItems,
       discoveredFields,
@@ -2265,6 +2291,7 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
         filledFields: [],
         filledFieldDetails: [],
         formDetected: false,
+        formScanComplete: false,
         uploadedFiles: [],
         manualItems: [],
         discoveredFields: [],

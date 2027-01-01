@@ -18,6 +18,7 @@ import {
 import { discoverFromOpenWeb, type LiveWebCandidate } from './openWebDiscovery.ts';
 import {
   evaluateCandidateRelevance,
+  isRoleFocusedJobSearch,
   resolveTargetDomains,
   type FundingPref,
   type WorkModePref,
@@ -81,7 +82,7 @@ interface RawDiscoveredItem {
   fit?: string[];
   watch?: string;
   minutes?: number;
-  req?: Array<{ k?: string; l?: string; t?: string }>;
+  req?: Array<{ k?: string; l?: string; t?: string; required?: boolean; options?: string[] }>;
 }
 
 const VALID_FIELD_TYPES = new Set<FormFieldType>([
@@ -234,7 +235,13 @@ export function inferRequirementFieldType(
 export function sanitizeRequirements(
   rawReq: RawDiscoveredItem['req'],
   fallbackWhenEmpty = false
-): Array<{ k: string; l: string; t: FormFieldType }> {
+): Array<{
+  k: string;
+  l: string;
+  t: FormFieldType;
+  required?: boolean;
+  options?: string[];
+}> {
   if (!Array.isArray(rawReq) || rawReq.length === 0) {
     if (!fallbackWhenEmpty) return [];
     return [
@@ -245,7 +252,13 @@ export function sanitizeRequirements(
     ];
   }
   const seen = new Set<string>();
-  const out: Array<{ k: string; l: string; t: FormFieldType }> = [];
+  const out: Array<{
+    k: string;
+    l: string;
+    t: FormFieldType;
+    required?: boolean;
+    options?: string[];
+  }> = [];
 
   for (const r of rawReq.slice(0, 12)) {
     const label = String(r?.l || r?.k || '').trim();
@@ -271,7 +284,15 @@ export function sanitizeRequirements(
         ? `${label}: ${String(r?.t).trim()}`
         : label;
 
-    out.push({ k: key, l: displayLabel.slice(0, 80), t: type });
+    out.push({
+      k: key,
+      l: displayLabel.slice(0, 80),
+      t: type,
+      ...(typeof r?.required === 'boolean' ? { required: r.required } : {}),
+      ...(Array.isArray(r.options)
+        ? { options: r.options.map((option) => String(option).trim()).filter(Boolean).slice(0, 25) }
+        : {}),
+    });
   }
   return out;
 }
@@ -463,7 +484,7 @@ export async function runDiscoveryScan(
   scanInFlight = true;
   scanStartedAt = Date.now();
   const startedAt = new Date().toISOString();
-  const categories =
+  const selectedCategories =
     input.kinds && input.kinds.length > 0
       ? input.kinds
       : [
@@ -481,6 +502,11 @@ export async function runDiscoveryScan(
           'Entry-level jobs',
           'Research opportunities',
         ];
+  const categories =
+    isRoleFocusedJobSearch(input.q) &&
+    !selectedCategories.some((category) => /entry.level|graduate|job/i.test(category))
+      ? [...selectedCategories, 'Entry-level jobs']
+      : selectedCategories;
 
   const resolvedDomains = resolveTargetDomains(input.profile, input.domains, input.q);
   const strictMatch = input.strictMatch !== false;
@@ -686,12 +712,6 @@ export async function runDiscoveryScan(
       });
     }
 
-    if (mapped.length === 0) {
-      throw new Error(
-        'No verified opportunities matched your profile and active filters right now. Try broadening your fields, locations, or focus keywords.'
-      );
-    }
-
     const clientBaseline = [
       ...input.existingUrls.map((u, idx) => ({
         id: `c_url_${idx}`,
@@ -713,18 +733,15 @@ export async function runDiscoveryScan(
       .filter((item) => (minMatchThreshold > 0 ? item.match >= minMatchThreshold : true))
       .sort((a, b) => b.match - a.match);
 
-    if (candidatePool.length === 0) {
-      throw new Error(
-        `No new opportunities scored at or above your ${minMatchThreshold}% minimum fit right now. Try lowering the minimum fit or broadening your search filters.`
-      );
-    }
-
     const { unique, duplicatesRemoved } = deduplicateOpportunities(
       candidatePool,
       clientBaseline
     );
-    const { unique: newForStore } = deduplicateOpportunities(unique, store.discovered);
-    const officialCount = unique.filter((i) => i.isOfficialSource).length;
+    const {
+      unique: newForStore,
+      duplicatesRemoved: storedDuplicatesRemoved,
+    } = deduplicateOpportunities(unique, store.discovered);
+    const officialCount = newForStore.filter((i) => i.isOfficialSource).length;
 
     const runLog: DiscoveryRunLog = {
       id: runId,
@@ -733,8 +750,8 @@ export async function runDiscoveryScan(
       trigger: input.trigger || 'manual',
       status: 'ok',
       foundCount: mapped.length,
-      newCount: unique.length,
-      duplicatesRemoved,
+      newCount: newForStore.length,
+      duplicatesRemoved: duplicatesRemoved + storedDuplicatesRemoved,
       officialCount,
       categoriesSearched: categories,
     };
@@ -744,7 +761,7 @@ export async function runDiscoveryScan(
     store.config.lastRunAt = runLog.finishedAt;
     writeStore(store);
 
-    return { items: unique, run: runLog };
+    return { items: newForStore, run: runLog };
   } catch (err) {
     const runLog: DiscoveryRunLog = {
       id: runId,
@@ -772,6 +789,7 @@ export interface FormInspectionResult {
   finalUrl: string;
   title?: string;
   formScanStatus: 'verified_html' | 'external_form' | 'js_challenge' | 'needs_browser_scan';
+  formScanComplete: boolean;
   notice: string;
   fields: Array<{
     k: string;
@@ -802,6 +820,7 @@ export async function inspectOpportunityForm(rawUrl: string): Promise<FormInspec
       finalUrl,
       title: fetched.title,
       formScanStatus: 'js_challenge',
+      formScanComplete: false,
       notice:
         fetched.reason ||
         'This site uses a browser security checkpoint (JavaScript verification) that blocks direct HTTP reading. Use Scan in browser (Playwright) or open the portal directly.',
@@ -814,7 +833,7 @@ export async function inspectOpportunityForm(rawUrl: string): Promise<FormInspec
     k: f.k,
     l: f.l,
     t: f.t,
-    ...(f.required ? { required: true } : {}),
+    required: Boolean(f.required),
     ...(f.options && f.options.length > 0 ? { options: f.options } : {}),
   }));
 
@@ -837,6 +856,7 @@ export async function inspectOpportunityForm(rawUrl: string): Promise<FormInspec
       finalUrl,
       title: fetched.title,
       formScanStatus: 'verified_html',
+      formScanComplete: false,
       notice: `Found ${directFields.length} real form field${directFields.length === 1 ? '' : 's'} on this page.`,
       fields: directFields,
       applyLinks: fetched.applyLinks || [],
@@ -854,6 +874,7 @@ export async function inspectOpportunityForm(rawUrl: string): Promise<FormInspec
           finalUrl: hop.finalUrl || firstApplyUrl,
           title: hop.title || fetched.title,
           formScanStatus: 'js_challenge',
+          formScanComplete: false,
           notice:
             hop.reason ||
             'The linked application form uses a browser verification check. Use Scan in browser (Playwright) or open the form directly.',
@@ -865,7 +886,7 @@ export async function inspectOpportunityForm(rawUrl: string): Promise<FormInspec
         k: f.k,
         l: f.l,
         t: f.t,
-        ...(f.required ? { required: true } : {}),
+        required: Boolean(f.required),
         ...(f.options && f.options.length > 0 ? { options: f.options } : {}),
       }));
       if (hopFields.length > 0 && isLikelyApplicationForm(hopFields)) {
@@ -874,6 +895,7 @@ export async function inspectOpportunityForm(rawUrl: string): Promise<FormInspec
           finalUrl: hop.finalUrl || firstApplyUrl,
           title: hop.title || fetched.title,
           formScanStatus: 'external_form',
+          formScanComplete: false,
           notice: `Followed the Apply link and found ${hopFields.length} real form field${hopFields.length === 1 ? '' : 's'}.`,
           fields: hopFields,
           applyLinks,
@@ -887,6 +909,7 @@ export async function inspectOpportunityForm(rawUrl: string): Promise<FormInspec
     finalUrl,
     title: fetched.title,
     formScanStatus: 'needs_browser_scan',
+    formScanComplete: false,
     notice:
       fetched.reason ||
       'No static HTML form fields were found on this page — it may load its form dynamically with JavaScript or behind a sign-in step. Try Scan in browser (Playwright) or open the official link.',

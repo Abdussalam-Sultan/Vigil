@@ -162,6 +162,7 @@ export interface Opportunity {
   sourceVerified?: boolean;
   discoveredAt?: string;
   formScanStatus?: 'verified_html' | 'external_form' | 'js_challenge' | 'needs_browser_scan';
+  formScanComplete?: boolean;
   formNotice?: string;
   applyLinks?: string[];
 }
@@ -325,6 +326,7 @@ export interface AutomationJobReport {
   discoveredFields?: RequirementField[];
   missingRequiredFields?: RequirementField[];
   formDetected?: boolean;
+  formScanComplete?: boolean;
   requiresLogin: boolean;
   hasCaptcha: boolean;
   portalOpen: boolean;

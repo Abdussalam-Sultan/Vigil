@@ -761,7 +761,7 @@ export function recordJobCallback(
           k: cleanString(f.k ?? f.key, 40) || 'field',
           l: cleanString(f.l ?? f.label, 90),
           t,
-          required: Boolean(f.required),
+          required: typeof f.required === 'boolean' ? f.required : true,
           ...(opts && opts.length > 0 ? { options: opts } : {}),
           ...(typeof f.step === 'number' ? { step: Math.max(1, Math.min(10, Math.round(f.step))) } : {}),
         };
@@ -800,6 +800,10 @@ export function recordJobCallback(
     missingRequiredFields: parseFieldList(rawReport.missingRequiredFields),
     formDetected:
       typeof rawReport.formDetected === 'boolean' ? rawReport.formDetected : undefined,
+    formScanComplete:
+      typeof rawReport.formScanComplete === 'boolean'
+        ? rawReport.formScanComplete
+        : undefined,
     requiresLogin: Boolean(rawReport.requiresLogin),
     hasCaptcha: Boolean(rawReport.hasCaptcha),
     portalOpen: rawReport.portalOpen !== false,

@@ -185,7 +185,7 @@ const GENERIC_NON_TECH_ROLE_RE =
 
 // Roles strictly above student/entry/graduate level
 const SENIOR_ROLE_RE =
-  /\b(senior|sr\.?\b|staff\s+engineer|principal\b|distinguished\b|director\b|vice\s+president|\bvp\b|\bsvp\b|\bhead\s+of\b|\bchief\b|\bcto\b|\bcio\b|\bceo\b|\bcfo\b|engineering\s+manager|product\s+manager,\s*senior|tech\s+lead|team\s+lead|solutions\s+architect|enterprise\s+architect|data\s+architect|mid[\s-]senior|founding\s+enterprise|mid[\s-]career|experienced\s+professionals?|[5-9]\+\s*years|1\d\+\s*years)\b/i;
+  /\b(senior|sr\.?\b|staff\s+engineer|principal\b|distinguished\b|director\b|lead\b|manager\b|vice\s+president|\bvp\b|\bsvp\b|\bhead\s+of\b|\bchief\b|\bcto\b|\bcio\b|\bceo\b|\bcfo\b|solutions\s+architect|enterprise\s+architect|data\s+architect|mid[\s-]senior|founding\s+enterprise|mid[\s-]career|experienced\s+professionals?|[5-9]\+\s*years|1\d\+\s*years)\b/i;
 
 // Clearly early-career markers that override false positives in titles like "Junior Manager Trainee"
 const EARLY_CAREER_MARKER_RE =
@@ -331,6 +331,39 @@ export function normalizeQueryKeywords(raw: string): string[] {
   return Array.from(new Set(tokens)).slice(0, 16);
 }
 
+export function isRoleFocusedJobSearch(query: string): boolean {
+  return /\b(back[\s-]?end|front[\s-]?end|full[\s-]?stack|software|developer|dev\b|programmer|engineer|devops|cloud|data\s+(analyst|scientist|engineer)|machine\s+learning|cybersecurity|quality\s+assurance|qa\s+engineer)\b/i.test(
+    query
+  );
+}
+
+export function matchesRoleFocusedJobTitle(query: string, title: string): boolean {
+  const q = query.toLowerCase();
+  const t = title.toLowerCase();
+  if (/\b(back[\s-]?end|server[\s-]?side)\b/.test(q)) {
+    return /\b(back[\s-]?end|server[\s-]?side|api|database|data platform)\b/.test(t);
+  }
+  if (/\bfront[\s-]?end\b/.test(q)) {
+    return /\bfront[\s-]?end|web[\s-]?developer|ui[\s-]?developer\b/.test(t);
+  }
+  if (/\bfull[\s-]?stack\b/.test(q)) {
+    return /\bfull[\s-]?stack|web[\s-]?developer\b/.test(t);
+  }
+  if (/\bdata\s+(analyst|scientist|engineer)\b/.test(q)) {
+    return /\bdata|analytics|machine learning\b/.test(t);
+  }
+  if (/\b(devops|cloud|site reliability)\b/.test(q)) {
+    return /\b(devops|cloud|platform|site reliability|sre)\b/.test(t);
+  }
+  if (/\b(cybersecurity|cyber\s+security)\b/.test(q)) {
+    return /\b(security|cybersecurity|cyber\s+security)\b/.test(t);
+  }
+  if (/\b(quality assurance|qa engineer)\b/.test(q)) {
+    return /\b(quality assurance|qa|test automation|software tester)\b/.test(t);
+  }
+  return /\b(engineer|developer|programmer|software|data|devops|cloud|analyst|tester)\b/.test(t);
+}
+
 export function parseExcludeKeywords(raw?: string): string[] {
   if (!raw || !raw.trim()) return [];
   return Array.from(
@@ -461,6 +494,20 @@ export function evaluateCandidateRelevance(
   const catText = String(candidate.categoryHint || '').trim();
   const titleAndTags = `${title} ${tagsText} ${provider}`.toLowerCase();
   const fullHay = `${title} ${provider} ${summary} ${tagsText} ${locationText} ${catText}`.toLowerCase();
+
+  if (
+    isRoleFocusedJobSearch(context.q || '') &&
+    !matchesRoleFocusedJobTitle(context.q || '', title)
+  ) {
+    return {
+      allowed: false,
+      score: 0,
+      reasons: [],
+      watch: '',
+      matchedDomains: [],
+      rejectReason: 'Does not match the requested job role.',
+    };
+  }
 
   // 1. Official-only check
   if (context.officialOnly && candidate.isAggregator) {

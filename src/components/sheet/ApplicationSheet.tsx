@@ -57,7 +57,11 @@ interface ApplicationSheetProps {
   onRunAutomationNow: (item: Opportunity) => Promise<void>;
   onApproveAndSubmit: (item: Opportunity) => Promise<void>;
   onInspectForm: (item: Opportunity) => Promise<void>;
-  onScanFieldsWithPlaywright: (item: Opportunity) => Promise<void>;
+  onScanFieldsWithPlaywright: (
+    item: Opportunity,
+    answers?: Record<string, string>,
+    files?: Record<string, File>
+  ) => Promise<void>;
   onReopenDetails: (id: string) => void;
   onScheduleJob: (item: Opportunity, scheduledForIso: string, mode: AutomationMode) => Promise<void>;
   onCancelJob: (jobId: string) => Promise<void>;
@@ -317,12 +321,38 @@ export function ApplicationSheet({
       const existing = byKey.get(disc.k);
       if (!existing) {
         byKey.set(disc.k, disc);
-      } else if ((!existing.options || existing.options.length === 0) && disc.options?.length) {
-        byKey.set(disc.k, { ...existing, options: disc.options });
+      } else if (
+        (typeof disc.required === 'boolean' && existing.required !== disc.required) ||
+        ((!existing.options || existing.options.length === 0) && disc.options?.length)
+      ) {
+        byKey.set(disc.k, {
+          ...existing,
+          ...(typeof disc.required === 'boolean' ? { required: disc.required } : {}),
+          ...(disc.options?.length ? { options: disc.options } : {}),
+        });
       }
     }
     return Array.from(byKey.values());
   })();
+  const formMissingRequired = formFields.filter((req) => {
+    if (req.required === false) return false;
+    if (req.t === 'file') {
+      return !files[req.k] && getMatchingDocs(state, req.k, req.l).length === 0;
+    }
+    return !(
+      answers[req.k] ??
+      resolveFieldValue(state, item, req.k, req.t, req.l).value
+    ).trim();
+  });
+  const canPrepareApplication =
+    item.formScanComplete === true && formMissingRequired.length === 0;
+  const missingForSubmit = missingRequirements(state, { ...item, req: formFields });
+  const canApproveSubmit =
+    item.formScanComplete === true && missingForSubmit.length === 0;
+  const updateAnswer = (key: string, value: string) => {
+    setAnswers((prev) => ({ ...prev, [key]: value }));
+    onUpdateFieldAnswer(item.id, key, value);
+  };
 
   // Saved multiple-choice variants
   const candidateKeys = Array.from(
@@ -381,16 +411,33 @@ export function ApplicationSheet({
     .join('\n\n');
 
   const handlePrepareSubmit = () => {
+    if (!canPrepareApplication) {
+      onNotify(
+        item.formScanComplete !== true
+          ? 'Scan the full application form before continuing.'
+          : `Complete the ${formMissingRequired.length} required field${formMissingRequired.length === 1 ? '' : 's'} first.`
+      );
+      return;
+    }
     const collectedAnswers: Record<string, { label: string; value: string }> = {};
-    missing.forEach((req) => {
+    formFields.forEach((req) => {
       if (req.t !== 'file') {
-        const val = (answers[req.k] || '').trim();
+        const val = (
+          answers[req.k] ??
+          resolveFieldValue(state, item, req.k, req.t, req.l).value
+        ).trim();
         if (val) collectedAnswers[req.k] = { label: req.l, value: val };
       }
     });
     const collectedFiles: DocumentRecord[] = [];
-    missing.forEach((req) => {
-      if (req.t === 'file' && files[req.k]) {
+    formFields.forEach((req) => {
+      if (
+        req.t === 'file' &&
+        files[req.k] &&
+        !getMatchingDocs(state, req.k, req.l).some(
+          (doc) => doc.n === files[req.k].name && doc.sizeBytes === files[req.k].size
+        )
+      ) {
         collectedFiles.push({ id: uid(), k: req.k, l: req.l, n: files[req.k].name });
       }
     });
@@ -464,13 +511,21 @@ export function ApplicationSheet({
   const triggerBrowserScan = async () => {
     setScheduleBusy(true);
     try {
-      await onScanFieldsWithPlaywright(item);
+      await onScanFieldsWithPlaywright(item, answers, files);
     } finally {
       setScheduleBusy(false);
     }
   };
 
   const triggerSubmit = async () => {
+    if (!canApproveSubmit) {
+      onNotify(
+        item.formScanComplete !== true
+          ? 'Scan the full application form before submitting.'
+          : `Complete the ${missingForSubmit.length} required field${missingForSubmit.length === 1 ? '' : 's'} first.`
+      );
+      return;
+    }
     setScheduleBusy(true);
     try {
       await onApproveAndSubmit(item);
@@ -578,6 +633,8 @@ export function ApplicationSheet({
       : status === 'running'
         ? job.mode === 'submit_approved'
           ? 'Submitting…'
+          : job.mode === 'scan_fields'
+            ? 'Scanning full form…'
           : 'Filling form…'
         : status === 'completed' && job.report?.submitted
           ? 'Submitted'
@@ -847,6 +904,11 @@ export function ApplicationSheet({
                 </button>
               ))}
             </div>
+            {scheduleMode === 'submit_approved' && !canApproveSubmit && (
+              <p className="m-0 text-[12px] text-[var(--warn-tx)]">
+                Scan the full form and complete required fields before scheduling submission.
+              </p>
+            )}
             <label className="flex cursor-pointer items-center justify-between gap-[10px] text-[12.5px] text-[var(--mu)]">
               <span>Auto-run when draft finishes</span>
               <input
@@ -858,7 +920,11 @@ export function ApplicationSheet({
             </label>
             <button
               type="button"
-              disabled={scheduleBusy || !scheduleInput}
+              disabled={
+                scheduleBusy ||
+                !scheduleInput ||
+                (scheduleMode === 'submit_approved' && !canApproveSubmit)
+              }
               onClick={async () => {
                 const parsed = new Date(scheduleInput);
                 if (Number.isNaN(parsed.getTime())) {
@@ -1006,7 +1072,7 @@ export function ApplicationSheet({
             <div className="flex items-center justify-between gap-[12px] border-b border-[var(--bd)] pb-[14px]">
               <span className="text-[13px] text-[var(--mu)]">
                 {formFields.length > 0
-                  ? `${formFields.length} fields detected`
+                  ? `${formFields.length} fields detected${item.formScanComplete ? ' · full scan complete' : ' · full scan needed'}`
                   : item.formNotice || 'Scan portal to load form fields'}
               </span>
               <div className="flex shrink-0 items-center gap-[8px]">
@@ -1025,6 +1091,7 @@ export function ApplicationSheet({
                 </button>
                 {(item.formScanStatus === 'js_challenge' ||
                   item.formScanStatus === 'needs_browser_scan' ||
+                  item.formScanComplete !== true ||
                   formFields.length === 0) && (
                   <button
                     type="button"
@@ -1040,13 +1107,17 @@ export function ApplicationSheet({
             </div>
           )}
 
-          {missing.length > 0 ? (
+          {formFields.length > 0 ? (
             <div className="flex flex-col gap-[16px]">
-              {missing.map((req) => {
+              {formFields.map((req) => {
                 const selectedFile = files[req.k];
                 const savedDocs = req.t === 'file' ? getMatchingDocs(state, req.k, req.l) : [];
                 const savedChoices = req.t !== 'file' ? getFieldChoices(state, req.k) : [];
-                const useCustom = Boolean(customEntryKeys[req.k]);
+                const resolvedValue = resolveFieldValue(state, item, req.k, req.t, req.l).value;
+                const currentValue = answers[req.k] ?? resolvedValue;
+                const useCustom =
+                  Boolean(customEntryKeys[req.k]) ||
+                  Boolean(currentValue && !savedChoices.some((choice) => choice.value === currentValue));
                 const inputType =
                   req.t === 'url' || req.t === 'email' || req.t === 'tel' || req.t === 'number' || req.t === 'date'
                     ? req.t
@@ -1113,8 +1184,8 @@ export function ApplicationSheet({
                       </div>
                     ) : req.t === 'select' && req.options?.length ? (
                       <CustomSelect
-                        value={answers[req.k] || ''}
-                        onChange={(val) => setAnswers((p) => ({ ...p, [req.k]: String(val) }))}
+                        value={currentValue}
+                        onChange={(val) => updateAnswer(req.k, String(val))}
                         placeholder="Select…"
                         ariaLabel={req.l}
                         options={req.options.map((opt) => ({ value: opt, label: opt }))}
@@ -1122,14 +1193,14 @@ export function ApplicationSheet({
                     ) : savedChoices.length > 0 ? (
                       <div className="flex flex-col gap-[8px]">
                         <CustomSelect
-                          value={useCustom ? '__custom__' : answers[req.k] || savedChoices[0].value}
+                          value={useCustom ? '__custom__' : currentValue || savedChoices[0].value}
                           onChange={(val) => {
                             const str = String(val);
                             if (str === '__custom__') {
                               setCustomEntryKeys((p) => ({ ...p, [req.k]: true }));
                             } else {
                               setCustomEntryKeys((p) => ({ ...p, [req.k]: false }));
-                              setAnswers((p) => ({ ...p, [req.k]: str }));
+                              updateAnswer(req.k, str);
                             }
                           }}
                           ariaLabel={req.l}
@@ -1144,8 +1215,8 @@ export function ApplicationSheet({
                             multiline={req.t === 'textarea'}
                             placeholder={getFieldPlaceholder(req)}
                             ariaLabel={req.l}
-                            value={answers[req.k] || ''}
-                            onChange={(val) => setAnswers((p) => ({ ...p, [req.k]: val }))}
+                            value={currentValue}
+                            onChange={(val) => updateAnswer(req.k, val)}
                           />
                         )}
                       </div>
@@ -1155,8 +1226,8 @@ export function ApplicationSheet({
                         multiline={req.t === 'textarea'}
                         placeholder={getFieldPlaceholder(req)}
                         ariaLabel={req.l}
-                        value={answers[req.k] || ''}
-                        onChange={(val) => setAnswers((p) => ({ ...p, [req.k]: val }))}
+                        value={currentValue}
+                        onChange={(val) => updateAnswer(req.k, val)}
                       />
                     )}
                   </div>
@@ -1165,9 +1236,17 @@ export function ApplicationSheet({
             </div>
           ) : (
             <p className="m-0 text-[13.5px] text-[var(--mu)]">
-              {formFields.length > 0
-                ? `All ${formFields.length} fields match your profile.`
-                : 'Ready to prepare this application.'}
+              {item.formScanComplete
+                ? 'The full form was scanned. No fields were detected; review the application portal before continuing.'
+                : 'Scan the full application form to load its fields and enable Continue.'}
+            </p>
+          )}
+
+          {formFields.length > 0 && !canPrepareApplication && (
+            <p className="m-0 text-[12.5px] text-[var(--warn-tx)]">
+              {item.formScanComplete !== true
+                ? 'Continue unlocks after the full form has been scanned.'
+                : `${formMissingRequired.length} required field${formMissingRequired.length === 1 ? '' : 's'} still need an answer or attachment.`}
             </p>
           )}
 
@@ -1259,6 +1338,17 @@ export function ApplicationSheet({
                         <ScanSearch className="h-[12px] w-[12px]" />
                       )}
                       Rescan
+                    </button>
+                  )}
+                  {isSafeHttpsUrl(item.url) && item.formScanComplete !== true && (
+                    <button
+                      type="button"
+                      disabled={scheduleBusy}
+                      onClick={triggerBrowserScan}
+                      className="inline-flex cursor-pointer items-center gap-[4px] border-0 bg-transparent p-0 text-[12.5px] font-medium text-[var(--pr)] hover:underline disabled:opacity-50"
+                    >
+                      <Play className="h-[12px] w-[12px]" />
+                      Scan all steps
                     </button>
                   )}
                   {formFields.some((r) => r.t !== 'file') && (
@@ -1571,8 +1661,9 @@ export function ApplicationSheet({
           </button>
           <button
             type="button"
+            disabled={scheduleBusy || !canPrepareApplication}
             onClick={handlePrepareSubmit}
-            className="vigil-press h-[42px] flex-1 cursor-pointer rounded-full border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] hover:opacity-90"
+            className="vigil-press h-[42px] flex-1 cursor-pointer rounded-full border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
           >
             Continue
           </button>
@@ -1622,29 +1713,38 @@ export function ApplicationSheet({
 
     // Ready state: 1 quiet left action + 1 decisive primary action
     return (
-      <div className="flex items-center gap-[10px]">
-        <button
-          type="button"
-          onClick={() => onMarkSubmitted(item.id)}
-          className="vigil-press h-[42px] cursor-pointer rounded-full border border-[var(--bd)] bg-transparent px-[14px] text-[13px] font-medium text-[var(--tx)] whitespace-nowrap hover:bg-[var(--s2)]"
-        >
-          Mark submitted
-        </button>
-        <button
-          type="button"
-          disabled={scheduleBusy || status === 'running'}
-          onClick={triggerSubmit}
-          className="vigil-press inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-full border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-90 disabled:opacity-50"
-        >
-          {status === 'running' ? (
-            <>
-              <Loader2 className="h-[14px] w-[14px] animate-spin" />
-              Submitting…
-            </>
-          ) : (
-            'Approve & submit'
-          )}
-        </button>
+      <div className="flex w-full flex-col gap-[9px]">
+        {!canApproveSubmit && (
+          <p className="m-0 text-[12px] text-[var(--warn-tx)]">
+            {item.formScanComplete !== true
+              ? 'Scan every form step before approving submission.'
+              : `${missingForSubmit.length} required field${missingForSubmit.length === 1 ? '' : 's'} still need an answer or attachment.`}
+          </p>
+        )}
+        <div className="flex items-center gap-[10px]">
+          <button
+            type="button"
+            onClick={() => onMarkSubmitted(item.id)}
+            className="vigil-press h-[42px] cursor-pointer rounded-full border border-[var(--bd)] bg-transparent px-[14px] text-[13px] font-medium text-[var(--tx)] whitespace-nowrap hover:bg-[var(--s2)]"
+          >
+            Mark submitted
+          </button>
+          <button
+            type="button"
+            disabled={scheduleBusy || status === 'running' || !canApproveSubmit}
+            onClick={triggerSubmit}
+            className="vigil-press inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-full border-0 bg-[var(--pr)] px-[16px] text-[13.5px] font-semibold text-[var(--pt)] whitespace-nowrap hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {status === 'running' ? (
+              <>
+                <Loader2 className="h-[14px] w-[14px] animate-spin" />
+                Submitting…
+              </>
+            ) : (
+              'Approve & submit'
+            )}
+          </button>
+        </div>
       </div>
     );
   };

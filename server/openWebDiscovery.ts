@@ -1,5 +1,6 @@
 import {
   evaluateCandidateRelevance,
+  isRoleFocusedJobSearch,
   isTechFocusedDomains,
   normalizeQueryKeywords,
   resolveTargetDomains,
@@ -248,6 +249,19 @@ function inferCategoryFromText(combined: string, fallback: string): string {
 
 const EARLY_CAREER_TITLE_RE =
   /\b(intern|internship|co-?op|siwes|new\s+grad|graduate|junior|entry[\s-]level|early\s+career|student|apprentice|apprenticeship|trainee|associate|fellow|fellowship)\b/i;
+const ROLE_MATCHABLE_TITLE_RE =
+  /\b(engineer|developer|programmer|software|backend|front[\s-]?end|full[\s-]?stack|devops|cloud|data|machine\s+learning|cybersecurity|quality\s+assurance|tester|analyst)\b/i;
+const SENIOR_ROLE_TITLE_RE =
+  /\b(senior|staff|principal|lead|director|manager|executive|vice[\s-]?president|vp|head)\b/i;
+
+function isEligibleJobTitle(title: string, query: string): boolean {
+  if (EARLY_CAREER_TITLE_RE.test(title)) return true;
+  return (
+    isRoleFocusedJobSearch(query) &&
+    ROLE_MATCHABLE_TITLE_RE.test(title) &&
+    !SENIOR_ROLE_TITLE_RE.test(title)
+  );
+}
 
 async function fetchRssCandidates(
   source: (typeof RSS_SOURCES)[number]
@@ -401,7 +415,7 @@ async function fetchDevpostHackathons(keywords: string[]): Promise<LiveWebCandid
 async function fetchGreenhouseBoard(board: {
   slug: string;
   company: string;
-}): Promise<LiveWebCandidate[]> {
+}, query: string): Promise<LiveWebCandidate[]> {
   const res = await fetch(`https://boards-api.greenhouse.io/v1/boards/${board.slug}/jobs`, {
     headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VigilBot/1.0)' },
     signal: AbortSignal.timeout(4800),
@@ -424,7 +438,7 @@ async function fetchGreenhouseBoard(board: {
     const url = safePublicUrl(String(job.absolute_url || ''));
     if (!title || !url) continue;
     // STRICT word-boundary early-career check (never matches "Internal" or "International")
-    if (!EARLY_CAREER_TITLE_RE.test(title)) continue;
+    if (!isEligibleJobTitle(title, query)) continue;
 
     const loc = String(job.location?.name || '').trim();
     const depts = (job.departments || []).map((d) => String(d.name || '').trim()).filter(Boolean);
@@ -465,7 +479,7 @@ async function fetchGreenhouseBoard(board: {
 async function fetchAshbyBoard(board: {
   slug: string;
   company: string;
-}): Promise<LiveWebCandidate[]> {
+}, query: string): Promise<LiveWebCandidate[]> {
   const res = await fetch(`https://api.ashbyhq.com/posting-api/job-board/${board.slug}`, {
     headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VigilBot/1.0)' },
     signal: AbortSignal.timeout(4800),
@@ -487,7 +501,7 @@ async function fetchAshbyBoard(board: {
   for (const job of jobs) {
     const title = String(job.title || '').trim();
     const url = safePublicUrl(String(job.jobUrl || ''));
-    if (!title || !url || !EARLY_CAREER_TITLE_RE.test(title)) continue;
+    if (!title || !url || !isEligibleJobTitle(title, query)) continue;
 
     const loc = [job.location, job.isRemote ? 'Remote' : ''].filter(Boolean).join(', ');
     const categoryHint = /\bintern/i.test(title)
@@ -701,7 +715,7 @@ async function fetchRemoteOkJobs(isTech: boolean): Promise<LiveWebCandidate[]> {
   return out;
 }
 
-async function fetchArbeitnowJobs(): Promise<LiveWebCandidate[]> {
+async function fetchArbeitnowJobs(query: string): Promise<LiveWebCandidate[]> {
   const res = await fetch('https://www.arbeitnow.com/api/job-board-api', {
     headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VigilBot/1.0)' },
     signal: AbortSignal.timeout(5500),
@@ -726,7 +740,7 @@ async function fetchArbeitnowJobs(): Promise<LiveWebCandidate[]> {
     const company = String(job.company_name || '').trim();
     const url = safePublicUrl(String(job.url || ''));
     if (!title || !company || !url) continue;
-    if (!EARLY_CAREER_TITLE_RE.test(title)) continue;
+    if (!isEligibleJobTitle(title, query)) continue;
 
     const loc = job.remote ? `Remote (${job.location || 'Europe'})` : job.location || '';
     out.push({
@@ -769,10 +783,12 @@ export async function discoverFromOpenWeb(
 }> {
   const kindsLower = (query.kinds || []).map((k) => k.toLowerCase());
   const wantsAll = kindsLower.length === 0;
+  const roleFocusedSearch = isRoleFocusedJobSearch(query.q || '');
   const wantsHackathonOrComp =
     wantsAll || kindsLower.some((k) => /hackathon|competition|contest|startup/.test(k));
   const wantsJobsOrInternships =
     wantsAll ||
+    roleFocusedSearch ||
     kindsLower.some((k) => /intern|siwes|graduate|entry|job|apprentice|fellow|open-source|research/.test(k));
   const wantsScholarshipsOrGrants =
     wantsAll || kindsLower.some((k) => /scholarship|fellowship|grant|research|startup|competition/.test(k));
@@ -813,11 +829,11 @@ export async function discoverFromOpenWeb(
   if (wantsJobsOrInternships && (isTech || targetDomains.ids.length === 0)) {
     for (const board of GREENHOUSE_TECH_BOARDS) {
       feedsChecked.push(`${board.company} Careers`);
-      tasks.push(fetchGreenhouseBoard(board));
+      tasks.push(fetchGreenhouseBoard(board, query.q || ''));
     }
     for (const board of ASHBY_TECH_BOARDS) {
       feedsChecked.push(`${board.company} Careers`);
-      tasks.push(fetchAshbyBoard(board));
+      tasks.push(fetchAshbyBoard(board, query.q || ''));
     }
   }
 
@@ -828,7 +844,7 @@ export async function discoverFromOpenWeb(
       fetchJobicyJobs(isTech),
       fetchRemotiveJobs(isTech),
       fetchRemoteOkJobs(isTech),
-      fetchArbeitnowJobs()
+      fetchArbeitnowJobs(query.q || '')
     );
   }
 
@@ -836,6 +852,11 @@ export async function discoverFromOpenWeb(
   void wantsScholarshipsOrGrants;
 
   const settled = await Promise.allSettled(tasks);
+  if (tasks.length > 0 && settled.every((result) => result.status === 'rejected')) {
+    throw new Error(
+      'All live opportunity sources were temporarily unavailable. Check the server connection and retry.'
+    );
+  }
   const existingUrls = new Set(query.existingUrls.map((u) => u.trim().toLowerCase()));
   const existingTitles = new Set(query.existingTitles.map((t) => t.trim().toLowerCase()));
   const seenUrls = new Set<string>();

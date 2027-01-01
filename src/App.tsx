@@ -98,6 +98,7 @@ export default function App() {
 
   const seenServerNotificationIdsRef = useRef<Set<string>>(new Set());
   const autoAppliedIdsRef = useRef<Set<string>>(new Set());
+  const autoApplyScanIdsRef = useRef<Set<string>>(new Set());
   const autoScannedIdsRef = useRef<Set<string>>(new Set());
   const scanAbortRef = useRef<AbortController | null>(null);
   const generateAbortRefs = useRef<Map<string, AbortController>>(new Map());
@@ -481,6 +482,7 @@ export default function App() {
         const jobs = data.jobs || [];
         const jobsWithFields = jobs.filter(
           (j) =>
+            (j.mode === 'scan_fields' && Boolean(j.report)) ||
             (j.report?.discoveredFields && j.report.discoveredFields.length > 0) ||
             (j.report?.missingRequiredFields && j.report.missingRequiredFields.length > 0)
         );
@@ -504,7 +506,7 @@ export default function App() {
                 ...(matchJob.report.discoveredFields || []),
                 ...(matchJob.report.missingRequiredFields || []),
               ];
-              if (incoming.length === 0) return next;
+              if (incoming.length === 0 && matchJob.mode !== 'scan_fields') return next;
               const byKey = new Map<string, (typeof item.req)[number]>();
               for (const existingField of next.req || []) {
                 if (existingField?.k && existingField?.l) {
@@ -516,24 +518,47 @@ export default function App() {
                 const prevField = byKey.get(f.k);
                 if (!prevField) {
                   byKey.set(f.k, f);
-                } else if ((!prevField.options || prevField.options.length === 0) && f.options?.length) {
-                  byKey.set(f.k, { ...prevField, options: f.options });
+                } else if (
+                  (typeof f.required === 'boolean' && prevField.required !== f.required) ||
+                  ((!prevField.options || prevField.options.length === 0) && f.options?.length)
+                ) {
+                  byKey.set(f.k, {
+                    ...prevField,
+                    ...(typeof f.required === 'boolean' ? { required: f.required } : {}),
+                    ...(f.options?.length ? { options: f.options } : {}),
+                  });
                 }
               }
               const merged = Array.from(byKey.values());
-              const prevSig = JSON.stringify((next.req || []).map((r) => `${r.k}:${r.t}:${r.required ? 1 : 0}:${r.options?.length || 0}`));
-              const nextSig = JSON.stringify(merged.map((r) => `${r.k}:${r.t}:${r.required ? 1 : 0}:${r.options?.length || 0}`));
-              if (prevSig === nextSig && next.formScanStatus === 'verified_html') return next;
+              const reqSignature = (r: (typeof item.req)[number]) =>
+                `${r.k}:${r.t}:${r.required === false ? 0 : r.required === true ? 1 : 'u'}:${r.options?.length || 0}`;
+              const prevSig = JSON.stringify((next.req || []).map(reqSignature));
+              const nextSig = JSON.stringify(merged.map(reqSignature));
+              const scanWasRun =
+                matchJob.mode === 'scan_fields' ||
+                typeof matchJob.report.formScanComplete === 'boolean';
+              const scanComplete = matchJob.report.formScanComplete === true;
+              const formScanStatus = scanComplete
+                ? 'verified_html'
+                : scanWasRun
+                  ? 'needs_browser_scan'
+                  : next.formScanStatus;
+              if (
+                prevSig === nextSig &&
+                next.formScanStatus === formScanStatus &&
+                next.formScanComplete === (scanWasRun ? scanComplete : next.formScanComplete)
+              ) return next;
               const genuinelyMissing = missingRequirements(prev, { ...next, req: merged });
               changed = true;
               return {
                 ...next,
                 req: merged,
-                formScanStatus: 'verified_html' as const,
-                formNotice:
-                  genuinelyMissing.length > 0
+                ...(scanWasRun ? { formScanComplete: scanComplete } : {}),
+                ...(formScanStatus ? { formScanStatus } : {}),
+                formNotice: matchJob.report.summary ||
+                  (genuinelyMissing.length > 0
                     ? `Playwright found ${merged.length} field${merged.length === 1 ? '' : 's'} — ${genuinelyMissing.length} still need your answer.`
-                    : `Playwright verified ${merged.length} form field${merged.length === 1 ? '' : 's'} — all matched your profile.`,
+                    : `Playwright found ${merged.length} form field${merged.length === 1 ? '' : 's'}.`),
               };
             });
             return changed ? { ...prev, items: nextItems } : prev;
@@ -918,6 +943,7 @@ export default function App() {
               ...x,
               req: result.fields.length > 0 ? result.fields : x.req,
               formScanStatus: result.formScanStatus,
+              formScanComplete: result.formScanComplete,
               formNotice: result.notice,
               applyLinks: result.applyLinks,
             };
@@ -968,15 +994,76 @@ export default function App() {
   }, [sheetId, maybeAutoScanItem]);
 
   const handleScanFieldsWithPlaywright = useCallback(
-    async (item: Opportunity) => {
+    async (
+      item: Opportunity,
+      answers: Record<string, string> = {},
+      rawFiles: Record<string, File> = {}
+    ) => {
       if (!isSafeHttpsUrl(item.url)) {
         showToast('Add a valid official portal URL first.');
         return;
       }
       try {
+        const currentState = stateRef.current;
+        const selectedDocIds: Record<string, string> = {};
+        const docsToUpload = Object.entries(rawFiles).filter(([key, file]) => {
+          const existing = currentState.docs.find(
+            (doc) => doc.k === key && doc.n === file.name && doc.sizeBytes === file.size
+          );
+          if (existing) selectedDocIds[key] = existing.id;
+          return !existing;
+        });
+        const uploadedDocs = await Promise.all(
+          docsToUpload.map(async ([key, file]): Promise<DocumentRecord> => {
+            const label = item.req.find((field) => field.k === key)?.l || key;
+            const id = uid();
+            const vaultPromise = saveDocBlob(id, file, file.name, file.type);
+            try {
+              const saved = await uploadDocumentFile(key, label, file);
+              await vaultPromise;
+              selectedDocIds[key] = id;
+              return {
+                id,
+                k: saved.key || key,
+                l: label,
+                n: file.name,
+                serverId: saved.id,
+                mimeType: saved.mimeType,
+                sizeBytes: saved.sizeBytes,
+              };
+            } catch (err) {
+              await vaultPromise;
+              throw err;
+            }
+          })
+        );
+        const scanItem: Opportunity = {
+          ...item,
+          ans: { ...(item.ans || {}), ...answers },
+          docChoices: { ...(item.docChoices || {}), ...selectedDocIds },
+        };
+        const scanState: VigilState = {
+          ...currentState,
+          docs: [...currentState.docs, ...uploadedDocs],
+        };
+        if (uploadedDocs.length > 0 || Object.keys(answers).length > 0) {
+          setState((prev) => ({
+            ...prev,
+            docs: [...prev.docs, ...uploadedDocs],
+            items: prev.items.map((entry) =>
+              entry.id === item.id
+                ? {
+                    ...entry,
+                    ans: { ...(entry.ans || {}), ...answers },
+                    docChoices: { ...(entry.docChoices || {}), ...selectedDocIds },
+                  }
+                : entry
+            ),
+          }));
+        }
         const job = await scheduleAutomationRun(
-          item,
-          stateRef.current,
+          scanItem,
+          scanState,
           new Date().toISOString(),
           'scan_fields'
         );
@@ -988,6 +1075,7 @@ export default function App() {
             : 'Form scan queued'
         );
       } catch (err) {
+        autoApplyScanIdsRef.current.delete(item.id);
         showToast(
           err instanceof Error ? err.message : 'Could not start browser form scan.'
         );
@@ -1052,15 +1140,22 @@ export default function App() {
         if (controller.signal.aborted) return;
 
         setRuns((prev) => [run, ...prev].slice(0, 12));
+        const seenUrls = new Set(stateRef.current.items.map((x) => x.url.toLowerCase()));
+        const seenTitles = new Set(stateRef.current.items.map((x) => x.title.toLowerCase()));
+        const uniqueFresh = fresh.filter(
+          (x) =>
+            !seenUrls.has(x.url.toLowerCase()) &&
+            !seenTitles.has(x.title.toLowerCase())
+        );
 
-        if (fresh.length > 0) {
+        if (uniqueFresh.length > 0) {
           setState((prev) => {
-            const seenUrls = new Set(prev.items.map((x) => x.url.toLowerCase()));
-            const seenTitles = new Set(prev.items.map((x) => x.title.toLowerCase()));
-            const unique = fresh.filter(
+            const currentUrls = new Set(prev.items.map((x) => x.url.toLowerCase()));
+            const currentTitles = new Set(prev.items.map((x) => x.title.toLowerCase()));
+            const unique = uniqueFresh.filter(
               (x) =>
-                !seenUrls.has(x.url.toLowerCase()) &&
-                !seenTitles.has(x.title.toLowerCase())
+                !currentUrls.has(x.url.toLowerCase()) &&
+                !currentTitles.has(x.title.toLowerCase())
             );
             return {
               ...prev,
@@ -1073,12 +1168,12 @@ export default function App() {
               ? ` · ${run.duplicatesRemoved} duplicates removed`
               : '';
           pushNotification(
-            `${fresh.length} new match${fresh.length > 1 ? 'es' : ''} found`,
-            `Top pick: ${fresh[0].title} (${run.officialCount} official${dupNote})`,
-            fresh[0].id
+            `${uniqueFresh.length} new match${uniqueFresh.length > 1 ? 'es' : ''} found`,
+            `Top pick: ${uniqueFresh[0].title} (${run.officialCount} official${dupNote})`,
+            uniqueFresh[0].id
           );
           showToast(
-            `${fresh.length} new match${fresh.length > 1 ? 'es' : ''}`,
+            `${uniqueFresh.length} new match${uniqueFresh.length > 1 ? 'es' : ''}`,
             'View',
             () => {
               setTab('today');
@@ -1232,11 +1327,49 @@ export default function App() {
 
     const existingJobs = automation?.jobs || [];
     for (const item of candidates) {
-      autoAppliedIdsRef.current.add(item.id);
       const alreadyHasJob = existingJobs.some(
-        (j) => j.opportunityId === item.id && j.status !== 'cancelled'
+        (j) =>
+          j.opportunityId === item.id &&
+          j.status !== 'cancelled' &&
+          j.mode !== 'scan_fields'
       );
       if (alreadyHasJob) continue;
+
+      if (item.formScanComplete !== true) {
+        const scanJob = existingJobs.find(
+          (j) =>
+            j.opportunityId === item.id &&
+            j.mode === 'scan_fields' &&
+            j.status !== 'cancelled'
+        );
+        if (scanJob?.report && scanJob.status !== 'running' && scanJob.status !== 'scheduled') {
+          autoAppliedIdsRef.current.add(item.id);
+          const missing = missingRequirements(stateRef.current, item);
+          setState((prev) => ({
+            ...prev,
+            items: prev.items.map((i) =>
+              i.id === item.id && i.st === 'new' ? { ...i, st: 'need' } : i
+            ),
+          }));
+          pushNotification(
+            missing.length > 0
+              ? 'Auto-apply paused — details needed'
+              : 'Auto-apply paused — form scan incomplete',
+            missing.length > 0
+              ? `${item.title}: add ${missing.length} required detail${missing.length === 1 ? '' : 's'} before continuing.`
+              : `${item.title}: ${scanJob.report.summary || 'Review the form scan and continue manually.'}`,
+            item.id
+          );
+          continue;
+        }
+        if (!scanJob && !autoApplyScanIdsRef.current.has(item.id)) {
+          autoApplyScanIdsRef.current.add(item.id);
+          void handleScanFieldsWithPlaywright(item);
+        }
+        continue;
+      }
+
+      autoAppliedIdsRef.current.add(item.id);
       const missing = missingRequirements(stateRef.current, item);
       if (missing.length === 0) {
         void runGenerate(item.id, stateRef.current.autoApplyMode || 'fill_and_review');
@@ -1256,6 +1389,7 @@ export default function App() {
     }
   }, [
     automation?.jobs,
+    handleScanFieldsWithPlaywright,
     pushNotification,
     runGenerate,
     state.autoApplyOnDiscover,

@@ -114,6 +114,7 @@ export interface ServerOpportunity {
   minutes: number;
   req: DiscoveredFormField[];
   formScanStatus?: 'verified_html' | 'external_form' | 'js_challenge' | 'needs_browser_scan';
+  formScanComplete?: boolean;
   formNotice?: string;
   applyLinks?: string[];
   isOfficialSource: boolean;
@@ -196,6 +197,7 @@ export interface AutomationJobReport {
   discoveredFields?: DiscoveredFormField[];
   missingRequiredFields?: DiscoveredFormField[];
   formDetected?: boolean;
+  formScanComplete?: boolean;
   requiresLogin: boolean;
   hasCaptcha: boolean;
   portalOpen: boolean;

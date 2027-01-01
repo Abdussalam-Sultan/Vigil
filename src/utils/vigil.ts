@@ -196,7 +196,9 @@ export function hasRequirement(
 }
 
 export function missingRequirements(state: VigilState, item: Opportunity) {
-  return (item.req || []).filter((r) => !hasRequirement(state, item, r.k, r.t, r.l));
+  return (item.req || []).filter(
+    (r) => r.required !== false && !hasRequirement(state, item, r.k, r.t, r.l)
+  );
 }
 
 export function countDoneToday(state: VigilState): number {
@@ -326,6 +328,16 @@ export function loadState(): VigilState {
     if (parsed.p) {
       Object.assign(merged, parsed);
     }
+    const savedKinds = Array.isArray(parsed.kinds)
+      ? parsed.kinds.filter((kind): kind is string => typeof kind === 'string')
+      : null;
+    const legacyDefaultKinds = ['Scholarships', 'Internships', 'Hackathons'];
+    merged.kinds =
+      !savedKinds ||
+      (savedKinds.length === legacyDefaultKinds.length &&
+        legacyDefaultKinds.every((kind) => savedKinds.includes(kind)))
+        ? [...INITIAL_STATE.kinds]
+        : savedKinds;
 
     if (parsed.files && !parsed.docs && typeof parsed.files === 'object') {
       const legacyLabels: Record<string, string> = {

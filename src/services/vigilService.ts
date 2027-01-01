@@ -5,7 +5,12 @@ import type {
   Opportunity,
   VigilState,
 } from '../types/vigil';
-import { resolveDocsForItem, resolveFieldValue, resolveProfileForItem } from '../utils/vigil';
+import {
+  missingRequirements,
+  resolveDocsForItem,
+  resolveFieldValue,
+  resolveProfileForItem,
+} from '../utils/vigil';
 
 export interface ScanResponse {
   items: Opportunity[];
@@ -23,6 +28,7 @@ export interface FormInspectionResponse {
   finalUrl: string;
   title?: string;
   formScanStatus: 'verified_html' | 'external_form' | 'js_challenge' | 'needs_browser_scan';
+  formScanComplete: boolean;
   notice: string;
   fields: import('../types/vigil').RequirementField[];
   applyLinks: string[];
@@ -354,6 +360,9 @@ export async function scheduleAutomationRun(
         statement: pack.statement,
         fieldAnswers: resolvedFieldAnswers,
         answers: answersForRunner,
+        formScanComplete: item.formScanComplete === true,
+        submissionReady:
+          item.formScanComplete === true && missingRequirements(state, item).length === 0,
         checklist: pack.checklist || [],
         applyLinks: (item.applyLinks || []).slice(0, 6),
         documents: resolveDocsForItem(state, item).map((d) => ({

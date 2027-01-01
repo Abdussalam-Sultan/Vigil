@@ -297,7 +297,7 @@ export const INITIAL_STATE: VigilState = {
   cadence: 'every_6h',
   autoSearch: true,
   minMatch: 70,
-  kinds: ['Scholarships', 'Internships', 'Hackathons'],
+  kinds: [...KINDS],
   domains: [],
   level: 'Undergraduate',
   dest: [],

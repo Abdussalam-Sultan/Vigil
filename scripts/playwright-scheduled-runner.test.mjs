@@ -8,7 +8,15 @@ import { executeJobWithBrowser, isSafeNextLabel } from './playwright-scheduled-r
 
 const TEST_HOST = 'example.com';
 const TEST_URL = `http://${TEST_HOST}/`;
-const TEST_JOB_IDS = ['test-nav-01', 'test-nav-02', 'test-nav-03', 'test-nav-04'];
+const TEST_JOB_IDS = [
+  'test-nav-01',
+  'test-nav-02',
+  'test-nav-03',
+  'test-nav-04',
+  'test-nav-05',
+  'test-nav-06',
+  'test-nav-07',
+];
 const artifactDirectory = path.resolve(process.cwd(), 'automation-artifacts');
 let server;
 let browser;
@@ -102,7 +110,7 @@ test('follows application links and popups, fills multi-step forms, and only sub
   assert.equal(isSafeNextLabel('Next: Education history'), true);
   assert.equal(isSafeNextLabel('Continue to submit'), false);
 
-  const run = async (id, mode, applyLinks = [], url = TEST_URL) => {
+  const run = async (id, mode, applyLinks = [], url = TEST_URL, payloadOverrides = {}) => {
     let result;
     await executeJobWithBrowser(
       browser,
@@ -119,6 +127,9 @@ test('follows application links and popups, fills multi-step forms, and only sub
           documents: [],
           checklist: [],
           applyLinks,
+          formScanComplete: true,
+          submissionReady: true,
+          ...payloadOverrides,
         },
       },
       {
@@ -147,6 +158,34 @@ test('follows application links and popups, fills multi-step forms, and only sub
   assert.equal(submitted.status, 'completed');
   assert.equal(submitted.report.submitted, true);
   assert.match(submitted.report.confirmationText || '', /thank you for applying/i);
+
+  const scanned = await run(TEST_JOB_IDS[4], 'scan_fields');
+  assert.equal(scanned.status, 'ready_for_review');
+  assert.equal(scanned.report.formScanComplete, true);
+  assert.ok(scanned.report.stepsVisited >= 2, 'scan should traverse every form step');
+  assert.deepEqual(
+    new Set(scanned.report.filledFields),
+    new Set(['Full name', 'Email', 'Personal statement']),
+  );
+  assert.equal(scanned.report.submitted, false, 'a form scan must never submit');
+
+  const incompleteScan = await run(TEST_JOB_IDS[6], 'scan_fields', [], TEST_URL, {
+    statement: '',
+  });
+  assert.equal(incompleteScan.status, 'action_needed');
+  assert.equal(incompleteScan.report.formScanComplete, false);
+  assert.deepEqual(
+    incompleteScan.report.missingRequiredFields.map((field) => field.l),
+    ['Personal statement'],
+  );
+
+  const blockedSubmit = await run(TEST_JOB_IDS[5], 'submit_approved', [], TEST_URL, {
+    formScanComplete: false,
+    submissionReady: false,
+  });
+  assert.equal(blockedSubmit.status, 'action_needed');
+  assert.equal(blockedSubmit.report.submitted, false);
+  assert.match(blockedSubmit.report.summary, /scan the full application form/i);
 
   const prepopulated = await run(TEST_JOB_IDS[2], 'fill_and_review', [`${TEST_URL}prepopulated`]);
   assert.equal(prepopulated.status, 'ready_for_review');
