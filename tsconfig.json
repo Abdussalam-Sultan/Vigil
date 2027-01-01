@@ -1,36 +1,11 @@
 {
-<<<<<<< HEAD
-  "extends": "./tsconfig.base.json",
-  "compilerOptions": {
-    "noEmit": true
-  },
-  "files": [],
-  "references": [
-    { "path": "packages/shared" },
-    { "path": "packages/validation" },
-    { "path": "packages/database" },
-    { "path": "packages/ai" },
-    { "path": "packages/opportunity-engine" },
-    { "path": "apps/api" },
-    { "path": "apps/local-agent" },
-    { "path": "apps/web" },
-    { "path": "workers/discovery" },
-    { "path": "workers/eligibility" },
-    { "path": "workers/preparation" },
-    { "path": "workers/maintenance" }
-  ]
-=======
   "compilerOptions": {
     "target": "ES2022",
     "experimentalDecorators": true,
     "useDefineForClassFields": false,
     "module": "ESNext",
-    "types": ["vite/client"],
-    "lib": [
-      "ES2022",
-      "DOM",
-      "DOM.Iterable"
-    ],
+    "types": ["vite/client", "node"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "skipLibCheck": true,
     "moduleResolution": "bundler",
     "isolatedModules": true,
@@ -38,13 +13,11 @@
     "allowJs": true,
     "jsx": "react-jsx",
     "paths": {
-      "@/*": [
-        "./*"
-      ]
+      "@/*": ["./*"]
     },
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist"]
->>>>>>> 935f9f389b1e9a089654635b2f83a8d07ca14b2d
+  "include": ["src/**/*", "server.ts", "server/**/*", "vite.config.ts"],
+  "exclude": ["node_modules", "dist", "apps", "packages", "workers"]
 }

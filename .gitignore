@@ -1,25 +1,16 @@
-<<<<<<< HEAD
-node_modules
-dist
-build
-coverage
-.env
-.env.local
-.env.*.local
-*.tsbuildinfo
-.DS_Store
-Thumbs.db
-playwright-report
-test-results
-=======
 node_modules/
 build/
 dist/
 coverage/
 .DS_Store
+Thumbs.db
 *.log
-.env*
+.env
+.env.local
+.env.*.local
 !.env.example
+*.tsbuildinfo
+playwright-report/
+test-results/
 data/
 automation-artifacts/
->>>>>>> 935f9f389b1e9a089654635b2f83a8d07ca14b2d
