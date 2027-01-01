@@ -1,0 +1,62 @@
+name: Vigil Opportunity Discovery
+
+on:
+  schedule:
+    # Runs every 6 hours so new matches are found and notified even when the app is closed.
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trigger-discovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Wake Vigil and trigger scheduled discovery scan
+        env:
+          VIGIL_API_URL: ${{ secrets.VIGIL_API_URL || vars.VIGIL_API_URL }}
+        run: |
+          if [ -z "$VIGIL_API_URL" ]; then
+            echo "VIGIL_API_URL secret/variable is not set yet. Skipping scan."
+            exit 0
+          fi
+          BASE_URL="${VIGIL_API_URL%/}"
+          case "$BASE_URL" in
+            https://*|http://localhost*|http://127.0.0.1*) ;;
+            *)
+              echo "VIGIL_API_URL must start with https:// (or localhost for testing)."
+              exit 1
+              ;;
+          esac
+
+          echo "Waking ${BASE_URL}..."
+          for i in 1 2 3 4; do
+            CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 "${BASE_URL}/api/health" || echo "000")
+            echo "Health check attempt ${i}: HTTP ${CODE}"
+            if [ "$CODE" = "200" ]; then
+              break
+            fi
+            sleep 10
+          done
+
+          echo "Running scheduled discovery scan..."
+          HTTP_CODE=$(curl -sS -o /tmp/vigil_scan.json -w "%{http_code}" --max-time 150 \
+            -X POST "${BASE_URL}/api/discovery/scan" \
+            -H "Content-Type: application/json" \
+            -d '{"trigger":"scheduled"}' || echo "000")
+          echo "Scan HTTP status: ${HTTP_CODE}"
+          node -e "
+            const fs = require('fs');
+            try {
+              const d = JSON.parse(fs.readFileSync('/tmp/vigil_scan.json','utf8'));
+              if (d.items) console.log('Found', d.items.length, 'new match(es). Auto-queued:', d.autoQueued ?? 0);
+              else console.log(JSON.stringify(d).slice(0, 400));
+            } catch {
+              console.log(fs.readFileSync('/tmp/vigil_scan.json','utf8').slice(0, 400));
+            }
+          " || true
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            exit 1
+          fi

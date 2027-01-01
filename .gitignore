@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 node_modules
 dist
 build
@@ -10,3 +11,15 @@ coverage
 Thumbs.db
 playwright-report
 test-results
+=======
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+data/
+automation-artifacts/
+>>>>>>> 935f9f389b1e9a089654635b2f83a8d07ca14b2d

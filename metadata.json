@@ -1,0 +1,6 @@
+{
+  "name": "Vigil",
+  "description": "A personal opportunity agent for students that discovers scholarships, fellowships, grants, and internships, scores fit, drafts tailored applications with one-tap copy fields, and tracks deadlines.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
