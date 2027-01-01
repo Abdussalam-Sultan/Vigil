@@ -1587,7 +1587,7 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
   await context.addInitScript(
     'if (typeof globalThis.__name === "undefined") { globalThis.__name = function(fn) { return fn; }; }'
   );
-  const page = await context.newPage();
+  let page = await context.newPage();
   const consoleLogs = [];
   const pushConsole = (rawLevel, rawText) => {
     const text = redactConsoleLine(rawText);
@@ -1601,12 +1601,15 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
     consoleLogs.push({ at: new Date().toISOString(), level, text });
     if (consoleLogs.length > 60) consoleLogs.shift();
   };
-  page.on('console', (msg) => {
-    pushConsole(msg.type(), msg.text());
-  });
-  page.on('pageerror', (err) => {
-    pushConsole('error', err instanceof Error ? err.message : String(err));
-  });
+  const attachPageDiagnostics = (targetPage) => {
+    targetPage.on('console', (msg) => {
+      pushConsole(msg.type(), msg.text());
+    });
+    targetPage.on('pageerror', (err) => {
+      pushConsole('error', err instanceof Error ? err.message : String(err));
+    });
+  };
+  attachPageDiagnostics(page);
 
   const emitSnapshot = async (step, title, note) => {
     try {
@@ -1801,9 +1804,28 @@ async function executeJobWithBrowser(browser, job, hooks = {}) {
             `Clicking "${trigger.text}" to reach the form…`
           );
           const previousState = await captureWorkflowState(page, page);
+          const popupPromise = page.waitForEvent('popup', { timeout: 1000 }).catch(() => null);
           const clicked = await clickApplyButton(page, trigger.text);
           if (!clicked) break;
-          await waitForWorkflowAdvance(page, page, previousState);
+          const popup = await popupPromise;
+          if (popup) {
+            await popup
+              .waitForURL((url) => url.protocol === 'http:' || url.protocol === 'https:', { timeout: 8000 })
+              .catch(() => null);
+            const popupUrl = await validatePublicUrl(popup.url());
+            if (!popupUrl) {
+              debugNotes.push('Ignored an application popup because its URL was not a validated public HTTP/HTTPS address.');
+              await popup.close().catch(() => null);
+              break;
+            }
+            page = popup;
+            formScope = popup;
+            attachPageDiagnostics(popup);
+            visitedUrls.add(normalizeWorkflowUrl(popupUrl));
+            await popup.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => null);
+          } else {
+            await waitForWorkflowAdvance(page, page, previousState);
+          }
           followedApplyLink = true;
         }
 

@@ -8,7 +8,7 @@ import { executeJobWithBrowser, isSafeNextLabel } from './playwright-scheduled-r
 
 const TEST_HOST = 'example.com';
 const TEST_URL = `http://${TEST_HOST}/`;
-const TEST_JOB_IDS = ['test-nav-01', 'test-nav-02', 'test-nav-03'];
+const TEST_JOB_IDS = ['test-nav-01', 'test-nav-02', 'test-nav-03', 'test-nav-04'];
 const artifactDirectory = path.resolve(process.cwd(), 'automation-artifacts');
 let server;
 let browser;
@@ -48,6 +48,8 @@ function handleRequest(req, res) {
     '/instructions':
       '<title>How to apply</title><h1>Application instructions</h1><a href="/portal">Start your application</a>',
     '/portal': '<title>Application portal</title><a href="/form">Open application form</a>',
+    '/popup':
+      '<title>Application details</title><h1>Application details</h1><button type="button" onclick="window.open(\'/form\', \'_blank\')">Start your application</button>',
     '/form': applicationPage(),
     '/prepopulated': applicationPage(true),
   };
@@ -95,12 +97,12 @@ after(async () => {
   }
 });
 
-test('follows multiple information pages, fills a multi-step form, and only submits in approved mode', async () => {
+test('follows application links and popups, fills multi-step forms, and only submits in approved mode', async () => {
   assert.equal(isSafeNextLabel('Continue to the next step'), true);
   assert.equal(isSafeNextLabel('Next: Education history'), true);
   assert.equal(isSafeNextLabel('Continue to submit'), false);
 
-  const run = async (id, mode, applyLinks = []) => {
+  const run = async (id, mode, applyLinks = [], url = TEST_URL) => {
     let result;
     await executeJobWithBrowser(
       browser,
@@ -108,7 +110,7 @@ test('follows multiple information pages, fills a multi-step form, and only subm
         id,
         mode,
         title: 'Test scholarship',
-        url: TEST_URL,
+        url,
         payload: {
           profile: { name: 'Ada Example', email: 'ada@example.test' },
           statement: 'I am applying for this scholarship.',
@@ -150,4 +152,15 @@ test('follows multiple information pages, fills a multi-step form, and only subm
   assert.equal(prepopulated.status, 'ready_for_review');
   assert.ok(prepopulated.report.stepsVisited >= 2, 'workflow should continue past prefilled steps');
   assert.deepEqual(prepopulated.report.filledFields, ['Personal statement']);
+
+  const popup = await run(TEST_JOB_IDS[3], 'fill_and_review', [], `${TEST_URL}popup`);
+  assert.equal(popup.status, 'ready_for_review');
+  assert.equal(popup.report.formDetected, true);
+  assert.equal(popup.report.followedApplyLink, true);
+  assert.match(popup.report.finalUrl, /\/form$/);
+  assert.deepEqual(
+    new Set(popup.report.filledFields),
+    new Set(['Full name', 'Email', 'Personal statement']),
+  );
+  assert.equal(popup.report.submitted, false, 'fill-and-review must not submit');
 });
