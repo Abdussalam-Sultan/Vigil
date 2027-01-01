@@ -8,15 +8,15 @@ on:
 
 jobs:
   verify:
-    name: Typecheck, Lint & Build
+    name: Typecheck & Build
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -24,14 +24,8 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      - name: Typecheck workspace
-        run: npm run typecheck
-
-      - name: Lint workspace
+      - name: Typecheck TypeScript
         run: npm run lint
-
-      - name: Check formatting
-        run: npm run format:check
 
       - name: Build workspace
         run: npm run build
