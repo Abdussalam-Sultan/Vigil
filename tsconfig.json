@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "files": [],
+  "references": [
+    { "path": "packages/shared" },
+    { "path": "packages/validation" },
+    { "path": "packages/database" },
+    { "path": "packages/ai" },
+    { "path": "packages/opportunity-engine" },
+    { "path": "apps/api" },
+    { "path": "apps/local-agent" },
+    { "path": "apps/web" },
+    { "path": "workers/discovery" },
+    { "path": "workers/eligibility" },
+    { "path": "workers/preparation" },
+    { "path": "workers/maintenance" }
+  ]
+}

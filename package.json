@@ -1,0 +1,42 @@
+{
+  "name": "opportunity-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Opportunity Agent — intelligent personal opportunity discovery and application management platform.",
+  "engines": {
+    "node": ">=20.11.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "workers/*"
+  ],
+  "scripts": {
+    "dev:web": "npm run build --workspace=@opportunity-agent/shared --workspace=@opportunity-agent/validation && npm run dev --workspace=@opportunity-agent/web",
+    "dev:api": "npm run build:packages && npm run dev --workspace=@opportunity-agent/api",
+    "dev:local-agent": "npm run build --workspace=@opportunity-agent/shared --workspace=@opportunity-agent/validation && npm run dev --workspace=@opportunity-agent/local-agent",
+    "build:packages": "npm run build --workspace=@opportunity-agent/shared && npm run build --workspace=@opportunity-agent/validation --workspace=@opportunity-agent/database --workspace=@opportunity-agent/ai && npm run build --workspace=@opportunity-agent/opportunity-engine",
+    "build:web": "npm run build --workspace=@opportunity-agent/shared --workspace=@opportunity-agent/validation && npm run build --workspace=@opportunity-agent/web",
+    "build:api": "npm run build:packages && npm run build --workspace=@opportunity-agent/api",
+    "build": "npm run build:packages && npm run build --workspace=@opportunity-agent/api --workspace=@opportunity-agent/local-agent --workspace=@opportunity-agent/web --workspace=@opportunity-agent/worker-discovery --workspace=@opportunity-agent/worker-eligibility --workspace=@opportunity-agent/worker-preparation --workspace=@opportunity-agent/worker-maintenance",
+    "typecheck": "npm run build:packages && npm run typecheck --workspaces --if-present",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "clean": "npm run clean --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.17.0",
+    "eslint": "^9.17.0",
+    "eslint-config-prettier": "^9.1.0",
+    "eslint-plugin-react-hooks": "^5.1.0",
+    "eslint-plugin-react-refresh": "^0.4.16",
+    "globals": "^15.14.0",
+    "prettier": "^3.4.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.18.2"
+  }
+}

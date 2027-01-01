@@ -1,0 +1,31 @@
+name: Daily Opportunity Discovery (Scaffold)
+
+on:
+  workflow_dispatch:
+  # Uncomment schedule once discovery sources, Supabase, and Gemini secrets are configured:
+  # schedule:
+  #   - cron: '0 7 * * *'
+
+jobs:
+  discover:
+    name: Run Discovery Worker
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build discovery worker
+        run: npm run build:packages && npm run build --workspace=@opportunity-agent/worker-discovery
+
+      - name: Invoke discovery worker scaffold
+        run: npm run start --workspace=@opportunity-agent/worker-discovery
